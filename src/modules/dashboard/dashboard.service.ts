@@ -64,14 +64,17 @@ export class DashboardService {
 
     let currentCashInDrawer = 0;
     if (openShift) {
-      const openingCash = Number(openShift.openingCash);
-      const cashPayments = openShift.orderPayments.reduce((acc, p) => acc + Number(p.amount), 0);
-      const cashIn = openShift.cashTransactions
+      const openingCash = Number(openShift.openingCash ?? 0);
+      const cashPayments = (openShift.orderPayments ?? []).reduce(
+        (acc, p) => acc + Number(p.amount ?? 0),
+        0,
+      );
+      const cashIn = (openShift.cashTransactions ?? [])
         .filter((t) => t.transactionType === "IN")
-        .reduce((acc, t) => acc + Number(t.amount), 0);
-      const cashOut = openShift.cashTransactions
+        .reduce((acc, t) => acc + Number(t.amount ?? 0), 0);
+      const cashOut = (openShift.cashTransactions ?? [])
         .filter((t) => t.transactionType === "OUT")
-        .reduce((acc, t) => acc + Number(t.amount), 0);
+        .reduce((acc, t) => acc + Number(t.amount ?? 0), 0);
       currentCashInDrawer = openingCash + cashPayments + cashIn - cashOut;
     }
 
@@ -97,8 +100,11 @@ export class DashboardService {
       },
     });
     const lowStockCount = variants.filter((v) => {
-      const totalOnHand = v.inventoryBalances.reduce((acc, b) => acc + b.quantityOnHand, 0);
-      return totalOnHand <= v.safetyStockQty;
+      const totalOnHand = (v.inventoryBalances ?? []).reduce(
+        (acc, b) => acc + (b.quantityOnHand ?? 0),
+        0,
+      );
+      return totalOnHand <= (v.safetyStockQty ?? 0);
     }).length;
 
     // Lots expiring / expired
@@ -161,7 +167,7 @@ export class DashboardService {
       return {
         variantId: item.variantId,
         sku: v?.sku ?? "Unknown",
-        name: v?.template?.name ?? "Sản phẩm",
+        name: v?.template?.name ?? v?.sku ?? "Sản phẩm",
         unitsSold: item._sum.quantity ?? 0,
         salesAmount: Number(item._sum.subtotal ?? 0),
       };
@@ -216,10 +222,10 @@ export class DashboardService {
       ? {
           isOpen: true,
           shiftId: openShift.id,
-          cashierName: openShift.user.fullName,
+          cashierName: openShift.user?.fullName ?? "Nhân viên",
           isMyShift: openShift.userId === userId,
-          openedAt: openShift.openedAt,
-          openingCash: Number(openShift.openingCash),
+          openedAt: openShift.openedAt ? openShift.openedAt.toISOString() : null,
+          openingCash: Number(openShift.openingCash ?? 0),
         }
       : {
           isOpen: false,
@@ -288,7 +294,7 @@ export class DashboardService {
       take: 5,
     });
 
-    // 4. Counter Alerts
+    // 4. Counter Alerts - Handle null templates and balances safely
     const lowStockVariants = await prisma.productVariant.findMany({
       where: { businessId, isActive: true },
       select: {
@@ -303,19 +309,20 @@ export class DashboardService {
 
     const urgentLowStock = lowStockVariants
       .map((v) => {
-        const onHand = v.inventoryBalances.reduce((acc, b) => acc + b.quantityOnHand, 0);
+        const balances = v.inventoryBalances ?? [];
+        const onHand = balances.reduce((acc, b) => acc + (b.quantityOnHand ?? 0), 0);
         return {
           variantId: v.id,
           sku: v.sku,
-          name: v.template.name,
+          name: v.template?.name ?? v.sku ?? "Sản phẩm",
           quantityOnHand: onHand,
-          safetyStockQty: v.safetyStockQty,
+          safetyStockQty: v.safetyStockQty ?? 0,
         };
       })
       .filter((v) => v.quantityOnHand <= v.safetyStockQty)
       .slice(0, 5);
 
-    // FEFO Priority Lots
+    // FEFO Priority Lots - Handle null templates and lot records safely
     const nowTime = new Date();
     const priorityLots = await prisma.productLotItem.findMany({
       where: {
@@ -368,32 +375,32 @@ export class DashboardService {
         incomingPOs: incomingPOs.map((po) => ({
           id: po.id,
           poCode: po.poCode,
-          supplierName: po.supplier.name,
-          expectedDeliveryDate: po.expectedDeliveryDate,
+          supplierName: po.supplier?.name ?? "Nhà cung cấp",
+          expectedDeliveryDate: po.expectedDeliveryDate ? po.expectedDeliveryDate.toISOString() : null,
           status: po.status,
         })),
         activeAudits: activeAudits.map((a) => ({
           id: a.id,
           auditCode: a.auditCode,
           scopeType: a.scopeType,
-          countStartAt: a.countStartAt,
+          countStartAt: a.countStartAt ? a.countStartAt.toISOString() : "",
         })),
       },
       counterAlerts: {
         urgentLowStock,
         priorityLots: priorityLots.map((l) => ({
           lotItemId: l.id,
-          lotNumber: l.lot.lotNumber,
-          sku: l.variant.sku,
-          productName: l.variant.template.name,
-          expirationDate: l.expirationDate,
+          lotNumber: l.lot?.lotNumber ?? "Lô hàng",
+          sku: l.variant?.sku ?? "N/A",
+          productName: l.variant?.template?.name ?? l.variant?.sku ?? "Sản phẩm",
+          expirationDate: l.expirationDate ? l.expirationDate.toISOString() : "",
         })),
       },
       activePromotions: activePromotions.map((p) => ({
         id: p.id,
         name: p.name,
         discountType: p.discountType,
-        discountValue: Number(p.discountValue),
+        discountValue: Number(p.discountValue ?? 0),
         minOrderAmount: p.minOrderAmount ? Number(p.minOrderAmount) : null,
         scope: p.scope,
       })),
