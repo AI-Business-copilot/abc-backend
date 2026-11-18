@@ -17,10 +17,12 @@ import salesRoutes from "../modules/sales/sales.routes";
 import vendorReturnsRoutes from "../modules/vendor-returns/vendor-returns.routes";
 import uploadRouter from "./upload.routes";
 import notificationRoutes from "../modules/notifications/notifications.routes";
+import dashboardRoutes from "../modules/dashboard/dashboard.routes";
 
 const router = Router();
 
 router.use("/auth", authRoutes);
+router.use("/dashboard", dashboardRoutes);
 router.use("/notifications", notificationRoutes);
 router.use("/admin", adminRoutes);
 router.use("/businesses", businessRoutes);
