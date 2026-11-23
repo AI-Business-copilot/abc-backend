@@ -8,10 +8,18 @@ export class DashboardService {
     let startDate: Date | undefined;
     if (period === "today") {
       startDate = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    } else if (period === "7d") {
-      startDate = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-    } else if (period === "30d") {
-      startDate = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+    } else if (period === "this_week" || period === "7d") {
+      const day = now.getDay() || 7;
+      startDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - day + 1);
+    } else if (period === "this_month" || period === "30d") {
+      startDate = new Date(now.getFullYear(), now.getMonth(), 1);
+    } else if (period === "this_quarter" || period === "quarter") {
+      const quarterMonth = Math.floor(now.getMonth() / 3) * 3;
+      startDate = new Date(now.getFullYear(), quarterMonth, 1);
+    } else if (period === "this_year" || period === "year") {
+      startDate = new Date(now.getFullYear(), 0, 1);
+    } else if (period === "season") {
+      startDate = new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000);
     }
 
     const orderWhere: Prisma.OrderWhereInput = {
