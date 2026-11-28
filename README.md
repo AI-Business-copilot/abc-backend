@@ -65,11 +65,27 @@ The custom-RBAC migration is `20261106174000_business_custom_rbac` and must be a
 
 See [the POS business-data contract, API, and migration requirements](docs/business-data-foundation.md).
 
-The core scope is offline/POS store management. Importing Shopee revenue reports is a separate, supplementary, optional feature (financial view only; no order or inventory sync) and can be removed independently; see [docs/online-reports-shopee.md](docs/online-reports-shopee.md).
+The product scope is offline/POS store management.
 
 ## Inventory insights (rule-based)
 
 Daily rule-based inventory alerts built on the POS data (low stock, slow-moving, declining sales, overstock, expiration risk, inventory capital); see [docs/ai-insights.md](docs/ai-insights.md).
+
+### Synthetic demo data
+
+The AI insights demo seed creates synthetic clothing and cosmetics sales for
+demonstration only; it is not evidence of real-world forecast accuracy. Run it
+only against a dedicated demo business, never a business containing operational
+data. The business UUID must be passed explicitly, and a full re-seed requires
+the reset confirmation:
+
+```powershell
+npm run seed:ai-demo -- <DEMO_BUSINESS_UUID> --confirm-demo-reset
+```
+
+The seed refuses to choose a business automatically. It also checks that
+previously seeded records have no non-demo links before removing data with the
+configured demo prefix.
 
 ## Initial API
 
