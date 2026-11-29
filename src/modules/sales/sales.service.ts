@@ -2,13 +2,23 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import { HttpError } from "../../shared/http/http-error";
 import { money, object, quantity, requiredText } from "../purchases/purchases.input";
-import { filters, pagination, uuid } from "../purchases/purchases.query";
+import { filters, pagination, text, uuid } from "../purchases/purchases.query";
 import { actor, atomic } from "../purchases/purchases-transaction";
 import { promotionsService } from "../promotions/promotions.service";
 import type { PromotionCartLine } from "../promotions/promotion-calculator";
 
-const include = { orderItems: { include: { lotItem: { include: { lot: true } }, variant: { select: { sku: true, template: { select: { id: true, name: true, categoryId: true } } } } } }, orderPayments: true, customer: true } as const;
+const include = { orderItems: { include: { lotItem: { include: { lot: true } }, variant: { select: { sku: true, template: { select: { id: true, name: true, categoryId: true } } } } } }, orderPayments: true, customer: true, cashier: { select: { id: true, fullName: true, email: true } } } as const;
 const zero = () => new Prisma.Decimal(0);
+
+/** Sắp xếp danh sách hóa đơn. Giá trị mặc định giữ nguyên hành vi cũ: mới nhất trước. */
+const orderSorts: Record<string, Prisma.OrderOrderByWithRelationInput[]> = {
+  createdAt_desc: [{ createdAt: "desc" }, { id: "desc" }],
+  createdAt_asc: [{ createdAt: "asc" }, { id: "asc" }],
+  code_asc: [{ orderCode: "asc" }, { id: "asc" }],
+  code_desc: [{ orderCode: "desc" }, { id: "desc" }],
+  amount_desc: [{ totalNetAmount: "desc" }, { id: "desc" }],
+  amount_asc: [{ totalNetAmount: "asc" }, { id: "asc" }],
+};
 
 async function openShift(tx: Prisma.TransactionClient, businessId: string, userId: string, id?: string) {
   const shift = await tx.cashShift.findFirst({ where: { id, businessId, userId, status: "OPEN" }, orderBy: [{ openedAt: "desc" }, { id: "desc" }] });
@@ -106,8 +116,48 @@ export class SalesService {
       const where: Prisma.CustomerWhereInput = { businessId, ...(f.search ? { OR: [{ name: { contains: f.search, mode: "insensitive" } }, { phone: { contains: f.search } }] } : {}) };
       return prisma.$transaction(async tx => ({ items: await tx.customer.findMany({ where, skip: f.skip, take: f.pageSize, orderBy: { id: "desc" } }), pagination: pagination(f.page, f.pageSize, await tx.customer.count({ where })) }), { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
     }
-    const where: Prisma.OrderWhereInput = { businessId, status: f.status, createdAt: f.dateRange, ...(f.search ? { orderCode: { contains: f.search, mode: "insensitive" } } : {}) };
-    return prisma.$transaction(async tx => ({ items: await tx.order.findMany({ where, include, skip: f.skip, take: f.pageSize, orderBy: [{ createdAt: "desc" }, { id: "desc" }] }), pagination: pagination(f.page, f.pageSize, await tx.order.count({ where })) }), { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+    const sortKey = text(query.sort, "sort") ?? "createdAt_desc";
+    const orderBy = orderSorts[sortKey];
+    if (!orderBy) throw new HttpError(400, "Invalid sort.");
+    // filters() trả mốc 00:00 UTC. Người dùng lọc theo ngày Việt Nam (UTC+7),
+    // nên dời biên ngày lùi 7 giờ để không mất đơn tạo trong khoảng 00:00-07:00.
+    const utcRange = f.dateRange;
+    const dateRange = utcRange
+      ? {
+          gte: utcRange.gte ? new Date(utcRange.gte.getTime() - 7 * 3_600_000) : undefined,
+          lt: utcRange.lt ? new Date(utcRange.lt.getTime() - 7 * 3_600_000) : undefined,
+        }
+      : undefined;
+    // Tìm theo mã đơn, tên khách hoặc số điện thoại khách.
+    const search: Prisma.OrderWhereInput = f.search ? {
+      OR: [
+        { orderCode: { contains: f.search, mode: "insensitive" } },
+        { customer: { is: { name: { contains: f.search, mode: "insensitive" } } } },
+        { customer: { is: { phone: { contains: f.search } } } },
+      ],
+    } : {};
+    const where: Prisma.OrderWhereInput = { businessId, status: f.status, createdAt: dateRange, ...search };
+    // Doanh thu không tính đơn đã hủy. Nếu người dùng chủ động lọc CANCELLED thì vẫn trả đúng tập đó.
+    const revenueWhere: Prisma.OrderWhereInput = f.status ? where : { ...where, status: { not: "CANCELLED" } };
+    return prisma.$transaction(async tx => {
+      const items = await tx.order.findMany({ where, include, skip: f.skip, take: f.pageSize, orderBy });
+      const total = await tx.order.count({ where });
+      const revenue = await tx.order.aggregate({
+        where: revenueWhere,
+        _sum: { totalNetAmount: true, discountAmount: true },
+        _count: { _all: true },
+      });
+      return {
+        items,
+        pagination: pagination(f.page, f.pageSize, total),
+        summary: {
+          orderCount: total,
+          revenueOrderCount: revenue._count._all,
+          totalNetAmount: (revenue._sum.totalNetAmount ?? zero()).toFixed(2),
+          totalDiscountAmount: (revenue._sum.discountAmount ?? zero()).toFixed(2),
+        },
+      };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
   }
 
   async get(businessId: string, value: string) {

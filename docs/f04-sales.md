@@ -55,7 +55,7 @@ Base URL: `http://localhost:5000/api` (đổi cổng nếu PORT khác).
 | POST | /sales/orders/:id/payments | 200: ghi thanh toán, xuất kho, hoàn tất đơn |
 | POST | /sales/orders/:id/cancel | 200: hủy DRAFT chưa trả tiền |
 
-Danh sách trả `{ items, pagination: { page, pageSize, total, totalPages } }`. Query page mặc định 1, tối đa 1000000; pageSize mặc định 20, tối đa 100; search tối đa 255 ký tự. Đơn tìm theo orderCode, hỗ trợ status DRAFT/COMPLETED/CANCELLED và from/to dạng YYYY-MM-DD, gồm cả hai ngày theo UTC; from <= to. Khách dùng page/pageSize/search.
+Danh sách trả `{ items, pagination: { page, pageSize, total, totalPages }, summary: { orderCount, revenueOrderCount, totalNetAmount, totalDiscountAmount } }`. Query page mặc định 1, tối đa 1000000; pageSize mặc định 20, tối đa 100; search tối đa 255 ký tự, tìm theo orderCode hoặc tên/số điện thoại khách, hỗ trợ status DRAFT/COMPLETED/CANCELLED và from/to dạng YYYY-MM-DD, gồm cả hai ngày theo giờ Việt Nam (UTC+7); from <= to. `sort` nhận `createdAt_desc` (mặc định), `createdAt_asc`, `code_asc`, `code_desc`, `amount_desc`, `amount_asc`. `summary` tính trên toàn bộ tập khớp bộ lọc chứ không riêng trang hiện tại: `orderCount` gồm cả đơn hủy, còn `revenueOrderCount`/`totalNetAmount`/`totalDiscountAmount` loại CANCELLED (trừ khi chính bộ lọc chọn CANCELLED). Đơn trả kèm `cashier { id, fullName, email }` là người tạo. Khách dùng page/pageSize/search.
 
 ## 3. Swagger riêng và chuẩn bị test
 
