@@ -1,5 +1,6 @@
 ﻿import { Request, Response } from 'express';
 import { prisma } from '../../../shared/infrastructure/database/prisma.client';
+import { normalizeForSearch } from '../utils/search-normalize';
 
 const num = (v: any) => Number(v ?? 0);
 
@@ -9,7 +10,7 @@ export class ProductListController {
       const businessId = String(res.locals.businessId || req.query.businessId || '');
       if (!businessId) return res.status(401).json({ message: 'Bạn cần đăng nhập để xem sản phẩm' });
 
-      const keyword = String(req.query.q || '').trim().toLowerCase();
+      const keyword = normalizeForSearch(req.query.q);
       const categoryId = String(req.query.categoryId || '').trim();
       const status = String(req.query.status || '').trim();
       const page = Math.max(1, Number(req.query.page) || 1);
@@ -132,11 +133,15 @@ export class ProductListController {
 
       let items = mapped;
       if (keyword) {
+        // So khớp trên chuỗi đã chuẩn hoá: gõ có dấu hay không dấu đều ra cùng kết quả.
         items = items.filter(
           (m) =>
-            m.name.toLowerCase().includes(keyword) ||
-            m.code.toLowerCase().includes(keyword) ||
-            (m.skus || []).some((s: any) => String(s.sku).toLowerCase().includes(keyword) || String(s.barcode || '').includes(keyword))
+            normalizeForSearch(m.name).includes(keyword) ||
+            normalizeForSearch(m.code).includes(keyword) ||
+            (m.skus || []).some(
+              (s: any) =>
+                normalizeForSearch(s.sku).includes(keyword) || normalizeForSearch(s.barcode).includes(keyword)
+            )
         );
       }
       if (categoryId) {
