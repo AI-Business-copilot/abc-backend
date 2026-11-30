@@ -13,11 +13,19 @@ let insightQuery;
 let forecastQuery;
 let forecastRow;
 let runRow;
+let salesRow = { units: 40, gross: new Prisma.Decimal(4800000), discount: new Prisma.Decimal(480000), cogs: new Prisma.Decimal(2400000) };
 const tx = {
-  $queryRaw: async () => [{ today: "2026-04-24", at: new Date("2026-04-24T05:00:00Z") }],
+  $queryRaw: async (strings) => {
+    const sql = strings.join("?");
+    if (sql.includes("clock_timestamp")) return [{ today: "2026-04-24", at: new Date("2026-04-24T05:00:00Z") }];
+    if (sql.includes('FROM "orders"')) return [salesRow];
+    if (sql.includes('FROM "inventory_balances"')) return [{ qty: 30 }];
+    if (sql.includes('FROM "purchase_order_items"')) return [{ qty: 12 }];
+    throw new Error(`Unexpected query: ${sql}`);
+  },
   productVariant: { findFirst: async (query) => {
     productQuery = query;
-    return query.where.businessId === "business-1" ? { id, sku: "SKU-1", basePrice: new Prisma.Decimal(100), costPrice: new Prisma.Decimal(50), isActive: true, template: { name: "Áo" } } : null;
+    return query.where.businessId === "business-1" ? { id, sku: "SKU-1", basePrice: new Prisma.Decimal(100), costPrice: new Prisma.Decimal(50), isActive: true, template: { id: "tpl-1", name: "Áo" } } : null;
   } },
   aiInsightRun: { findFirst: async (query) => { insightQuery = query; return runRow; } },
   aiForecast: { findUnique: async (query) => { forecastQuery = query; return forecastRow; } },
@@ -133,8 +141,22 @@ test("basis and SKU search scope reads to the business and preserve forecast sna
   assert.equal(forecastQuery.where.businessId_variantId.businessId, "business-1");
   assert.equal(transactionOptions.isolationLevel, "RepeatableRead");
   assert.equal(basis.variant.basePrice, "100.00");
+  assert.equal(basis.variant.templateId, "tpl-1");
   assert.equal(basis.forecast.status, "READY");
   assert.equal(basis.forecast.dataAsOf, "2026-04-23");
+  assert.deepEqual(basis.stock, { sellable: 30, incoming: 12 });
+  assert.equal(basis.recent.from, "2026-03-27");
+  assert.equal(basis.recent.to, "2026-04-23");
+  assert.equal(basis.recent.unitsSold, 40);
+  assert.equal(basis.recent.netRevenue, "4320000.00");
+  assert.equal(basis.recent.avgNetPrice, "108000.00");
+  assert.equal(basis.recent.discountPercent, "10.00");
+  assert.equal(basis.recent.marginPercent, "44.44");
+  salesRow = { units: null, gross: null, discount: null, cogs: null };
+  const quiet = await getSimulationBasis("business-1", { variantId: id });
+  assert.equal(quiet.recent.unitsSold, 0);
+  assert.equal(quiet.recent.avgNetPrice, null);
+  assert.equal(quiet.recent.marginPercent, null);
   await assert.rejects(getSimulationBasis("other-business", { variantId: id }), /Không tìm thấy/);
   const list = await searchSimulationVariants("business-1", { search: " áo " });
   assert.equal(listQuery.where.businessId, "business-1");
@@ -149,4 +171,41 @@ test("basis and SKU search scope reads to the business and preserve forecast sna
   assert.equal(second.hasMore, false);
   await assert.rejects(searchSimulationVariants("business-1", { page: "0" }), /không hợp lệ/);
   await assert.rejects(searchSimulationVariants("business-1", { pageSize: "51" }), /không hợp lệ/);
+});
+
+test("analysis explains the profit change, break-even quantity and price floor exactly", () => {
+  const base = { quantity: "45", price: "100000", unitCost: "50000", discountPercent: "0", operatingExpense: null };
+  const result = calculateComparison(base, { ...base, quantity: "54", discountPercent: "10" });
+  const { analysis, changes } = result;
+  assert.equal(analysis.baseline.unitProfit, "50000.00");
+  assert.equal(analysis.scenario.unitNetPrice, "90000.00");
+  assert.equal(analysis.scenario.unitProfit, "40000.00");
+  assert.equal(analysis.scenario.marginPercent, "44.44");
+  const bridge = analysis.bridge;
+  assert.equal(bridge.quantityEffect, "450000.00");
+  assert.equal(bridge.costEffect, "0.00");
+  assert.equal(bridge.priceEffect, "-540000.00");
+  assert.equal(new Prisma.Decimal(bridge.quantityEffect).plus(bridge.priceEffect).plus(bridge.costEffect).toFixed(2), changes.grossProfit.difference);
+  assert.deepEqual(analysis.breakeven, { status: "REACHABLE", quantity: "57", increasePercent: "26.67" });
+  assert.equal(analysis.floorPrice, "55555.56");
+  assert.equal(analysis.curve.length, 21);
+  assert.equal(analysis.curve[0].quantity, "0");
+  assert.equal(analysis.curve[0].scenario, "0.00");
+  assert.ok(new Prisma.Decimal(analysis.curve[20].quantity).gte(57));
+});
+
+test("analysis handles unprofitable or unreachable break-even cases and keeps the bridge consistent with cost changes", () => {
+  const base = { quantity: "10", price: "100000", unitCost: "50000", discountPercent: "0", operatingExpense: null };
+  const underCost = calculateComparison(base, { ...base, price: "40000" }).analysis;
+  assert.equal(underCost.breakeven.status, "UNREACHABLE");
+  assert.equal(underCost.breakeven.quantity, null);
+  const flat = calculateComparison({ ...base, price: "40000" }, base).analysis;
+  assert.equal(flat.breakeven.status, "NOT_NEEDED");
+  const free = calculateComparison(base, { ...base, discountPercent: "100" }).analysis;
+  assert.equal(free.floorPrice, null);
+  assert.equal(free.scenario.marginPercent, null);
+  const dearer = calculateComparison(base, { ...base, quantity: "12", unitCost: "55000.55", price: "99999.99", discountPercent: "3.33" });
+  const parts = dearer.analysis.bridge;
+  assert.equal(new Prisma.Decimal(parts.quantityEffect).plus(parts.priceEffect).plus(parts.costEffect).toFixed(2), dearer.changes.grossProfit.difference);
+  assert.equal(parts.costEffect, "-60006.60");
 });

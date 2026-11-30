@@ -3,9 +3,10 @@ import { Prisma } from "@prisma/client";
 import { HttpError } from "../../shared/http/http-error";
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import { addDays } from "../ai-insights/snapshot/build-snapshot";
+import { SimulationDecimal, analyzeComparison } from "./profit-simulation-analysis";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const SimulationDecimal = Prisma.Decimal.clone({ precision: 50, rounding: Prisma.Decimal.ROUND_HALF_UP });
+const RECENT_DAYS = 28;
 const isObject = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 const day = (value: Date) => value.toISOString().slice(0, 10);
@@ -69,6 +70,7 @@ export function calculateComparison(baseline: unknown, scenario: unknown) {
       afterExpense: base.afterExpense !== null && alternative.afterExpense !== null
         ? difference(alternative.afterExpense, base.afterExpense) : null,
     },
+    analysis: analyzeComparison(base, alternative),
   };
 }
 
@@ -190,13 +192,66 @@ export async function searchSimulationVariants(businessId: string, query: Record
   return { items: rows.slice(0, pageSize).map((row) => ({ id: row.id, sku: row.sku, name: row.template.name, isActive: row.isActive })), page, pageSize, hasMore: rows.length > pageSize };
 }
 
+async function recentSales(tx: Prisma.TransactionClient, businessId: string, variant: string, today: string) {
+  const from = addDays(today, -RECENT_DAYS);
+  const to = addDays(today, -1);
+  const rows = await tx.$queryRaw<Array<{ units: number | null; gross: Prisma.Decimal | null; discount: Prisma.Decimal | null; cogs: Prisma.Decimal | null }>>`
+    SELECT SUM(oi."quantity")::int AS "units",
+           SUM(oi."subtotal") AS "gross",
+           SUM(oi."discount_amount") AS "discount",
+           SUM(oi."unit_cost" * oi."quantity") AS "cogs"
+    FROM "orders" o
+    JOIN "order_items" oi ON oi."order_id" = o."id"
+    WHERE o."business_id" = ${businessId}::uuid AND oi."variant_id" = ${variant}::uuid
+      AND o."status" = 'COMPLETED'
+      AND o."created_at" >= ${new Date(`${from}T00:00:00.000+07:00`)}
+      AND o."created_at" < ${new Date(`${today}T00:00:00.000+07:00`)}
+  `;
+  const row = rows[0];
+  const units = row?.units ?? 0;
+  const gross = new SimulationDecimal(row?.gross?.toString() ?? "0");
+  const discount = new SimulationDecimal(row?.discount?.toString() ?? "0");
+  const cogs = new SimulationDecimal(row?.cogs?.toString() ?? "0");
+  const revenue = gross.minus(discount);
+  return {
+    days: RECENT_DAYS, from, to, unitsSold: units,
+    netRevenue: revenue.toFixed(2), cogs: cogs.toFixed(2),
+    avgNetPrice: units > 0 ? revenue.div(units).toFixed(2) : null,
+    discountPercent: gross.gt(0) ? discount.mul(100).div(gross).toFixed(2) : null,
+    marginPercent: revenue.gt(0) ? revenue.minus(cogs).mul(100).div(revenue).toFixed(2) : null,
+  };
+}
+
+/** Same sellable-stock rule as the inventory insights: damaged units and expired or unusable lots are excluded. */
+async function stockOf(tx: Prisma.TransactionClient, businessId: string, variant: string, today: string) {
+  const [stock, incoming] = await Promise.all([
+    tx.$queryRaw<Array<{ qty: number }>>`
+      SELECT COALESCE(SUM(GREATEST(ib."quantity_on_hand" - ib."damaged_quantity", 0)) FILTER (
+               WHERE ib."lot_item_id" IS NULL
+                  OR (li."status" IN ('HEALTHY', 'WARNING') AND li."expiration_date" >= ${today}::date)
+             ), 0)::int AS "qty"
+      FROM "inventory_balances" ib
+      LEFT JOIN "product_lot_items" li ON li."id" = ib."lot_item_id"
+      WHERE ib."business_id" = ${businessId}::uuid AND ib."variant_id" = ${variant}::uuid
+    `,
+    tx.$queryRaw<Array<{ qty: number }>>`
+      SELECT COALESCE(SUM(poi."ordered_qty" - poi."received_qty"), 0)::int AS "qty"
+      FROM "purchase_order_items" poi
+      JOIN "purchase_orders" po ON po."id" = poi."po_id"
+      WHERE po."business_id" = ${businessId}::uuid AND poi."variant_id" = ${variant}::uuid
+        AND po."status" IN ('ORDERED', 'PARTIALLY_RECEIVED') AND poi."ordered_qty" > poi."received_qty"
+    `,
+  ]);
+  return { sellable: stock[0]?.qty ?? 0, incoming: incoming[0]?.qty ?? 0 };
+}
+
 export async function getSimulationBasis(businessId: string, query: Record<string, unknown>) {
   const id = variantId(query.variantId);
   return prisma.$transaction(async (tx) => {
     const { today, at } = await transactionToday(tx);
     const [variant, latest, forecast] = await Promise.all([
       tx.productVariant.findFirst({ where: { id, businessId, template: { businessId } }, select: {
-        id: true, sku: true, basePrice: true, costPrice: true, isActive: true, template: { select: { name: true } },
+        id: true, sku: true, basePrice: true, costPrice: true, isActive: true, template: { select: { id: true, name: true } },
       } }),
       tx.aiInsightRun.findFirst({ where: { businessId }, orderBy: [{ startedAt: "desc" }, { id: "desc" }],
         select: { id: true, status: true, dataAsOf: true, finishedAt: true, summary: true } }),
@@ -204,10 +259,11 @@ export async function getSimulationBasis(businessId: string, query: Record<strin
         select: { runId: true, asOf: true, status: true, model: true, confidence: true, result: true, updatedAt: true } }),
     ]);
     if (!variant) throw new HttpError(404, "Không tìm thấy SKU trong cửa hàng.");
+    const [recent, stock] = await Promise.all([recentSales(tx, businessId, id, today), stockOf(tx, businessId, id, today)]);
     return {
-      variant: { id: variant.id, sku: variant.sku, name: variant.template.name, isActive: variant.isActive,
+      variant: { id: variant.id, sku: variant.sku, name: variant.template.name, templateId: variant.template.id, isActive: variant.isActive,
         basePrice: variant.basePrice.toFixed(2), costPrice: variant.costPrice.toFixed(2) },
-      today, asOf: at, forecast: simulationForecast(today, latest, forecast),
+      today, asOf: at, forecast: simulationForecast(today, latest, forecast), recent, stock,
     };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
 }

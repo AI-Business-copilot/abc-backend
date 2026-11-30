@@ -44,6 +44,8 @@ function setup(t, options = {}) {
         supplierProduct: { findFirst: async ({ where }) => ({
           supplyPrice: new Prisma.Decimal(options.changedPrice && where.supplierId === "b" ? 11 : 10),
           leadTimeDays: 3,
+          supplier: { name: `NCC ${where.supplierId}` },
+          ...(options.offers?.[where.supplierId] ?? {}),
         }) },
         local,
       };
@@ -94,4 +96,44 @@ test("changed forecast rejects before creating drafts", async (t) => {
   const state = setup(t, { stale: true });
   await assert.rejects(create(), /Dự báo đã thay đổi/);
   assert.equal(state.orders.length, 0);
+});
+
+test("another supplier must be ordered from within its own minimum and multiple", async (t) => {
+  const state = setup(t, { offers: { z: { minOrderQty: 10, orderMultiple: 5 } } });
+  const order = (qty) => replenishmentService.createDraftOrders("business", "auth", "user", { items: [{ id: "a", qty, supplierId: "z" }] });
+  await assert.rejects(order(6), (error) => error.statusCode === 400 && /tối thiểu 10/.test(error.message));
+  await assert.rejects(order(12), (error) => error.statusCode === 400 && /bội số của 5/.test(error.message));
+  assert.equal(state.orders.length, 0);
+  assert.deepEqual(state.items.map((item) => item.status), ["PENDING", "PENDING"]);
+  await order(15);
+  assert.equal(state.orders.length, 1);
+  assert.deepEqual(state.items.map((item) => item.status), ["ORDERED", "PENDING"]);
+});
+
+test("the suggested supplier only warns when a quantity is fine-tuned", async (t) => {
+  const state = setup(t, { offers: { a: { minOrderQty: 10, orderMultiple: 5 } } });
+  await replenishmentService.createDraftOrders("business", "auth", "user", { items: [{ id: "a", qty: 7 }] });
+  assert.equal(state.orders.length, 1);
+});
+
+test("preview groups lines by supplier, shows issues, and writes nothing", async (t) => {
+  const state = setup(t, { offers: { a: { minOrderQty: 10, orderMultiple: 5 }, z: { minOrderQty: 10, orderMultiple: 5, leadTimeDays: 6 } } });
+  const items = state.items;
+  const previous = [prisma.aiReplenishmentItem.findMany, prisma.supplierProduct];
+  prisma.aiReplenishmentItem.findMany = async ({ where }) => items.filter((row) => where.id.in.includes(row.id) && row.status === where.status);
+  prisma.supplierProduct = { findFirst: async ({ where }) => ({
+    supplyPrice: new Prisma.Decimal(10), leadTimeDays: 3, supplier: { name: `NCC ${where.supplierId}` },
+    ...({ a: { minOrderQty: 10, orderMultiple: 5 }, z: { minOrderQty: 10, orderMultiple: 5, leadTimeDays: 6 } })[where.supplierId],
+  }) };
+  t.after(() => { [prisma.aiReplenishmentItem.findMany, prisma.supplierProduct] = previous; });
+
+  const result = await replenishmentService.previewDraftOrders("business", { items: [{ id: "a", qty: 7 }, { id: "b", qty: 6, supplierId: "z" }] });
+  assert.equal(result.canCreate, false);
+  assert.deepEqual(result.groups.map((group) => group.supplierId), ["a", "z"]);
+  assert.deepEqual(result.groups.map((group) => group.expectedDeliveryDate), ["2025-02-01", "2025-02-04"]);
+  assert.equal(result.groups[0].total, 70);
+  assert.deepEqual(result.issues.map((issue) => [issue.sku, issue.level]), [["a", "warning"], ["b", "error"]]);
+  assert.equal(result.orderDate, "2025-01-29");
+  assert.equal(state.orders.length, 0);
+  assert.deepEqual(state.items.map((item) => item.status), ["PENDING", "PENDING"]);
 });

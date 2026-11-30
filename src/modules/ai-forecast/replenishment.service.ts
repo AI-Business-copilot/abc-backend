@@ -138,6 +138,74 @@ function present(row: ItemRow) {
 
 const LIVE_STATUSES = ["PENDING", "ORDERED"];
 
+interface RequestedLine { id: string; qty: number | null; supplierId: string | null }
+
+function parseRequested(body: Record<string, unknown>): RequestedLine[] {
+  const lines = body.items;
+  if (!Array.isArray(lines) || lines.length < 1 || lines.length > 200) throw new HttpError(400, "items must contain 1-200 lines.");
+  const requested = lines.map((line: unknown) => {
+    if (!line || typeof line !== "object" || Array.isArray(line)) throw new HttpError(400, "Each line must be an object.");
+    const { id, qty: rawQty, supplierId } = line as Record<string, unknown>;
+    const qty = rawQty === undefined ? null : Number(rawQty);
+    if (typeof id !== "string") throw new HttpError(400, "Each line needs the suggestion id.");
+    if (qty !== null && (!Number.isInteger(qty) || qty < 1)) throw new HttpError(400, "qty must be a positive integer.");
+    return { id, qty, supplierId: typeof supplierId === "string" ? supplierId : null };
+  });
+  if (new Set(requested.map((r) => r.id)).size !== requested.length) throw new HttpError(400, "Duplicate suggestion in request.");
+  return requested;
+}
+
+export interface DraftIssue { id: string; sku: string; level: "error" | "warning"; message: string; status: number }
+interface DraftLine { row: ItemRow; supplierId: string; supplierName: string | null; qty: number; unitPrice: string; leadTime: number }
+type SupplierReader = { supplierProduct: Pick<Prisma.TransactionClient["supplierProduct"], "findFirst"> };
+
+/**
+ * Checks every requested line against the supplier that will receive it. Errors are what creating the draft rejects;
+ * a different supplier must be ordered from within its own minimum and multiple, while the suggested supplier only warns
+ * so the owner can still fine-tune a quantity. Used by both the preview and the real creation so they never disagree.
+ */
+async function resolveDraftLines(db: SupplierReader, businessId: string, rows: ItemRow[], requested: RequestedLine[]) {
+  const lines: DraftLine[] = [];
+  const issues: DraftIssue[] = [];
+  for (const request of requested) {
+    const row = rows.find((r) => r.id === request.id)!;
+    const sku = row.variant.sku;
+    const add = (level: DraftIssue["level"], message: string, status = 400) => issues.push({ id: row.id, sku, level, message, status });
+    const supplierId = request.supplierId ?? row.supplierId;
+    if (!supplierId) { add("error", `Chưa có nhà cung cấp cho ${sku}. Hãy chọn nhà cung cấp trước khi tạo đơn.`); continue; }
+    const offer = await db.supplierProduct.findFirst({
+      where: { businessId, supplierId, variantId: row.variantId, isActive: true },
+      include: { supplier: { select: { name: true } } },
+    });
+    if (!offer) { add("error", `Nhà cung cấp đã chọn chưa bán ${sku}.`); continue; }
+    const sameSupplier = supplierId === row.supplierId;
+    if (sameSupplier && !offer.supplyPrice.equals(row.unitCost)) {
+      add("error", `Giá nhập ${sku} đã thay đổi. Hãy phân tích lại trước khi tạo đơn.`, 409);
+      continue;
+    }
+    const details = row.details as { leadTimeDays?: number; incoming?: Array<{ overdue?: boolean }> };
+    const leadTime = sameSupplier ? details.leadTimeDays ?? 3 : offer.leadTimeDays ?? details.leadTimeDays ?? 3;
+    const qty = request.qty ?? row.suggestedQty;
+    const minimum = Math.max(1, offer.minOrderQty ?? 1);
+    const multiple = Math.max(1, offer.orderMultiple ?? 1);
+    const level: DraftIssue["level"] = sameSupplier ? "warning" : "error";
+    if (qty < minimum) add(level, `${sku}: nhà cung cấp yêu cầu đặt tối thiểu ${minimum} sản phẩm.`);
+    else if (qty % multiple !== 0) add(level, `${sku}: nhà cung cấp chỉ nhận số lượng theo bội số của ${multiple}.`);
+    if (Number(offer.supplyPrice) === 0) add("warning", `${sku}: giá nhập đang bằng 0; hãy kiểm tra trước khi đặt hàng.`);
+    if (Array.isArray(details.incoming) && details.incoming.some((po) => po?.overdue === true)) {
+      add("warning", `${sku}: có đơn đang về đã quá ngày giao dự kiến.`);
+    }
+    lines.push({ row, supplierId, supplierName: offer.supplier?.name ?? null, qty, unitPrice: offer.supplyPrice.toFixed(2), leadTime });
+  }
+  return { lines, issues };
+}
+
+function groupBySupplier(lines: DraftLine[]) {
+  const groups = new Map<string, DraftLine[]>();
+  for (const line of lines) groups.set(line.supplierId, [...(groups.get(line.supplierId) ?? []), line]);
+  return groups;
+}
+
 async function forecastAvailability(businessId: string) {
   const [latestRun, latestForecast, today] = await Promise.all([
     prisma.aiInsightRun.findFirst({ where: { businessId }, orderBy: { startedAt: "desc" } }),
@@ -233,19 +301,75 @@ export class ReplenishmentService {
     return present(row);
   }
 
+  /** Active suppliers that sell the product of a suggestion, so the owner can order from another one. */
+  async suppliers(businessId: string, id: string) {
+    const item = await prisma.aiReplenishmentItem.findFirst({ where: { id, businessId }, select: { variantId: true, supplierId: true } });
+    if (!item) throw new HttpError(404, "Suggestion not found.");
+    const offers = await prisma.supplierProduct.findMany({
+      where: { businessId, variantId: item.variantId, isActive: true, supplier: { isActive: true } },
+      include: { supplier: { select: { name: true } } },
+    });
+    return {
+      items: offers
+        .map((offer) => ({
+          supplierId: offer.supplierId,
+          supplierName: offer.supplier.name,
+          supplyPrice: Number(offer.supplyPrice),
+          minOrderQty: Math.max(1, offer.minOrderQty),
+          orderMultiple: Math.max(1, offer.orderMultiple),
+          leadTimeDays: offer.leadTimeDays,
+          isPreferred: offer.isPreferred,
+          isSuggested: offer.supplierId === item.supplierId,
+        }))
+        .sort((a, b) => Number(b.isSuggested) - Number(a.isSuggested) || Number(b.isPreferred) - Number(a.isPreferred) || a.supplyPrice - b.supplyPrice),
+    };
+  }
+
+  /** Shows what creating the drafts would do, with the same checks, without writing anything. */
+  async previewDraftOrders(businessId: string, body: Record<string, unknown>) {
+    const requested = parseRequested(body);
+    const availability = await forecastAvailability(businessId);
+    if (!availability.ready) throw new HttpError(409, "Dự báo chưa được cập nhật hoặc tạm thời không khả dụng. Hãy phân tích lại trước khi tạo đơn nháp.");
+    const today = await businessToday();
+    const rows = await prisma.aiReplenishmentItem.findMany({
+      where: { businessId, id: { in: requested.map((r) => r.id) }, status: "PENDING" },
+      include,
+    });
+    if (rows.length !== requested.length || rows.some((row) => row.runId !== availability.runId)) {
+      throw new HttpError(409, "Gợi ý đã cũ hoặc không còn chờ xử lý. Hãy phân tích lại và tải lại trang.");
+    }
+    const { lines, issues } = await resolveDraftLines(prisma, businessId, rows, requested);
+    const groups = [...groupBySupplier(lines)].map(([supplierId, group]) => {
+      const items = group.map((line) => ({
+        id: line.row.id,
+        variantId: line.row.variantId,
+        sku: line.row.variant.sku,
+        productName: line.row.variant.template?.name ?? line.row.variant.sku,
+        qty: line.qty,
+        unitPrice: Number(line.unitPrice),
+        amount: Math.round(line.qty * Number(line.unitPrice) * 100) / 100,
+        leadTimeDays: line.leadTime,
+      }));
+      return {
+        supplierId,
+        supplierName: group[0].supplierName,
+        expectedDeliveryDate: addDays(today, Math.max(...group.map((line) => line.leadTime))),
+        total: Math.round(items.reduce((sum, item) => sum + item.amount, 0) * 100) / 100,
+        lines: items,
+      };
+    });
+    return {
+      orderDate: today,
+      groups,
+      issues,
+      total: Math.round(groups.reduce((sum, group) => sum + group.total, 0) * 100) / 100,
+      canCreate: !issues.some((issue) => issue.level === "error"),
+    };
+  }
+
   /** Creates one draft PO per supplier from the selected suggestions; the owner confirms each draft in Purchases. */
   async createDraftOrders(businessId: string, authUserId: string, userId: string, body: Record<string, unknown>) {
-    const lines = body.items;
-    if (!Array.isArray(lines) || lines.length < 1 || lines.length > 200) throw new HttpError(400, "items must contain 1-200 lines.");
-    const requested = lines.map((line: unknown) => {
-      if (!line || typeof line !== "object" || Array.isArray(line)) throw new HttpError(400, "Each line must be an object.");
-      const { id, qty: rawQty, supplierId } = line as Record<string, unknown>;
-      const qty = rawQty === undefined ? null : Number(rawQty);
-      if (typeof id !== "string") throw new HttpError(400, "Each line needs the suggestion id.");
-      if (qty !== null && (!Number.isInteger(qty) || qty < 1)) throw new HttpError(400, "qty must be a positive integer.");
-      return { id, qty, supplierId: typeof supplierId === "string" ? supplierId : null };
-    });
-    if (new Set(requested.map((r) => r.id)).size !== requested.length) throw new HttpError(400, "Duplicate suggestion in request.");
+    const requested = parseRequested(body);
 
     const availability = await forecastAvailability(businessId);
     if (!availability.ready) throw new HttpError(409, "Dự báo chưa được cập nhật hoặc tạm thời không khả dụng. Hãy phân tích lại trước khi tạo đơn nháp.");
@@ -266,22 +390,10 @@ export class ReplenishmentService {
         throw new HttpError(409, "Gợi ý đã cũ hoặc không còn chờ xử lý. Hãy phân tích lại và tải lại trang.");
       }
 
-      const groups = new Map<string, Array<{ row: ItemRow; qty: number; unitPrice: string; leadTime: number }>>();
-      for (const request of requested) {
-        const row = rows.find((r) => r.id === request.id)!;
-        const supplierId = request.supplierId ?? row.supplierId;
-        if (!supplierId) throw new HttpError(400, `Chưa có nhà cung cấp cho ${row.variant.sku}. Hãy chọn nhà cung cấp trước khi tạo đơn.`);
-        const offer = await tx.supplierProduct.findFirst({ where: { businessId, supplierId, variantId: row.variantId, isActive: true } });
-        if (!offer) throw new HttpError(400, `Nhà cung cấp đã chọn chưa bán ${row.variant.sku}.`);
-        if (supplierId === row.supplierId && !offer.supplyPrice.equals(row.unitCost)) {
-          throw new HttpError(409, `Giá nhập ${row.variant.sku} đã thay đổi. Hãy phân tích lại trước khi tạo đơn.`);
-        }
-        const details = row.details as { leadTimeDays?: number };
-        const leadTime = supplierId === row.supplierId ? details.leadTimeDays ?? 3 : offer.leadTimeDays ?? details.leadTimeDays ?? 3;
-        const list = groups.get(supplierId) ?? [];
-        list.push({ row, qty: request.qty ?? row.suggestedQty, unitPrice: offer.supplyPrice.toFixed(2), leadTime });
-        groups.set(supplierId, list);
-      }
+      const resolved = await resolveDraftLines(tx, businessId, rows, requested);
+      const blocking = resolved.issues.find((issue) => issue.level === "error");
+      if (blocking) throw new HttpError(blocking.status, blocking.message);
+      const groups = groupBySupplier(resolved.lines);
 
       const created: Array<{ id: string; poCode: string; supplierId: string; lines: number }> = [];
       for (const [supplierId, group] of groups) {
