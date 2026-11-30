@@ -555,6 +555,8 @@ model ProductLotItem {
   businessId        String    @map("business_id") @db.Uuid
   lotId             String    @map("lot_id") @db.Uuid
   variantId         String    @map("variant_id") @db.Uuid
+  /// The scannable code printed on the label of this lot item. Unique per business.
+  barcode           String?   @map("barcode") @db.VarChar(100)
   manufacturingDate DateTime? @map("manufacturing_date") @db.Date
   expirationDate    DateTime  @map("expiration_date") @db.Date
   /// SQL CHECK (alert_days_before >= 0); can ap dung bang SQL rieng.
@@ -593,6 +595,7 @@ model ProductLotItem {
   @@index([businessId, variantId], map: "idx_product_lot_items_business_variant")
   @@index([lotId], map: "idx_product_lot_items_lot")
   @@index([businessId, shelfCellId], map: "idx_product_lot_items_business_shelf_cell")
+  @@unique([businessId, barcode], map: "uq_product_lot_item_barcode")
   @@map("product_lot_items")
 }
 

@@ -427,6 +427,10 @@ components:
           format: uuid
         lotNumber:
           type: string
+        barcode:
+          type: string
+          nullable: true
+          description: The code printed on the label of the goods, like LI-2026-00001.
         manufacturingDate:
           type: string
           format: date
@@ -446,6 +450,69 @@ components:
             - $ref: '#/components/schemas/ShelfCellLocation'
           nullable: true
           description: The shelf and position the lot sits on, null when it has no location yet.
+
+    ScannedLotItem:
+      type: object
+      description: >
+        The lot item a scanned label points at. It holds everything the row editor needs to fill
+        one audit row, so a scan names the product, the SKU and the lot in one go.
+      properties:
+        lotItemId:
+          type: string
+          format: uuid
+          description: The lot item id, which is what an audit row points at.
+        barcode:
+          type: string
+          nullable: true
+          description: The code printed on the label of the goods, like LI-2026-00001.
+        lotId:
+          type: string
+          format: uuid
+        lotNumber:
+          type: string
+        variantId:
+          type: string
+          format: uuid
+        sku:
+          type: string
+        variantBarcode:
+          type: string
+          nullable: true
+        attributeText:
+          type: string
+          description: The attributes of the SKU, joined.
+        productId:
+          type: string
+          format: uuid
+          description: Product template id.
+        productName:
+          type: string
+        productImageUrl:
+          type: string
+          nullable: true
+        hasLotTracking:
+          type: boolean
+        manufacturingDate:
+          type: string
+          format: date-time
+          nullable: true
+        expirationDate:
+          type: string
+          format: date-time
+        onHand:
+          type: integer
+        dbStatus:
+          type: string
+        effectiveStatus:
+          type: string
+          enum: [HEALTHY, WARNING, UNUSABLE, QUARANTINED, SCRAPPED]
+        isScrapped:
+          type: boolean
+        isQuarantined:
+          type: boolean
+        hasOpenScrapOrder:
+          type: boolean
+          description: True when a scrap order still blocks the lot from being counted.
 
     LotDetail:
       type: object
@@ -1354,6 +1421,34 @@ paths:
           description: The caller is not the owner of the business
   
   # F08 ENDPOINTS
+  /inventory/lot-items/barcode/{barcode}:
+    get:
+      tags: [F07 Stock Audit]
+      summary: Find the lot item a scanned label points at
+      description: >
+        "Permission: inventory.read. The code is printed on the label of the goods, like
+        LI-2026-00001. It sits on the lot item, which is the unit a stock audit counts, so a
+        scan names exactly one audit row with no need to pick a SKU by hand. The code is read
+        case-insensitively."
+      parameters:
+        - $ref: '#/components/parameters/businessIdHeader'
+        - name: barcode
+          in: path
+          required: true
+          description: The code printed on the label of the goods.
+          schema:
+            type: string
+            example: LI-2026-00001
+      responses:
+        '200':
+          description: The lot item the label points at
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScannedLotItem'
+        '404':
+          description: No lot item in this business carries that code
+
   /inventory/lots/expiring:
     get:
       tags: [F08 Lot Management]

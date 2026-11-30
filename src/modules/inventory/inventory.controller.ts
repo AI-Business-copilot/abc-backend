@@ -567,6 +567,20 @@ export class InventoryController {
     }
   }
 
+  /**
+   * F07: the lot item a scanned label points at. The staff scan the code printed on the label
+   * of the goods, and the row they are counting comes back ready to fill.
+   */
+  async getLotItemByBarcode(req: Request, res: Response) {
+    try {
+      const businessId = String(res.locals.businessId || "");
+      const result = await lotService.findLotItemByBarcode(businessId, String(req.params.barcode));
+      return res.json(result);
+    } catch (err: any) {
+      return fail(res, err);
+    }
+  }
+
   async quarantineLot(req: Request, res: Response) {
     try {
       const businessId = String(res.locals.businessId || "");
