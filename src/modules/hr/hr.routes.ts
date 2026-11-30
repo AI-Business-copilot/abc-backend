@@ -1,0 +1,85 @@
+import { Router, type NextFunction, type Request, type Response } from "express";
+import multer from "multer";
+
+import { HttpError } from "../../shared/http/http-error";
+import { requireBusinessScope } from "../../shared/auth/business-scope.middleware";
+import { requirePermission } from "../../shared/auth/require-permission.middleware";
+import { requireSupabaseIdentity } from "../../shared/auth/supabase-auth.middleware";
+import { hrController } from "./hr.controller";
+
+const router = Router();
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 2, fieldSize: 4096 },
+}).single("file");
+
+function workbook(req: Request, res: Response, next: NextFunction) {
+  upload(req, res, (error) => {
+    if (error) {
+      return next(error instanceof multer.MulterError
+        ? new HttpError(400, "Chon mot file Excel toi da 5 MB.")
+        : error);
+    }
+    if (!req.file || !/\.xlsx$/i.test(req.file.originalname)) {
+      return next(new HttpError(400, "Chon file Excel .xlsx."));
+    }
+    next();
+  });
+}
+
+router.use(requireSupabaseIdentity, requireBusinessScope);
+
+// Nhan vien
+router.get("/employees", requirePermission("employees.read"), hrController.listEmployees.bind(hrController));
+router.post("/employees", requirePermission("employees.manage"), hrController.createEmployee.bind(hrController));
+router.patch("/employees/:id", requirePermission("employees.manage"), hrController.updateEmployee.bind(hrController));
+router.delete("/employees/:id", requirePermission("employees.manage"), hrController.removeEmployee.bind(hrController));
+router.get("/employees/import-template", requirePermission("employees.read"), hrController.employeeTemplate.bind(hrController));
+router.post("/employees/import", requirePermission("employees.manage"), workbook, hrController.importEmployees.bind(hrController));
+
+// Ca lam va lich
+router.get("/shifts", requirePermission("employees.read"), hrController.listShifts.bind(hrController));
+router.post("/shifts", requirePermission("attendance.manage"), hrController.createShift.bind(hrController));
+router.patch("/shifts/:id", requirePermission("attendance.manage"), hrController.updateShift.bind(hrController));
+router.delete("/shifts/:id", requirePermission("attendance.manage"), hrController.removeShift.bind(hrController));
+router.get("/holidays", requirePermission("employees.read"), hrController.listHolidays.bind(hrController));
+router.post("/holidays", requirePermission("attendance.manage"), hrController.createHoliday.bind(hrController));
+router.delete("/holidays/:id", requirePermission("attendance.manage"), hrController.removeHoliday.bind(hrController));
+router.get("/schedules", requirePermission("employees.read"), hrController.listSchedules.bind(hrController));
+router.post("/schedules", requirePermission("attendance.manage"), hrController.createSchedule.bind(hrController));
+router.patch("/schedules/:id", requirePermission("attendance.manage"), hrController.updateSchedule.bind(hrController));
+router.post("/schedules/:id/assignments", requirePermission("attendance.manage"), hrController.assignSchedule.bind(hrController));
+router.delete("/schedules/:id", requirePermission("attendance.manage"), hrController.removeSchedule.bind(hrController));
+
+// Cai dat va mau luong
+router.get("/payroll-settings", requirePermission("payroll.read"), hrController.getSetting.bind(hrController));
+router.put("/payroll-settings", requirePermission("payroll.manage"), hrController.upsertSetting.bind(hrController));
+router.get("/salary-templates", requirePermission("payroll.read"), hrController.listTemplates.bind(hrController));
+router.post("/salary-templates", requirePermission("payroll.manage"), hrController.createTemplate.bind(hrController));
+router.patch("/salary-templates/:id", requirePermission("payroll.manage"), hrController.updateTemplate.bind(hrController));
+router.delete("/salary-templates/:id", requirePermission("payroll.manage"), hrController.removeTemplate.bind(hrController));
+router.get("/salary-templates/commission-template", requirePermission("payroll.read"), hrController.commissionTemplate.bind(hrController));
+router.post("/salary-templates/import-commissions", requirePermission("payroll.manage"), workbook, hrController.importCommissions.bind(hrController));
+router.get("/employee-salaries", requirePermission("payroll.read"), hrController.listEmployeeSalaries.bind(hrController));
+router.put("/employee-salaries/:employeeId", requirePermission("payroll.manage"), hrController.upsertEmployeeSalary.bind(hrController));
+router.delete("/employee-salaries/:employeeId", requirePermission("payroll.manage"), hrController.removeEmployeeSalary.bind(hrController));
+router.get("/allowances", requirePermission("payroll.read"), hrController.listAllowances.bind(hrController));
+router.post("/allowances", requirePermission("payroll.manage"), hrController.createAllowance.bind(hrController));
+router.patch("/allowances/:id", requirePermission("payroll.manage"), hrController.updateAllowance.bind(hrController));
+router.delete("/allowances/:id", requirePermission("payroll.manage"), hrController.removeAllowance.bind(hrController));
+router.get("/deductions", requirePermission("payroll.read"), hrController.listDeductions.bind(hrController));
+router.post("/deductions", requirePermission("payroll.manage"), hrController.createDeduction.bind(hrController));
+router.patch("/deductions/:id", requirePermission("payroll.manage"), hrController.updateDeduction.bind(hrController));
+router.delete("/deductions/:id", requirePermission("payroll.manage"), hrController.removeDeduction.bind(hrController));
+
+// Tong hop luong, cong no va lich su
+router.get("/payroll/summary", requirePermission("payroll.read"), hrController.summary.bind(hrController));
+router.get("/payroll/sales-history", requirePermission("payroll.read"), hrController.salesHistory.bind(hrController));
+router.get("/payroll/deduction-history", requirePermission("payroll.read"), hrController.deductionHistory.bind(hrController));
+router.get("/payroll/payments", requirePermission("payroll.read"), hrController.payments.bind(hrController));
+router.post("/payroll/payments", requirePermission("payroll.manage"), hrController.recordPayment.bind(hrController));
+router.get("/payroll/debts", requirePermission("payroll.read"), hrController.debts.bind(hrController));
+router.post("/payroll/debts", requirePermission("payroll.manage"), hrController.recordDebt.bind(hrController));
+router.post("/payroll/deduction-events", requirePermission("payroll.manage"), hrController.recordDeductionEvent.bind(hrController));
+
+export default router;
