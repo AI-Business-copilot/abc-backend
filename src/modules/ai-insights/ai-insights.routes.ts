@@ -3,6 +3,7 @@ import { Router } from "express";
 import { requireBusinessScope } from "../../shared/auth/business-scope.middleware";
 import { requirePermission } from "../../shared/auth/require-permission.middleware";
 import { requireSupabaseIdentity } from "../../shared/auth/supabase-auth.middleware";
+import { HttpError } from "../../shared/http/http-error";
 import { aiInsightsService } from "./ai-insights.service";
 import { replenishmentService } from "../ai-forecast/replenishment.service";
 import { forecastHistory } from "../ai-forecast/forecast-history.service";
@@ -17,8 +18,14 @@ router.get("/summary", requirePermission("analytics.read"), async (_req, res) =>
   res.json(await aiInsightsService.summary(businessId(res.locals)));
 });
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 router.get("/inventory-outlook", requirePermission("analytics.read"), async (req, res) => {
-  res.json(await inventoryOutlook(businessId(res.locals), req.query));
+  const variantId = req.query.variantId;
+  if (variantId !== undefined && (typeof variantId !== "string" || !UUID.test(variantId))) {
+    throw new HttpError(400, "variantId is invalid.");
+  }
+  res.json(await inventoryOutlook(businessId(res.locals), req.query, variantId ? { variantIds: [variantId] } : undefined));
 });
 
 router.get("/settings", requirePermission("analytics.read"), async (_req, res) => {
@@ -35,6 +42,14 @@ router.post("/run", requirePermission("ai_insights.manage"), async (_req, res) =
 
 router.get("/replenishment", requirePermission("analytics.read"), async (req, res) => {
   res.json(await replenishmentService.list(businessId(res.locals), req.query));
+});
+
+router.post("/replenishment/draft-orders/preview", requirePermission("ai_insights.manage"), requirePermission("inventory.receive"), async (req, res) => {
+  res.json(await replenishmentService.previewDraftOrders(businessId(res.locals), req.body ?? {}));
+});
+
+router.get("/replenishment/:id/suppliers", requirePermission("analytics.read"), async (req, res) => {
+  res.json(await replenishmentService.suppliers(businessId(res.locals), String(req.params.id)));
 });
 
 router.post("/replenishment/draft-orders", requirePermission("ai_insights.manage"), requirePermission("inventory.receive"), async (req, res) => {

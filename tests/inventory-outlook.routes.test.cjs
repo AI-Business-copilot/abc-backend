@@ -17,8 +17,8 @@ mock("../src/shared/auth/business-scope.middleware", { requireBusinessScope: (re
 mock("../src/modules/ai-insights/ai-insights.service", { aiInsightsService: {} });
 mock("../src/modules/ai-forecast/replenishment.service", { replenishmentService: {} });
 mock("../src/modules/ai-forecast/forecast-history.service", { forecastHistory: () => {} });
-mock("../src/modules/ai-insights/inventory-outlook.service", { inventoryOutlook: async (businessId, query) => {
-  calls.push({ businessId, query });
+mock("../src/modules/ai-insights/inventory-outlook.service", { inventoryOutlook: async (businessId, query, options) => {
+  calls.push({ businessId, query, options });
   return { state: "READY" };
 } });
 const router = require("../src/modules/ai-insights/ai-insights.routes").default;
@@ -39,6 +39,28 @@ test("inventory outlook requires analytics.read and uses the scoped business", a
     assert.equal(calls.length, 1);
     assert.equal(calls[0].businessId, "scoped-business");
     assert.equal(calls[0].query.search, "SKU");
+  } finally {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+});
+
+test("inventory outlook can be narrowed to one valid variant", async () => {
+  calls.length = 0;
+  const app = express();
+  app.use(router);
+  app.use((err, _req, res, _next) => res.status(err.statusCode || 500).json({ error: err.message }));
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise((resolve) => server.once("listening", resolve));
+  try {
+    const base = `http://127.0.0.1:${server.address().port}/inventory-outlook`;
+    const headers = { "x-test-permissions": "analytics.read" };
+    const id = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    assert.equal((await fetch(`${base}?variantId=${id}`, { headers })).status, 200);
+    assert.deepEqual(calls[0].options, { variantIds: [id] });
+    assert.equal((await fetch(`${base}?variantId=not-a-uuid`, { headers })).status, 400);
+    assert.equal(calls.length, 1);
+    assert.equal((await fetch(base, { headers })).status, 200);
+    assert.equal(calls[1].options, undefined);
   } finally {
     await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }
