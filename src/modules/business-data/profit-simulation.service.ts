@@ -3,9 +3,10 @@ import { Prisma } from "@prisma/client";
 import { HttpError } from "../../shared/http/http-error";
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import { addDays } from "../ai-insights/snapshot/build-snapshot";
+import { SimulationDecimal, analyzeComparison } from "./profit-simulation-analysis";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const SimulationDecimal = Prisma.Decimal.clone({ precision: 50, rounding: Prisma.Decimal.ROUND_HALF_UP });
+const RECENT_DAYS = 28;
 const isObject = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 const day = (value: Date) => value.toISOString().slice(0, 10);
@@ -69,11 +70,28 @@ export function calculateComparison(baseline: unknown, scenario: unknown) {
       afterExpense: base.afterExpense !== null && alternative.afterExpense !== null
         ? difference(alternative.afterExpense, base.afterExpense) : null,
     },
+    analysis: analyzeComparison(base, alternative),
   };
 }
 
 type Run = { id: string; status: string; dataAsOf: Date; finishedAt: Date | null; summary: Prisma.JsonValue };
 type Forecast = { runId: string | null; asOf: Date; status: string; model: string | null; confidence: string | null; result: Prisma.JsonValue; updatedAt: Date };
+
+export function nextDayForecastTotals(result: Prisma.JsonValue) {
+  if (!isObject(result)) throw new HttpError(500, "Dữ liệu dự báo của SKU không hợp lệ.");
+  const next = result.nextDayForecast;
+  if (next === null || next === undefined ||
+      (isObject(next) && next.status === "UNAVAILABLE" &&
+        (next.reason === "MODEL_NOT_CONFIGURED" || next.reason === "SERVICE_NOT_SUPPORTED"))) return null;
+  if (!isObject(next) || next.status !== "OK" || next.policy !== "next-day-v1" || !isObject(next.totals)) {
+    throw new HttpError(500, "Dự báo kỳ ngày đầy đủ không hợp lệ.");
+  }
+  const { d7, d14, d28 } = next.totals;
+  if (typeof d7 !== "number" || typeof d14 !== "number" || typeof d28 !== "number" ||
+      !Number.isFinite(d7) || !Number.isFinite(d14) || !Number.isFinite(d28) ||
+      d7 < 0 || d14 < d7 || d28 < d14) throw new HttpError(500, "Tổng dự báo không hợp lệ.");
+  return { d7, d14, d28 };
+}
 
 export function simulationForecast(today: string, latest: Run | null, forecast: Forecast | null) {
   const unavailable = (reason: string) => ({ status: "UNAVAILABLE" as const, reason });
@@ -89,19 +107,11 @@ export function simulationForecast(today: string, latest: Run | null, forecast: 
   }
   if (forecast.status === "INSUFFICIENT_DATA") return unavailable("SKU chưa đủ dữ liệu để dự báo.");
   if (forecast.status !== "OK" || !isObject(forecast.result)) throw new HttpError(500, "Dữ liệu dự báo của SKU không hợp lệ.");
-  const next = forecast.result.nextDayForecast;
-  if (next === null || next === undefined ||
-      (isObject(next) && next.status === "UNAVAILABLE" &&
-        (next.reason === "MODEL_NOT_CONFIGURED" || next.reason === "SERVICE_NOT_SUPPORTED"))) {
+  const totals = nextDayForecastTotals(forecast.result);
+  if (!totals) {
     return unavailable("Không có dự báo cho kỳ ngày đầy đủ.");
   }
-  if (!isObject(next) || next.status !== "OK" || next.policy !== "next-day-v1" || !isObject(next.totals)) {
-    throw new HttpError(500, "Dự báo kỳ ngày đầy đủ không hợp lệ.");
-  }
-  const { d7, d14, d28 } = next.totals;
-  if (typeof d7 !== "number" || typeof d14 !== "number" || typeof d28 !== "number" ||
-      !Number.isFinite(d7) || !Number.isFinite(d14) || !Number.isFinite(d28) ||
-      d7 < 0 || d14 < d7 || d28 < d14) throw new HttpError(500, "Tổng dự báo không hợp lệ.");
+  const { d7, d14, d28 } = totals;
   const start = addDays(day(forecast.asOf), 2);
   const availableAt = forecast.updatedAt > latest.finishedAt ? forecast.updatedAt : latest.finishedAt;
   if (availableAt.getTime() >= Date.parse(`${start}T00:00:00+07:00`)) {
@@ -125,9 +135,7 @@ async function transactionToday(tx: Prisma.TransactionClient) {
   return rows[0];
 }
 
-export async function searchSimulationVariants(businessId: string, query: Record<string, unknown>) {
-  const search = query.search === undefined ? "" : query.search;
-  if (typeof search !== "string" || search.length > 100) throw new HttpError(400, "Tìm kiếm không hợp lệ.");
+function pagination(query: Record<string, unknown>) {
   const positiveInt = (value: unknown, fallback: number, max: number, name: string) => {
     if (value === undefined) return fallback;
     if (typeof value !== "string" || !/^[1-9]\d*$/.test(value)) throw new HttpError(400, `${name} không hợp lệ.`);
@@ -135,17 +143,106 @@ export async function searchSimulationVariants(businessId: string, query: Record
     if (!Number.isSafeInteger(parsed) || parsed > max) throw new HttpError(400, `${name} không hợp lệ.`);
     return parsed;
   };
-  const page = positiveInt(query.page, 1, 100000, "Trang");
-  const pageSize = positiveInt(query.pageSize, 25, 50, "Số dòng mỗi trang");
+  return { page: positiveInt(query.page, 1, 100000, "Trang"), pageSize: positiveInt(query.pageSize, 25, 50, "Số dòng mỗi trang") };
+}
+
+function searchTerm(value: unknown) {
+  if (value === undefined) return "";
+  if (typeof value !== "string" || value.length > 100) throw new HttpError(400, "Tìm kiếm không hợp lệ.");
+  return value.trim();
+}
+
+export async function searchSimulationCategories(businessId: string, query: Record<string, unknown>) {
+  const search = searchTerm(query.search);
+  const { page, pageSize } = pagination(query);
+  const rows = await prisma.category.findMany({
+    where: { businessId, ...(search ? { name: { contains: search, mode: "insensitive" } } : {}) },
+    select: { id: true, name: true, isActive: true, parent: { select: { name: true, businessId: true } } },
+    orderBy: [{ name: "asc" }, { id: "asc" }], skip: (page - 1) * pageSize, take: pageSize + 1,
+  });
+  return {
+    items: rows.slice(0, pageSize).map((row) => ({
+      id: row.id, name: row.name, isActive: row.isActive,
+      parentName: row.parent?.businessId === businessId ? row.parent.name : null,
+    })),
+    page, pageSize, hasMore: rows.length > pageSize,
+  };
+}
+
+export async function searchSimulationVariants(businessId: string, query: Record<string, unknown>) {
+  const search = searchTerm(query.search);
+  const { page, pageSize } = pagination(query);
+  const categoryId = query.categoryId;
+  if (categoryId !== undefined && categoryId !== "uncategorized" && (typeof categoryId !== "string" || !uuid.test(categoryId))) {
+    throw new HttpError(400, "Danh mục không hợp lệ.");
+  }
   const rows = await prisma.productVariant.findMany({
-    where: { businessId, template: { businessId }, ...(search.trim() ? { OR: [
-      { sku: { contains: search.trim(), mode: "insensitive" } },
-      { template: { name: { contains: search.trim(), mode: "insensitive" } } },
+    where: { businessId, template: {
+      businessId,
+      ...(categoryId === "uncategorized" ? { categoryId: null } : categoryId ? {
+        category: { businessId, OR: [{ id: categoryId }, { parent: { id: categoryId, businessId } }] },
+      } : {}),
+    }, ...(search ? { OR: [
+      { sku: { contains: search, mode: "insensitive" } },
+      { template: { name: { contains: search, mode: "insensitive" } } },
     ] } : {}) },
     select: { id: true, sku: true, isActive: true, template: { select: { name: true } } },
     orderBy: [{ sku: "asc" }, { id: "asc" }], skip: (page - 1) * pageSize, take: pageSize + 1,
   });
   return { items: rows.slice(0, pageSize).map((row) => ({ id: row.id, sku: row.sku, name: row.template.name, isActive: row.isActive })), page, pageSize, hasMore: rows.length > pageSize };
+}
+
+async function recentSales(tx: Prisma.TransactionClient, businessId: string, variant: string, today: string) {
+  const from = addDays(today, -RECENT_DAYS);
+  const to = addDays(today, -1);
+  const rows = await tx.$queryRaw<Array<{ units: number | null; gross: Prisma.Decimal | null; discount: Prisma.Decimal | null; cogs: Prisma.Decimal | null }>>`
+    SELECT SUM(oi."quantity")::int AS "units",
+           SUM(oi."subtotal") AS "gross",
+           SUM(oi."discount_amount") AS "discount",
+           SUM(oi."unit_cost" * oi."quantity") AS "cogs"
+    FROM "orders" o
+    JOIN "order_items" oi ON oi."order_id" = o."id"
+    WHERE o."business_id" = ${businessId}::uuid AND oi."variant_id" = ${variant}::uuid
+      AND o."status" = 'COMPLETED'
+      AND o."created_at" >= ${new Date(`${from}T00:00:00.000+07:00`)}
+      AND o."created_at" < ${new Date(`${today}T00:00:00.000+07:00`)}
+  `;
+  const row = rows[0];
+  const units = row?.units ?? 0;
+  const gross = new SimulationDecimal(row?.gross?.toString() ?? "0");
+  const discount = new SimulationDecimal(row?.discount?.toString() ?? "0");
+  const cogs = new SimulationDecimal(row?.cogs?.toString() ?? "0");
+  const revenue = gross.minus(discount);
+  return {
+    days: RECENT_DAYS, from, to, unitsSold: units,
+    netRevenue: revenue.toFixed(2), cogs: cogs.toFixed(2),
+    avgNetPrice: units > 0 ? revenue.div(units).toFixed(2) : null,
+    discountPercent: gross.gt(0) ? discount.mul(100).div(gross).toFixed(2) : null,
+    marginPercent: revenue.gt(0) ? revenue.minus(cogs).mul(100).div(revenue).toFixed(2) : null,
+  };
+}
+
+/** Same sellable-stock rule as the inventory insights: damaged units and expired or unusable lots are excluded. */
+async function stockOf(tx: Prisma.TransactionClient, businessId: string, variant: string, today: string) {
+  const [stock, incoming] = await Promise.all([
+    tx.$queryRaw<Array<{ qty: number }>>`
+      SELECT COALESCE(SUM(GREATEST(ib."quantity_on_hand" - ib."damaged_quantity", 0)) FILTER (
+               WHERE ib."lot_item_id" IS NULL
+                  OR (li."status" IN ('HEALTHY', 'WARNING') AND li."expiration_date" >= ${today}::date)
+             ), 0)::int AS "qty"
+      FROM "inventory_balances" ib
+      LEFT JOIN "product_lot_items" li ON li."id" = ib."lot_item_id"
+      WHERE ib."business_id" = ${businessId}::uuid AND ib."variant_id" = ${variant}::uuid
+    `,
+    tx.$queryRaw<Array<{ qty: number }>>`
+      SELECT COALESCE(SUM(poi."ordered_qty" - poi."received_qty"), 0)::int AS "qty"
+      FROM "purchase_order_items" poi
+      JOIN "purchase_orders" po ON po."id" = poi."po_id"
+      WHERE po."business_id" = ${businessId}::uuid AND poi."variant_id" = ${variant}::uuid
+        AND po."status" IN ('ORDERED', 'PARTIALLY_RECEIVED') AND poi."ordered_qty" > poi."received_qty"
+    `,
+  ]);
+  return { sellable: stock[0]?.qty ?? 0, incoming: incoming[0]?.qty ?? 0 };
 }
 
 export async function getSimulationBasis(businessId: string, query: Record<string, unknown>) {
@@ -154,7 +251,7 @@ export async function getSimulationBasis(businessId: string, query: Record<strin
     const { today, at } = await transactionToday(tx);
     const [variant, latest, forecast] = await Promise.all([
       tx.productVariant.findFirst({ where: { id, businessId, template: { businessId } }, select: {
-        id: true, sku: true, basePrice: true, costPrice: true, isActive: true, template: { select: { name: true } },
+        id: true, sku: true, basePrice: true, costPrice: true, isActive: true, template: { select: { id: true, name: true } },
       } }),
       tx.aiInsightRun.findFirst({ where: { businessId }, orderBy: [{ startedAt: "desc" }, { id: "desc" }],
         select: { id: true, status: true, dataAsOf: true, finishedAt: true, summary: true } }),
@@ -162,10 +259,11 @@ export async function getSimulationBasis(businessId: string, query: Record<strin
         select: { runId: true, asOf: true, status: true, model: true, confidence: true, result: true, updatedAt: true } }),
     ]);
     if (!variant) throw new HttpError(404, "Không tìm thấy SKU trong cửa hàng.");
+    const [recent, stock] = await Promise.all([recentSales(tx, businessId, id, today), stockOf(tx, businessId, id, today)]);
     return {
-      variant: { id: variant.id, sku: variant.sku, name: variant.template.name, isActive: variant.isActive,
+      variant: { id: variant.id, sku: variant.sku, name: variant.template.name, templateId: variant.template.id, isActive: variant.isActive,
         basePrice: variant.basePrice.toFixed(2), costPrice: variant.costPrice.toFixed(2) },
-      today, asOf: at, forecast: simulationForecast(today, latest, forecast),
+      today, asOf: at, forecast: simulationForecast(today, latest, forecast), recent, stock,
     };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
 }

@@ -18,6 +18,9 @@ const tx = {
     findFirst: async ({ where }) => { calls.push(["order", where]); return order; },
     update: async ({ data }) => { calls.push(["orderWrite", data]); return { ...order, ...data }; },
   },
+  aiReplenishmentItem: {
+    updateMany: async ({ where, data }) => { calls.push(["replenishmentWrite", { where, data }]); return { count: 0 }; },
+  },
   supplierProduct: { findMany: async () => [{ variantId, minOrderQty: 1, orderMultiple: 1, isActive: true }] },
   productVariant: { findMany: async ({ where }) => { calls.push(["variants", where]); return [{ id: variantId }]; } },
   purchaseOrderItem: {
@@ -54,6 +57,34 @@ test("PO update preserves existing item IDs and scopes lookups", async () => {
   assert.equal(calls.some(([key]) => key === "createItem"), false);
 });
 
+test("editing document metadata preserves saved purchase units; switching to base clears them", async () => {
+  Object.assign(order.purchaseOrderItems[0], { orderedQty: 14, unitPrice: D("14.29"), purchaseUnit: "Thùng", purchaseQty: 2, unitsPerPurchase: 7, purchasePrice: D(100), purchaseGroup: "Nhóm A" });
+  await service.updateOrder(businessId, "auth", id, { poCode: "PO-NEW" });
+  const saved = calls.find(([key]) => key === "updateItem")[1].data;
+  assert.equal(saved.purchaseQty, 2); assert.equal(saved.purchasePrice.toFixed(2), "100.00");
+  calls.length = 0;
+  await service.updateOrder(businessId, "auth", id, { items: [{ variantId, orderedQty: 14, unitPrice: "14.29" }] });
+  const plain = calls.find(([key]) => key === "updateItem")[1].data;
+  assert.equal(plain.purchaseUnit, null); assert.equal(plain.purchasePrice, null);
+});
+
+test("metadata edits retain the loose part and buying edits revalidate its price", async () => {
+  Object.assign(order.purchaseOrderItems[0], { orderedQty: 17, unitPrice: D("14.29"), purchaseUnit: "Thùng", purchaseQty: 2, unitsPerPurchase: 7, purchasePrice: D(100), extraQty: 3, extraPrice: D(15) });
+  await service.updateOrder(businessId, "auth", id, { poCode: "PO-MIXED" });
+  const saved = calls.find(([key]) => key === "updateItem")[1].data;
+  assert.equal(saved.extraQty, 3);
+  assert.equal(saved.extraPrice.toFixed(2), "15.00");
+  supplier.isActive = false;
+  await assert.rejects(service.updateOrder(businessId, "auth", id, { items: [{ variantId, orderedQty: 17, unitPrice: "14.29", purchaseUnit: "Thùng", purchaseQty: 2, unitsPerPurchase: 7, purchasePrice: "100", extraQty: 3, extraPrice: "16" }] }), error => error.statusCode === 409);
+});
+
+test("retired supplier rules cannot be bypassed by changing a pack price with the same rounded base price", async () => {
+  supplier.isActive = false;
+  Object.assign(order.purchaseOrderItems[0], { orderedQty: 1000, unitPrice: D("0.01"), purchaseUnit: "Kiện", purchaseQty: 1, unitsPerPurchase: 1000, purchasePrice: D(10) });
+  await assert.rejects(service.updateOrder(businessId, "auth", id, { items: [{ variantId, orderedQty: 1000, unitPrice: "0.01", purchaseUnit: "Kiện", purchaseQty: 1, unitsPerPurchase: 1000, purchasePrice: "10.01" }] }), error => error.statusCode === 409);
+  assert.equal(calls.some(([key]) => key === "updateItem"), false);
+});
+
 test("PO edits require delivery date for legacy orders and cannot clear an existing date", async () => {
   for (const expectedDeliveryDate of [null, ""]) {
     await assert.rejects(service.updateOrder(businessId, "auth", id, { expectedDeliveryDate }), (err) => err.statusCode === 400);
@@ -74,8 +105,12 @@ test("editing received PO, unknown fields or invalid dates fails before writes",
   assert.equal(calls.some(([key]) => ["updateItem", "deleteItems", "orderWrite"].includes(key)), false);
 });
 
-test("cancel only unreceived orders and allow repeating cancellation", async () => {
+test("cancel only unreceived orders, return linked suggestions to pending, and allow repeating cancellation", async () => {
   assert.equal((await service.finishOrder(businessId, "auth", id, "cancel")).status, "CANCELLED");
+  assert.deepEqual(calls.find(([key]) => key === "replenishmentWrite")[1], {
+    where: { businessId, poId: id, status: "ORDERED" },
+    data: { status: "PENDING", poId: null, snoozeUntil: null, handledBy: null, handledAt: null },
+  });
   order.status = "CANCELLED";
   assert.equal((await service.finishOrder(businessId, "auth", id, "cancel")).status, "CANCELLED");
   order.status = "PARTIALLY_RECEIVED"; order.purchaseOrderItems[0].receivedQty = 4;

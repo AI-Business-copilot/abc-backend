@@ -154,7 +154,7 @@ export function buildInventoryOutlook(
     a.variantId.localeCompare(b.variantId));
 }
 
-export async function inventoryOutlook(businessId: string, query: Record<string, unknown>) {
+export async function inventoryOutlook(businessId: string, query: Record<string, unknown>, options?: { variantIds?: readonly string[] }) {
   const page = positiveInt(query.page, 1, 100_000);
   const pageSize = positiveInt(query.pageSize, 25, 100);
   const search = query.search === undefined ? "" : query.search;
@@ -204,7 +204,9 @@ export async function inventoryOutlook(businessId: string, query: Record<string,
     const items = buildInventoryOutlook(insights, suggestions, sources, latest, ruleFresh, forecastReady);
     const byPriority = Object.fromEntries(SEVERITIES.map((level) => [level, items.filter((item) => item.priority === level).length]));
     const needle = search.trim().toLocaleLowerCase("vi");
+    const variantIds = options?.variantIds ? new Set(options.variantIds) : null;
     const filtered = items.filter((item) =>
+      (!variantIds || variantIds.has(item.variantId)) &&
       (!needle || item.sku.toLocaleLowerCase("vi").includes(needle) || item.productName.toLocaleLowerCase("vi").includes(needle)) &&
       (!priority || item.priority === priority) &&
       (!type || item.signals.some((signal) => signal.type === type) ||
@@ -219,7 +221,8 @@ export async function inventoryOutlook(businessId: string, query: Record<string,
         ? syntheticFlag || items.some((item) => item.sku.startsWith("DEMO-"))
         : items.some((item) => item.sku.startsWith("DEMO-")) ? true : null,
       summary: { totalSku: items.length, byPriority, withoutCurrentPriority: items.filter((item) => item.priority === null).length },
-      page: actualPage, pageSize, total: filtered.length, items: filtered.slice((actualPage - 1) * pageSize, actualPage * pageSize),
+      page: actualPage, pageSize, total: filtered.length,
+      items: filtered.slice((actualPage - 1) * pageSize, actualPage * pageSize),
     };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
 }

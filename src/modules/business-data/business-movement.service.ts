@@ -5,8 +5,9 @@ import { getProductPerformance, performanceRanges } from "./product-performance.
 
 type Performance = Awaited<ReturnType<typeof getProductPerformance>>;
 
-export function buildBusinessMovement(snapshot: Performance) {
-  const { current, previous } = snapshot.totals;
+/** How each money line changed between the two periods, and how that moved revenue or profit. */
+export function movementComponents(totals: Performance["totals"]) {
+  const { current, previous } = totals;
   const component = (key: "grossSales" | "discountAmount" | "refundAmount" | "netRevenue" | "netCogs", sign: 1 | -1) => {
     const difference = new Prisma.Decimal(current[key]).minus(previous[key]);
     return {
@@ -17,15 +18,16 @@ export function buildBusinessMovement(snapshot: Performance) {
     };
   };
   return {
-    ...snapshot,
-    components: {
-      grossSales: component("grossSales", 1),
-      discountAmount: component("discountAmount", -1),
-      refundAmount: component("refundAmount", -1),
-      netRevenue: component("netRevenue", 1),
-      netCogs: component("netCogs", -1),
-    },
+    grossSales: component("grossSales", 1),
+    discountAmount: component("discountAmount", -1),
+    refundAmount: component("refundAmount", -1),
+    netRevenue: component("netRevenue", 1),
+    netCogs: component("netCogs", -1),
   };
+}
+
+export function buildBusinessMovement(snapshot: Performance) {
+  return { ...snapshot, components: movementComponents(snapshot.totals) };
 }
 
 export async function getBusinessMovement(businessId: string, query: Record<string, unknown>) {

@@ -42,7 +42,8 @@ const db = {
     for (const line of data) {
       const variant = variants.find(row => row.id === line.variantId);
       assert.ok(variant, "Each catalog line must reference its matching SKU, even when RETURNING order changes");
-      variant.supplierProducts = [{ ...variant.supplierProducts[0], supplyPrice: new Prisma.Decimal(line.price), updatedAt: new Date() }];
+      variant.supplierProducts = [{ ...variant.supplierProducts[0], supplyPrice: new Prisma.Decimal(line.price), purchaseUnit: line.purchaseUnit, unitsPerPurchase: line.unitsPerPurchase,
+        purchasePrice: line.purchasePrice == null ? null : new Prisma.Decimal(line.purchasePrice), updatedAt: new Date() }];
     }
     return data.length;
   },
@@ -199,4 +200,113 @@ test("incompatible or changed templates prevent the entire batch from being writ
   templates = [{ id: randomUUID(), businessId, name: "Sữa", unitOfMeasure: "Chai", isActive: true, hasLotTracking: false }];
   await assert.rejects(confirmSupplierImport(businessId, supplierId, file(), preview.mapping, preview.digest), error => error.statusCode === 409);
   assert.equal(writes.length, 0);
+});
+
+test("CSV packaging imports the whole-package quote and its rounded base price", async () => {
+  const batch = csv("SKU,Tên sản phẩm,Giá chào,Đơn vị tính,Đơn vị mua,Số sản phẩm mỗi đơn vị mua\nPACK,Sữa,100,Hộp,Thùng,7");
+  const preview = await previewSupplierImport(businessId, supplierId, batch);
+  assert.equal(preview.valid, true);
+  assert.equal(preview.mapping.purchaseUnit, 5);
+  assert.equal(preview.mapping.unitsPerPurchase, 6);
+  assert.equal(preview.items[0].basePrice, "14.29");
+  assert.equal(preview.items[0].purchasePrice, "100.00");
+  await confirmSupplierImport(businessId, supplierId, batch, preview.mapping, preview.digest);
+  const line = writes.find(([key]) => key === "catalog")[1].data[0];
+  assert.equal(line.purchaseUnit, "Thùng");
+  assert.equal(line.unitsPerPurchase, 7);
+  assert.equal(line.price, "14.29");
+  assert.equal(line.purchasePrice, "100.00");
+});
+
+test("XLSX detects packaging columns and accepts numeric conversion factors", async () => {
+  const book = new ExcelJS.Workbook(); const sheet = book.addWorksheet("Products");
+  sheet.addRow(["SKU", "Name", "Price", "Unit", "purchaseUnit", "unitsPerPurchase"]);
+  sheet.addRow(["PACK", "Milk", 1500000, "Chai", "Thùng", 12]);
+  const batch = { originalname: "pack.xlsx", buffer: Buffer.from(await book.xlsx.writeBuffer()) };
+  const preview = await previewSupplierImport(businessId, supplierId, batch);
+  assert.equal(preview.valid, true);
+  assert.equal(preview.items[0].basePrice, "125000.00");
+});
+
+test("missing, fractional, zero and overflowing packaging block the whole import", async () => {
+  for (const [unit, factor] of [["Thùng", ""], ["", "12"], ["Thùng", "1.5"], ["Thùng", "0"], ["Thùng", "2147483648"]]) {
+    const batch = csv(`SKU,Name,Price,purchaseUnit,unitsPerPurchase\nPACK,Milk,100,${unit},${factor}`);
+    const preview = await previewSupplierImport(businessId, supplierId, batch);
+    assert.equal(preview.valid, false);
+    assert.ok(preview.items[0].error);
+    await assert.rejects(confirmSupplierImport(businessId, supplierId, batch, preview.mapping, preview.digest), error => error.statusCode === 400);
+  }
+  assert.equal(writes.length, 0);
+});
+
+test("legacy files retain packaging, explicit blank columns clear it, and changed packaging invalidates preview", async () => {
+  const catalog = { supplyPrice: new Prisma.Decimal(10), purchaseUnit: "Thùng", unitsPerPurchase: 12, purchasePrice: new Prisma.Decimal(120), updatedAt: new Date("2026-01-01") };
+  variants = [{ id: "existing", sku: "0001", isActive: true, template: { name: "Sữa", isActive: true }, supplierProducts: [catalog] }];
+  const preview = await previewSupplierImport(businessId, supplierId, file());
+  assert.equal(preview.items[0].purchasePrice, "150000.00");
+  catalog.unitsPerPurchase = 24;
+  await assert.rejects(confirmSupplierImport(businessId, supplierId, file(), preview.mapping, preview.digest), error => error.statusCode === 409);
+  catalog.unitsPerPurchase = 12;
+  await confirmSupplierImport(businessId, supplierId, file(), preview.mapping, preview.digest);
+  assert.equal(variants[0].supplierProducts[0].unitsPerPurchase, 12);
+  const loose = csv("SKU,Name,Price,purchaseUnit,unitsPerPurchase\n0001,Sữa,12500,,");
+  const next = await previewSupplierImport(businessId, supplierId, loose);
+  assert.equal(next.items[0].purchaseUnit, null);
+  await confirmSupplierImport(businessId, supplierId, loose, next.mapping, next.digest);
+  assert.equal(variants[0].supplierProducts[0].unitsPerPurchase, null);
+});
+
+test("packaging uses the existing SKU's base unit and rejects a conflicting unit", async () => {
+  variants = [{ id: "existing", sku: "PACK", isActive: true, template: { name: "Milk", isActive: true, unitOfMeasure: "Chai" }, supplierProducts: [] }];
+  const batch = csv("SKU,Name,Price,purchaseUnit,unitsPerPurchase\nPACK,Milk,120,Thùng,12");
+  const preview = await previewSupplierImport(businessId, supplierId, batch);
+  assert.equal(preview.valid, true);
+  assert.equal(preview.items[0].unit, "Chai");
+  const bad = await previewSupplierImport(businessId, supplierId, csv("SKU,Name,Price,Unit,purchaseUnit,unitsPerPurchase\nPACK,Milk,120,Hộp,Thùng,12"));
+  assert.equal(bad.valid, false);
+  assert.match(bad.items[0].error, /Chai/);
+  const incomplete = await previewSupplierImport(businessId, supplierId, csv("SKU,Name,Price,purchaseUnit\nPACK,Milk,120,"));
+  assert.equal(incomplete.valid, false);
+  assert.ok(incomplete.issues.length);
+});
+
+test("legacy SKUs missing their product template produce an import error without writes", async () => {
+  variants = [{ id: "existing", sku: "0001", isActive: true, template: null, supplierProducts: [] }];
+  const preview = await previewSupplierImport(businessId, supplierId, file());
+  assert.equal(preview.valid, false);
+  assert.match(preview.items[0].error, /hồ sơ/);
+  assert.equal(writes.length, 0);
+});
+
+test("a single lot-size column keeps per-product prices and defaults the shipment name", async () => {
+  const batch = csv("SKU,Name,Price,Unit,Số sản phẩm mỗi lô\nPACK,Dầu tẩy trang,135000,Chai,20");
+  const preview = await previewSupplierImport(businessId, supplierId, batch);
+  assert.equal(preview.valid, true);
+  assert.equal(preview.priceBasis, "base");
+  assert.equal(preview.items[0].purchaseUnit, "Lô");
+  assert.equal(preview.items[0].unitsPerPurchase, 20);
+  assert.equal(preview.items[0].basePrice, "135000.00");
+  assert.equal(preview.items[0].purchasePrice, "2700000.00");
+  await confirmSupplierImport(businessId, supplierId, batch, preview.mapping, preview.digest, preview.priceBasis);
+  assert.equal(writes.find(([key]) => key === "catalog")[1].data[0].purchasePrice, "2700000.00");
+});
+
+test("file price basis is explicit and part of the checked preview", async () => {
+  const batch = csv("SKU,Name,Price,Unit,purchaseUnit,unitsPerPurchase\nPACK,Milk,135000,Chai,Thùng,20");
+  const preview = await previewSupplierImport(businessId, supplierId, batch, undefined, "base");
+  assert.equal(preview.items[0].purchasePrice, "2700000.00");
+  await assert.rejects(confirmSupplierImport(businessId, supplierId, batch, preview.mapping, preview.digest, "purchase"), error => error.statusCode === 409);
+  assert.equal(writes.length, 0);
+  await assert.rejects(previewSupplierImport(businessId, supplierId, batch, undefined, "average"), error => error.statusCode === 400);
+});
+
+test("a package-price file without a lot-size column requires an existing saved packaging", async () => {
+  const batch = csv("SKU,Name,Price\nPACK,Milk,2700000");
+  const missing = await previewSupplierImport(businessId, supplierId, batch, undefined, "purchase");
+  assert.equal(missing.valid, false);
+  variants = [{ id: "existing", sku: "PACK", isActive: true, template: { name: "Milk", isActive: true, unitOfMeasure: "Chai" },
+    supplierProducts: [{ supplyPrice: new Prisma.Decimal(135000), purchaseUnit: "Lô", unitsPerPurchase: 20, purchasePrice: new Prisma.Decimal(2700000), updatedAt: new Date() }] }];
+  const preview = await previewSupplierImport(businessId, supplierId, batch, undefined, "purchase");
+  assert.equal(preview.valid, true);
+  assert.equal(preview.items[0].basePrice, "135000.00");
 });

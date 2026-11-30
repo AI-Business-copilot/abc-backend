@@ -22,7 +22,7 @@ Mở **Nhà cung cấp → Sản phẩm → Nhập Excel / CSV**. Tài khoản c
 - Hỗ trợ `.xlsx` và CSV UTF-8 dấu phẩy/chấm phẩy; file tối đa 5 MB, 500 dòng sản phẩm, 100 cột.
 - Đọc trang tính đầu tiên, tiêu đề ở dòng 1. Không hỗ trợ `.xls`, ảnh hoặc PDF.
 - Tự nhận diện tiêu đề phổ biến; có thể chọn lại cột trước khi xem trước.
-- Cần SKU nội bộ, tên sản phẩm, giá chào. Tùy chọn mã hàng NCC và đơn vị tính (mặc định Cái).
+- Cần SKU nội bộ, tên sản phẩm, giá chào. Tùy chọn mã hàng NCC và đơn vị tồn kho (mặc định Cái cho SKU mới). Thêm cột Số sản phẩm mỗi lô để khai báo mỗi lần gửi bao nhiêu sản phẩm của SKU; tên mặc định Lô, có thể thêm cột Đơn vị mua để đặt Thùng/Hộp. FE cho chọn giá mỗi sản phẩm (mặc định) hay cả thùng/lô và hiển thị cả hai giá khi xem trước.
 - SKU nên định dạng Text trong Excel để giữ số 0 đầu. Giá dùng số thuần không có dấu phân cách hàng nghìn, tối đa 2 chữ số thập phân.
 - Ô công thức/ngày/liên kết ở cột được chọn bị từ chối; dán giá trị trước khi tải lên.
 - SKU nội bộ đã tồn tại: liên kết với NCC hoặc cập nhật giá chào, mã/tên hàng NCC. Không đổi tên, giá vốn, giá bán hay tồn kho nội bộ. Các điều kiện đặt mua/ưu tiên hiện có được giữ.
@@ -38,7 +38,17 @@ POST /api/purchases/suppliers/:id/products/import/preview
 POST /api/purchases/suppliers/:id/products/import/confirm
 ```
 
-Không cần thay đổi schema. Bảng `supplier_products` của chức năng hiện tại cần được triển khai trước. Không lưu file gốc.
+Quy cách mặc định cần migration `20261130020000_supplier_purchase_defaults`. File cũ không có hai cột quy cách vẫn dùng giá cơ sở và giữ quy cách đã lưu; có đủ hai cột nhưng để trống sẽ chuyển về mua lẻ. Không lưu file gốc. Chi tiết trong [quy cách mua](purchase-units.md).
+
+## Phiếu nhập hàng từ nhà cung cấp
+
+Sau khi xác nhận nhận hàng, hệ thống lưu phiếu nhập và mở bản xem trước A4. Có thể mở lại bằng **Xem / In phiếu** trong đơn mua, danh sách phiếu nhận hoặc chi tiết phiếu. Nút **In A4 / Lưu PDF** dùng hộp thoại in của trình duyệt.
+
+Phiếu mới lưu `document_snapshot` cùng transaction nhập kho: tên/địa chỉ/điện thoại cửa hàng và NCC, mã số thuế, người lập, mã đơn mua, SKU/tên hàng/đơn vị tính và lô/ngày sản xuất/hạn dùng. Đổi hồ sơ sau đó không đổi những thông tin này trên bản in. Số lượng, đơn giá, thành tiền và thanh toán lấy từ phiếu đã lưu hiện tại; phiếu có điều chỉnh hoặc đã hủy được ghi rõ trên bản in.
+
+Triển khai migration `20261128010000_purchase_receipt_document` trước khi chạy backend mới (`npm run prisma:deploy`), rồi generate Prisma Client và build. Migration chỉ thêm cột JSONB nullable. Không suy đoán dữ liệu lịch sử: phiếu cũ không có snapshot vẫn in được bằng thông tin hồ sơ hiện tại, kèm ghi chú nguồn dữ liệu.
+
+Kiểm thử phiếu: `node --test tests/purchases-write.test.cjs tests/purchases.test.cjs tests/purchases-correction.test.cjs tests/purchases-drafts.test.cjs` và `npm --prefix ../abc-frontend run test:unit -- tests/unit/purchase-receipt-voucher.test.tsx`.
 
 ## Kiểm tra
 

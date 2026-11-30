@@ -20,6 +20,7 @@ model Business {
   taxCode       String?   @map("tax_code") @db.VarChar(30)
   status       String    @default("ACTIVE") @db.VarChar(20)
   createdAt    DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
+  assistantOpenaiEnabled Boolean @default(false) @map("assistant_openai_enabled")
 
   memberships BusinessMembership[]
   notificationReads NotificationRead[]
@@ -70,6 +71,7 @@ model Business {
   promotionTargets        PromotionTarget[]           @relation("promotion_targets_business_id")
   promotionRedemptions    PromotionRedemption[]       @relation("promotion_redemptions_business_id")
   channelDailyMetrics     ChannelDailyProductMetric[] @relation("channel_daily_metrics_business_id")
+  assistantConversations  AssistantConversation[]
 
   @@map("businesses")
 }
@@ -125,8 +127,37 @@ model User {
   lotItemsQuarantined              ProductLotItem[]          @relation("product_lot_items_quarantined_by")
   variantQuarantinesCreated        VariantQuarantine[]       @relation("variant_quarantines_quarantined_by")
   promotionsCreated                Promotion[]               @relation("promotions_created_by")
+  assistantConversations            AssistantConversation[]
 
   @@map("users")
+}
+
+model AssistantConversation {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId String   @map("business_id") @db.Uuid
+  userId     String   @map("user_id") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+  business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  messages   AssistantMessage[]
+
+  @@index([businessId, userId, updatedAt(sort: Desc)])
+  @@map("assistant_conversations")
+}
+
+model AssistantMessage {
+  id                  String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  conversationId      String                @map("conversation_id") @db.Uuid
+  role                String                @db.VarChar(20)
+  content             String                @db.Text
+  requiredPermissions String[]              @map("required_permissions")
+  evidence            Json?
+  createdAt           DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  conversation        AssistantConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@index([conversationId, createdAt, id])
+  @@map("assistant_messages")
 }
 
 /// Read receipts for live operational notifications, scoped to each member and store.
@@ -461,6 +492,9 @@ model SupplierProduct {
   supplierSku         String?  @map("supplier_sku") @db.VarChar(100)
   supplierProductName String?  @map("supplier_product_name") @db.VarChar(255)
   supplyPrice         Decimal  @map("supply_price") @db.Decimal(12, 2)
+  purchaseUnit        String?  @map("purchase_unit") @db.VarChar(50)
+  unitsPerPurchase    Int?     @map("units_per_purchase")
+  purchasePrice       Decimal? @map("purchase_price") @db.Decimal(12, 2)
   minOrderQty         Int      @default(1) @map("min_order_qty")
   orderMultiple       Int      @default(1) @map("order_multiple")
   leadTimeDays        Int?     @map("lead_time_days")
@@ -719,7 +753,15 @@ model PurchaseOrderItem {
   receivedQty Int      @default(0) @map("received_qty")
   /// SQL CHECK (unit_price >= 0); can ap dung bang SQL rieng.
   unitPrice   Decimal  @map("unit_price") @db.Decimal(12, 2)
-  /// SQL GENERATED ALWAYS AS (ordered_qty * unit_price) STORED; dbgenerated() chi danh dau gia tri do DB sinh.
+  /// Optional purchase-unit snapshot. Quantities above always remain SKU base units.
+  purchaseUnit     String?  @map("purchase_unit") @db.VarChar(50)
+  purchaseQty      Int?     @map("purchase_qty")
+  unitsPerPurchase Int?     @map("units_per_purchase")
+  purchasePrice    Decimal? @map("purchase_price") @db.Decimal(12, 2)
+  purchaseGroup    String?  @map("purchase_group") @db.VarChar(100)
+  extraQty         Int?     @map("extra_qty")
+  extraPrice       Decimal? @map("extra_price") @db.Decimal(12, 2)
+  /// SQL GENERATED from package value plus extra loose value, otherwise ordered_qty * unit_price.
   subtotal    Decimal? @default(dbgenerated()) @db.Decimal(14, 2)
 
   po                   PurchaseOrder         @relation("purchase_order_items_po_id", fields: [poId], references: [id], onDelete: Cascade, onUpdate: NoAction)
@@ -746,6 +788,8 @@ model PurchaseReceipt {
   /// SQL CHECK (status IN ('RECEIVED', 'CANCELLED')); can ap dung bang SQL rieng.
   status      String    @default("RECEIVED") @db.VarChar(30)
   createdBy   String    @map("created_by") @db.Uuid
+  /// Printable identities captured when receiving; quantities/payments follow the receipt.
+  documentSnapshot Json? @map("document_snapshot") @db.JsonB
 
   business             Business              @relation("purchase_receipts_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   po                   PurchaseOrder?        @relation("purchase_receipts_po_id", fields: [poId], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -768,7 +812,13 @@ model PurchaseReceiptItem {
   receivedQty Int      @map("received_qty")
   /// SQL CHECK (actual_cost >= 0); can ap dung bang SQL rieng.
   actualCost  Decimal  @map("actual_cost") @db.Decimal(12, 2)
-  /// SQL GENERATED ALWAYS AS (received_qty * actual_cost) STORED; dbgenerated() chi danh dau gia tri do DB sinh.
+  /// Actual received packaging, independent of the production lot and of the PO packaging.
+  purchaseUnit     String?  @map("purchase_unit") @db.VarChar(50)
+  purchaseQty      Int?     @map("purchase_qty")
+  unitsPerPurchase Int?     @map("units_per_purchase")
+  purchasePrice    Decimal? @map("purchase_price") @db.Decimal(12, 2)
+  purchaseGroup    String?  @map("purchase_group") @db.VarChar(100)
+  /// SQL GENERATED from purchase quantity/price when present, otherwise received_qty * actual_cost.
   subtotal    Decimal? @default(dbgenerated()) @db.Decimal(14, 2)
 
   receipt PurchaseReceipt    @relation("purchase_receipt_items_receipt_id", fields: [receiptId], references: [id], onDelete: Cascade, onUpdate: NoAction)

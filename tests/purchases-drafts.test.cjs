@@ -33,6 +33,30 @@ test("preview returns signed client-held draft and only reads the database", asy
   assert.deepEqual(calls[0], { id, businessId });
 });
 
+test("package draft round-trip retains exact price and conversion without applying it twice", async () => {
+  order.purchaseOrderItems[0].orderedQty = 30;
+  const result = await service.preview(businessId, "auth", id, { receiptCode: "PR-PACK", items: [{ poItemId: id, purchaseUnit: "Hộp", purchaseQty: 2, unitsPerPurchase: 13, purchasePrice: "100" }] });
+  assert.equal(result.totalAmount, "200.00");
+  const draft = verifyDraft(result.draftToken, businessId, "auth", id);
+  assert.equal(draft.receipt.items[0].receivedQty, 26);
+  assert.equal(draft.receipt.items[0].purchasePrice, "100.00");
+  const { receiptInput } = require("../src/modules/purchases/purchases.input.ts");
+  const normalized = receiptInput(draft.receipt);
+  assert.equal(normalized.items[0].receivedQty, 26);
+  assert.equal(normalized.totalAmount.toFixed(2), "200.00");
+  const fingerprint = orderFingerprint(order);
+  order.purchaseOrderItems[0].purchaseUnit = "Kiện";
+  assert.notEqual(orderFingerprint(order), fingerprint);
+});
+
+test("changing the ordered loose-unit price invalidates an earlier receipt fingerprint", () => {
+  order.purchaseOrderItems[0].extraQty = 3;
+  order.purchaseOrderItems[0].extraPrice = D(15);
+  const before = orderFingerprint(order);
+  order.purchaseOrderItems[0].extraPrice = D(16);
+  assert.notEqual(orderFingerprint(order), before);
+});
+
 test("draft rejects signature tampering, wrong user/business/order and expiry", () => {
   const draft = { version: 1, businessId, authUserId: "auth", orderId: id, expiresAt: Date.now() + 3600000, receipt: {}, orderFingerprint: "hash" };
   const token = signDraft(draft);
