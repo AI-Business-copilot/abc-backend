@@ -4,6 +4,8 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import { HttpError } from "../../shared/http/http-error";
 import { filters, pagination, uuid, type PurchaseQuery } from "./purchases.query";
+import { receiptDocumentInclude } from "./receipt-document";
+import { purchaseAmount } from "./purchases.input";
 
 const ORDER_STATUSES = ["DRAFT", "ORDERED", "PARTIALLY_RECEIVED", "COMPLETED", "CLOSED_SHORT", "CANCELLED"];
 const RECEIPT_STATUSES = ["RECEIVED", "CANCELLED"];
@@ -32,14 +34,14 @@ function orderResult(row: Prisma.PurchaseOrderGetPayload<{ include: typeof order
     ...row,
     purchaseOrderItems: row.purchaseOrderItems.map((item) => ({
       ...item,
-      subtotal: item.unitPrice.mul(item.orderedQty).toFixed(2),
+      subtotal: purchaseAmount(item, item.orderedQty, item.unitPrice).toFixed(2),
       remainingQty: Math.max(0, item.orderedQty - item.receivedQty),
     })),
     purchaseReceipts: row.purchaseReceipts.map(receiptResult),
     totals: {
       orderedQty: row.purchaseOrderItems.reduce((sum, item) => sum + item.orderedQty, 0),
       receivedQty: row.purchaseOrderItems.reduce((sum, item) => sum + item.receivedQty, 0),
-      orderedAmount: row.purchaseOrderItems.reduce((sum, item) => sum.plus(item.unitPrice.mul(item.orderedQty)), new Prisma.Decimal(0)).toFixed(2),
+      orderedAmount: row.purchaseOrderItems.reduce((sum, item) => sum.plus(purchaseAmount(item, item.orderedQty, item.unitPrice)), new Prisma.Decimal(0)).toFixed(2),
       receivedAmount: totalReceivedAmount.toFixed(2),
       paidAmount: paidAmount.toFixed(2),
       debtAmount: totalReceivedAmount.minus(paidAmount).toFixed(2),
@@ -101,15 +103,7 @@ export class PurchasesService {
     return prisma.$transaction(async (tx) => {
       const row = await tx.purchaseReceipt.findFirst({
         where: { id: receiptId, businessId },
-        include: {
-          ...receiptInclude, po: { select: { id: true, poCode: true, status: true } },
-          purchaseReceiptItems: {
-            orderBy: { id: "asc" }, include: {
-              variant, lotItem: { select: { id: true, manufacturingDate: true, expirationDate: true, lot: { select: { lotNumber: true } } } },
-              poItem: { select: { id: true, orderedQty: true, receivedQty: true, unitPrice: true } },
-            },
-          },
-        },
+        include: receiptDocumentInclude,
       });
       if (!row) throw new HttpError(404, "Purchase receipt not found.");
       const ledger = await tx.inventoryLedger.findMany({
@@ -128,7 +122,7 @@ export class PurchasesService {
             manufacturingDate: item.lotItem.manufacturingDate,
             expirationDate: item.lotItem.expirationDate,
           } : null,
-          subtotal: item.actualCost.mul(item.receivedQty).toFixed(2),
+          subtotal: purchaseAmount(item, item.receivedQty, item.actualCost).toFixed(2),
         })),
         inventoryLedger: ledger,
       };

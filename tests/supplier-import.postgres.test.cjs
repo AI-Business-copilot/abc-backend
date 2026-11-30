@@ -1,5 +1,7 @@
 const assert = require("node:assert/strict");
 const { randomUUID } = require("node:crypto");
+const { readFileSync } = require("node:fs");
+const { join } = require("node:path");
 const { test } = require("node:test");
 const { Client } = require("pg");
 require("ts-node/register/transpile-only");
@@ -31,10 +33,12 @@ test("PostgreSQL: bulk catalog upsert preserves rules, tenant boundaries and sta
       updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
       UNIQUE (business_id, supplier_id, variant_id)
     ) ON COMMIT DROP`);
+    await client.query("SET LOCAL search_path TO pg_temp");
+    await client.query(readFileSync(join(__dirname, "../prisma/migrations/20261130020000_supplier_purchase_defaults/migration.sql"), "utf8"));
     const businessId = randomUUID(); const otherBusiness = randomUUID(); const supplierId = randomUUID();
     const lines = Array.from({ length: 500 }, (_, i) => ({ variantId: randomUUID(), supplierSku: `NCC-${i}`,
       name: i === 0 ? "Kem dưỡng O'Neil ); DROP TABLE supplier_products; --" : `Sản phẩm ${i}`,
-      price: i === 499 ? "9999999999.99" : "12345.67" }));
+      price: i === 499 ? "9999999999.99" : "12345.67", purchaseUnit: null, unitsPerPurchase: null, purchasePrice: null }));
     for (const [tenant, variantId, active, preferred] of [
       [businessId, lines[0].variantId, true, true],
       [businessId, lines[1].variantId, false, false],
@@ -89,6 +93,16 @@ test("PostgreSQL: bulk catalog upsert preserves rules, tenant boundaries and sta
     await client.query("ROLLBACK TO SAVEPOINT before_bad_import");
     assert.equal((await client.query("SELECT count(*)::int AS count FROM supplier_products")).rows[0].count, 501);
     assert.equal((await client.query("SELECT supply_price FROM supplier_products WHERE business_id=$1 AND variant_id=$2", [businessId, lines[1].variantId])).rows[0].supply_price, lines[1].price);
+    const packed = { ...lines[0], price: "14.29", purchaseUnit: "Thùng", unitsPerPurchase: 7, purchasePrice: "100.00" };
+    await upsertImportedCatalog(tx, businessId, supplierId, [packed]);
+    const saved = (await client.query("SELECT * FROM supplier_products WHERE business_id=$1 AND variant_id=$2", [businessId, packed.variantId])).rows[0];
+    assert.equal(saved.purchase_price, "100.00");
+    assert.equal(saved.units_per_purchase, 7);
+    for (const patch of [{ unitsPerPurchase: 0 }, { unitsPerPurchase: null }, { purchaseUnit: "" }, { price: "14.28" }, { purchasePrice: null }]) {
+      await client.query("SAVEPOINT invalid_pack");
+      await assert.rejects(upsertImportedCatalog(tx, businessId, supplierId, [{ ...packed, ...patch }]), error => error.code === "23514");
+      await client.query("ROLLBACK TO SAVEPOINT invalid_pack");
+    }
   } finally {
     await client.query("ROLLBACK").catch(() => {});
     await client.end();

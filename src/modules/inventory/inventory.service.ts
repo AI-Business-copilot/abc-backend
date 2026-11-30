@@ -724,6 +724,7 @@ class InventoryService {
         productName: row.template?.name ?? (row.sku || "Sản phẩm"),
         imageUrl: row.template?.imageUrl ?? null,
         unit: row.template?.unitOfMeasure || "cái",
+        unitOfMeasure: row.template?.unitOfMeasure || "cái",
         hasLotTracking: Boolean(row.template?.hasLotTracking),
         categoryId: row.template?.category?.id ?? null,
         categoryName: row.template?.category?.name ?? null,

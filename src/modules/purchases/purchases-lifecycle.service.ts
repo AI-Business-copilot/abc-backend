@@ -1,7 +1,7 @@
 import { validateSupplierOrder } from "./supplier-order";
 import { Prisma } from "@prisma/client";
 import { HttpError } from "../../shared/http/http-error";
-import { object, orderInput, money, purchaseToday } from "./purchases.input";
+import { object, orderInput, money, purchaseToday, samePurchaseUnits } from "./purchases.input";
 import { uuid } from "./purchases.query";
 import { actor, atomic, supplierInBusiness } from "./purchases-transaction";
 
@@ -26,11 +26,12 @@ export class PurchasesLifecycleService {
         poCode: order.poCode, supplierId: order.supplierId,
         orderDate: order.orderDate.toISOString().slice(0, 10),
         expectedDeliveryDate: order.expectedDeliveryDate?.toISOString().slice(0, 10),
-        items: order.purchaseOrderItems.map((item) => ({ variantId: item.variantId, orderedQty: item.orderedQty, unitPrice: item.unitPrice.toFixed(2) })),
+        items: order.purchaseOrderItems.map((item) => ({ variantId: item.variantId, orderedQty: item.orderedQty, unitPrice: item.unitPrice.toFixed(2),
+          purchaseUnit: item.purchaseUnit, purchaseQty: item.purchaseQty, unitsPerPurchase: item.unitsPerPurchase, purchasePrice: item.purchasePrice?.toFixed(2) ?? null, purchaseGroup: item.purchaseGroup, extraQty: item.extraQty, extraPrice: item.extraPrice?.toFixed(2) ?? null })),
         ...patch,
       });
       // Existing unchanged lines remain editable when a catalog entry was retired.
-      const changedLines = input.items.filter(line => input.supplierId !== order.supplierId || !order.purchaseOrderItems.some(old => old.variantId === line.variantId && old.orderedQty === line.orderedQty && old.unitPrice.eq(line.unitPrice)));
+      const changedLines = input.items.filter(line => input.supplierId !== order.supplierId || !order.purchaseOrderItems.some(old => old.variantId === line.variantId && old.orderedQty === line.orderedQty && old.unitPrice.eq(line.unitPrice) && samePurchaseUnits(old, line)));
       if (changedLines.length) await validateSupplierOrder(tx, businessId, input.supplierId, changedLines);
       const variants = await tx.productVariant.findMany({ where: { businessId, isActive: true, id: { in: input.items.map((item) => item.variantId) } } });
       if (variants.length !== input.items.length) throw new HttpError(404, "An active SKU was not found in this business.");
@@ -38,7 +39,7 @@ export class PurchasesLifecycleService {
       await tx.purchaseOrderItem.deleteMany({ where: { poId: id, variantId: { notIn: [...wanted] } } });
       for (const item of input.items) {
         const existing = order.purchaseOrderItems.find((row) => row.variantId === item.variantId);
-        if (existing) await tx.purchaseOrderItem.update({ where: { id: existing.id }, data: { orderedQty: item.orderedQty, unitPrice: item.unitPrice } });
+        if (existing) await tx.purchaseOrderItem.update({ where: { id: existing.id }, data: item });
         else await tx.purchaseOrderItem.create({ data: { ...item, poId: id } });
       }
       const { items, ...data } = input;

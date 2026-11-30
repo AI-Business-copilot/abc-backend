@@ -81,6 +81,19 @@ test("PO totals preserve decimals, partial receipts and cancelled history", asyn
   assert.deepEqual(calls[0][1].where, { id, businessId });
 });
 
+test("PO and receipt reads return exact purchase totals rather than rounded base-price products", async () => {
+  const units = { purchaseUnit: "Thùng", purchaseQty: 2, unitsPerPurchase: 7, purchasePrice: money(100) };
+  order = { id, purchaseOrderItems: [{ orderedQty: 14, receivedQty: 7, unitPrice: money("14.29"), ...units }], purchaseReceipts: [] };
+  const po = await service.getOrder(businessId, id);
+  assert.equal(po.totals.orderedAmount, "200.00");
+  assert.equal(po.purchaseOrderItems[0].subtotal, "200.00");
+  assert.equal(po.purchaseOrderItems[0].remainingQty, 7);
+  receipt = { id, totalAmount: money(200), paidAmount: money(0), purchaseReceiptItems: [{ receivedQty: 14, actualCost: money("14.29"), lotItem: null, ...units }] };
+  const received = await service.getReceipt(businessId, id);
+  assert.equal(received.purchaseReceiptItems[0].subtotal, "200.00");
+  assert.equal(received.debtAmount, "200.00");
+});
+
 test("missing or other-business documents return 404 without reading ledger", async () => {
   await assert.rejects(service.getOrder(businessId, id), (err) => err.statusCode === 404);
   await assert.rejects(service.getReceipt(businessId, id), (err) => err.statusCode === 404);
@@ -101,4 +114,18 @@ test("receipt supports standalone receipt, lot detail and scoped receipt ledger"
   assert.deepEqual(calls[1][1].where, { businessId, referenceDocId: id, OR: [
     { transactionType: "PURCHASE_RECEIPT" }, { referenceDocType: "PURCHASE_RECEIPT_CORRECTION" },
   ] });
+});
+
+test("receipt detail returns stored printable identities independently of live supplier data", async () => {
+  receipt = {
+    id, po: null, totalAmount: money("20"), paidAmount: money("5"), purchaseReceiptItems: [],
+    supplier: { id: "supplier", name: "Renamed supplier" },
+    documentSnapshot: { version: 1, supplier: { name: "Original supplier" }, items: [] },
+  };
+  const result = await service.getReceipt(businessId, id);
+  assert.deepEqual(result.documentSnapshot, receipt.documentSnapshot);
+  assert.equal(result.documentSnapshot.supplier.name, "Original supplier");
+  assert.equal(result.debtAmount, "15.00");
+  assert.equal(calls[0][1].include.business.select.name, true);
+  assert.equal(calls[0][1].include.supplier.select.taxCode, true);
 });

@@ -490,6 +490,9 @@ model SupplierProduct {
   supplierSku         String?  @map("supplier_sku") @db.VarChar(100)
   supplierProductName String?  @map("supplier_product_name") @db.VarChar(255)
   supplyPrice         Decimal  @map("supply_price") @db.Decimal(12, 2)
+  purchaseUnit        String?  @map("purchase_unit") @db.VarChar(50)
+  unitsPerPurchase    Int?     @map("units_per_purchase")
+  purchasePrice       Decimal? @map("purchase_price") @db.Decimal(12, 2)
   minOrderQty         Int      @default(1) @map("min_order_qty")
   orderMultiple       Int      @default(1) @map("order_multiple")
   leadTimeDays        Int?     @map("lead_time_days")
@@ -745,7 +748,15 @@ model PurchaseOrderItem {
   receivedQty Int      @default(0) @map("received_qty")
   /// SQL CHECK (unit_price >= 0); can ap dung bang SQL rieng.
   unitPrice   Decimal  @map("unit_price") @db.Decimal(12, 2)
-  /// SQL GENERATED ALWAYS AS (ordered_qty * unit_price) STORED; dbgenerated() chi danh dau gia tri do DB sinh.
+  /// Optional purchase-unit snapshot. Quantities above always remain SKU base units.
+  purchaseUnit     String?  @map("purchase_unit") @db.VarChar(50)
+  purchaseQty      Int?     @map("purchase_qty")
+  unitsPerPurchase Int?     @map("units_per_purchase")
+  purchasePrice    Decimal? @map("purchase_price") @db.Decimal(12, 2)
+  purchaseGroup    String?  @map("purchase_group") @db.VarChar(100)
+  extraQty         Int?     @map("extra_qty")
+  extraPrice       Decimal? @map("extra_price") @db.Decimal(12, 2)
+  /// SQL GENERATED from package value plus extra loose value, otherwise ordered_qty * unit_price.
   subtotal    Decimal? @default(dbgenerated()) @db.Decimal(14, 2)
 
   po                   PurchaseOrder         @relation("purchase_order_items_po_id", fields: [poId], references: [id], onDelete: Cascade, onUpdate: NoAction)
@@ -772,6 +783,8 @@ model PurchaseReceipt {
   /// SQL CHECK (status IN ('RECEIVED', 'CANCELLED')); can ap dung bang SQL rieng.
   status      String    @default("RECEIVED") @db.VarChar(30)
   createdBy   String    @map("created_by") @db.Uuid
+  /// Printable identities captured when receiving; quantities/payments follow the receipt.
+  documentSnapshot Json? @map("document_snapshot") @db.JsonB
 
   business             Business              @relation("purchase_receipts_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   po                   PurchaseOrder?        @relation("purchase_receipts_po_id", fields: [poId], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -794,7 +807,13 @@ model PurchaseReceiptItem {
   receivedQty Int      @map("received_qty")
   /// SQL CHECK (actual_cost >= 0); can ap dung bang SQL rieng.
   actualCost  Decimal  @map("actual_cost") @db.Decimal(12, 2)
-  /// SQL GENERATED ALWAYS AS (received_qty * actual_cost) STORED; dbgenerated() chi danh dau gia tri do DB sinh.
+  /// Actual received packaging, independent of the production lot and of the PO packaging.
+  purchaseUnit     String?  @map("purchase_unit") @db.VarChar(50)
+  purchaseQty      Int?     @map("purchase_qty")
+  unitsPerPurchase Int?     @map("units_per_purchase")
+  purchasePrice    Decimal? @map("purchase_price") @db.Decimal(12, 2)
+  purchaseGroup    String?  @map("purchase_group") @db.VarChar(100)
+  /// SQL GENERATED from purchase quantity/price when present, otherwise received_qty * actual_cost.
   subtotal    Decimal? @default(dbgenerated()) @db.Decimal(14, 2)
 
   receipt PurchaseReceipt    @relation("purchase_receipt_items_receipt_id", fields: [receiptId], references: [id], onDelete: Cascade, onUpdate: NoAction)
