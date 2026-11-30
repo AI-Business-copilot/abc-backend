@@ -873,6 +873,57 @@ model CashTransaction {
   @@map("cash_transactions")
 }
 
+/// Phieu thu/chi cua sổ quỹ, tach rieng voi ca kiem ke tien mat de khong lam sai expected cash.
+model CashVoucher {
+  id                  String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId          String    @map("business_id") @db.Uuid
+  /// CASH hoac BANK. Phieu ngan hang khong nam trong ca tien mat.
+  fundType            String    @default("CASH") @map("fund_type") @db.VarChar(10)
+  /// IN hoac OUT.
+  direction           String    @db.VarChar(3)
+  code                String    @db.VarChar(50)
+  category            String    @db.VarChar(100)
+  categoryDescription String?   @map("category_description") @db.VarChar(255)
+  recipientOrPayer    String?   @map("recipient_or_payer") @db.VarChar(255)
+  phone               String?   @db.VarChar(20)
+  amount              Decimal   @db.Decimal(12, 2)
+  notes               String?   @db.Text
+  status              String    @default("COMPLETED") @db.VarChar(20)
+  createdBy           String    @map("created_by") @db.Uuid
+  createdAt           DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@unique([businessId, code], map: "uq_cash_vouchers_tenant_code")
+  @@index([businessId, fundType, createdAt], map: "idx_cash_vouchers_tenant_fund_date")
+  @@map("cash_vouchers")
+}
+
+/// Loai thu/chi do cua hang tu them; mac dinh duoc tra ve boi service khi chua co ban ghi.
+model CashVoucherCategory {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId  String    @map("business_id") @db.Uuid
+  direction   String    @db.VarChar(3)
+  code        String    @db.VarChar(100)
+  name        String    @db.VarChar(100)
+  description String?   @db.VarChar(255)
+  isSystem    Boolean   @default(false) @map("is_system")
+  createdAt   DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@unique([businessId, direction, name], map: "uq_cash_voucher_categories_tenant_direction_name")
+  @@map("cash_voucher_categories")
+}
+
+/// Danh sach nguoi nop/nguoi nhan dung chung cho phieu thu va phieu chi.
+model CashVoucherRecipient {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId String    @map("business_id") @db.Uuid
+  name       String    @db.VarChar(150)
+  phone      String?   @db.VarChar(20)
+  createdAt  DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@unique([businessId, name], map: "uq_cash_voucher_recipients_tenant_name")
+  @@map("cash_voucher_recipients")
+}
+
 model CashShiftHandoff {
   id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   businessId      String    @map("business_id") @db.Uuid
@@ -1041,6 +1092,8 @@ model CustomerReturn {
   cashierId          String    @map("cashier_id") @db.Uuid
   /// SQL CHECK (total_refund_amount >= 0); can ap dung bang SQL rieng.
   totalRefundAmount  Decimal   @map("total_refund_amount") @db.Decimal(12, 2)
+  /// Phi thu them trong phieu tra hang (khong tinh vao tien hoan khach).
+  feeAmount          Decimal   @default(0) @map("fee_amount") @db.Decimal(12, 2)
   /// SQL CHECK (refund_method IN ('CASH', 'BANK_TRANSFER', 'EXCHANGE_OFFSET', 'NONE')); can ap dung bang SQL rieng.
   refundMethod       String    @default("CASH") @map("refund_method") @db.VarChar(30)
   /// SQL CHECK (status IN ('DRAFT', 'COMPLETED', 'CANCELLED')); can ap dung bang SQL rieng.

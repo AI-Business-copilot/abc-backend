@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import { HttpError } from "../../shared/http/http-error";
+import { money } from "../purchases/purchases.input";
 import { allocateStock } from "../sales/sales.service";
 
 export function refundAmountForOrderItem(
@@ -45,6 +46,7 @@ export interface CreateCustomerReturnInput {
   originalOrderId?: string;
   shiftId?: string;
   refundMethod?: "CASH" | "BANK_TRANSFER" | "EXCHANGE_OFFSET" | "NONE";
+  feeAmount?: string | number;
   isUnverifiedOrigin?: boolean;
   exchangeFromReturnId?: string;
   items: CreateCustomerReturnItemInput[];
@@ -296,6 +298,9 @@ export class CustomerReturnsService {
     if (!body.items || !Array.isArray(body.items) || body.items.length === 0) {
       throw new HttpError(400, "Phiếu trả hàng phải có ít nhất một sản phẩm.");
     }
+    const feeAmount = body.feeAmount === undefined
+      ? new Prisma.Decimal(0)
+      : money(body.feeAmount, "feeAmount");
 
     if (body.isUnverifiedOrigin && userRole !== "OWNER") {
       throw new HttpError(403, "Chỉ Chủ cửa hàng (OWNER) mới có quyền tạo phiếu trả hàng không có hóa đơn gốc.");
@@ -524,6 +529,7 @@ export class CustomerReturnsService {
             isUnverifiedOrigin: Boolean(body.isUnverifiedOrigin),
             cashierId: userId,
             totalRefundAmount: totalRefundAmount.toNumber(),
+            feeAmount,
             refundMethod,
             status: "COMPLETED",
           },
