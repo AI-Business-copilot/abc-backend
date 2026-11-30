@@ -576,7 +576,13 @@ components:
         status:
           type: string
           enum: [PENDING, COMPLETED, REJECTED]
-    
+        scannedBarcode:
+          type: string
+          nullable: true
+          description: >
+            The code of the lot label the staff scanned when the order was raised, like
+            LI-2026-00001. Null for an order raised without a scan, which is approved without one.
+
     Pagination:
       type: object
       properties:
@@ -1423,13 +1429,14 @@ paths:
   # F08 ENDPOINTS
   /inventory/lot-items/barcode/{barcode}:
     get:
-      tags: [F07 Stock Audit]
+      tags: [F07 Stock Audit, F08 Scrap Management]
       summary: Find the lot item a scanned label points at
       description: >
         "Permission: inventory.read. The code is printed on the label of the goods, like
         LI-2026-00001. It sits on the lot item, which is the unit a stock audit counts, so a
         scan names exactly one audit row with no need to pick a SKU by hand. The code is read
-        case-insensitively."
+        case-insensitively. F07 uses it to check the row being counted, and F08 uses it to check
+        the lot item the scrap order is about, so the same label is read for both."
       parameters:
         - $ref: '#/components/parameters/businessIdHeader'
         - name: barcode
@@ -1697,7 +1704,7 @@ paths:
     post:
       tags: [F08 Lot Management]
       summary: Quarantine one variant of a lot
-      description: "Permission: inventory.scrap.create. Quarantines a single lot item; the other variants in the same batch are unaffected."
+      description: "Permission: inventory.scrap.create. Quarantines a single lot item; the other variants in the same batch are unaffected. Legacy endpoint: creating a scrap order quarantines the lot on its own, so the staff interface no longer calls this."
       parameters:
         - $ref: '#/components/parameters/businessIdHeader'
         - $ref: '#/components/parameters/lotId'
@@ -1720,60 +1727,11 @@ paths:
         '200':
           description: Lot item quarantined
 
-  /inventory/variants/{variantId}/quarantine:
-    get:
-      tags: [F08 Lot Management]
-      summary: Get the quarantine of a product without a lot item
-      description: "Permission: inventory.lot.read. A product with no lot item keeps its quarantine on the variant."
-      parameters:
-        - $ref: '#/components/parameters/businessIdHeader'
-        - name: variantId
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-      responses:
-        '200':
-          description: The quarantine of this variant
-        '404':
-          description: The variant is not quarantined
-
-    post:
-      tags: [F08 Lot Management]
-      summary: Quarantine a product without a lot item
-      description: "Permission: inventory.scrap.create. Quarantines the variant itself."
-      parameters:
-        - $ref: '#/components/parameters/businessIdHeader'
-        - name: variantId
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [quantity]
-              properties:
-                quantity:
-                  type: integer
-                  minimum: 1
-                note:
-                  type: string
-                  maxLength: 500
-      responses:
-        '200':
-          description: Variant quarantined
-
   /inventory/scrap-orders:
     post:
       tags: [F08 Scrap Management]
       summary: Create scrap order with images
-      description: "Permission: inventory.scrap.create. Multipart/form-data upload."
+      description: "Permission: inventory.scrap.create. Multipart/form-data upload. Only an expired lot can be scrapped, and creating the order quarantines the whole lot right away, so the goods leave the shelf without a separate quarantine step. The order always covers the whole stock of the lot item: the server reads the balance and decides the quantity, so no quantity is sent. The staff scans the label of the lot item before the order is written, and the code is sent as scannedBarcode so the server can check that the order is about the lot in front of the staff."
       parameters:
         - $ref: '#/components/parameters/businessIdHeader'
       requestBody:
@@ -1782,29 +1740,32 @@ paths:
           multipart/form-data:
             schema:
               type: object
-              required: [lotItemId, scrapQty, causeCode, disposalMethod, disposalLocation]
+              required: [lotItemId, causeCode, disposalMethod, disposalLocation]
               properties:
                 lotItemId:
                   type: string
                   format: uuid
-                  description: The quarantined lot item to scrap.
-                scrapQty:
-                  type: integer
+                  description: The expired lot item to scrap.
                 causeCode:
                   type: string
                   enum: [EXPIRED, DAMAGED_TRANSIT, QUALITY_FAIL, OLD_STOCK]
                   description: The cause of the loss, as the disposal dossier states it.
                 disposalMethod:
                   type: string
-                  enum: [INCINERATION, BURIAL, CHEMICAL, CONTRACTOR]
+                  enum: [INCINERATION, BURIAL, LANDFILL, MECHANICAL]
                   description: How the goods are destroyed.
                 disposalLocation:
                   type: string
                   maxLength: 255
                   description: Where the goods are destroyed.
-                scrapSource:
+                scannedBarcode:
                   type: string
-                  enum: [DAMAGED_STOCK, SELLABLE_STOCK]
+                  description: >
+                    The code of the lot label the staff scanned, like LI-2026-00001. When it is
+                    given, the server checks that it points at the lot item of the order: a code
+                    that names no lot item is refused with 404, and a code that names another lot
+                    is refused with 409. When it is left out, the order is accepted and carries
+                    no scanned label.
                 files:
                   type: array
                   items:
@@ -1812,11 +1773,15 @@ paths:
                     format: binary
       responses:
         '201':
-          description: Scrap order created
+          description: Scrap order created and the lot quarantined
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ScrapOrder'
+        '404':
+          description: The scanned label names no lot item of this business
+        '409':
+          description: The scanned label points at another lot item, so the order was not created
     
     get:
       tags: [F08 Scrap Management]
@@ -1847,10 +1812,21 @@ paths:
     patch:
       tags: [F08 Scrap Management]
       summary: Update scrap order
-      description: "Permission: inventory.scrap.create"
+      description: "Permission: inventory.scrap.create. The quantity cannot be changed: the order always covers the whole stock of the lot item."
       parameters:
         - $ref: '#/components/parameters/businessIdHeader'
         - $ref: '#/components/parameters/scrapOrderId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                causeCode:
+                  type: string
+                  enum: [EXPIRED, DAMAGED_TRANSIT, QUALITY_FAIL, OLD_STOCK]
+                  description: The cause of the loss, as the disposal dossier states it.
       responses:
         '200':
           description: Scrap order updated
@@ -1916,7 +1892,7 @@ paths:
     patch:
       tags: [F08 Scrap Management]
       summary: Record the disposal dossier of a scrap order
-      description: "Permission: inventory.scrap.create. Staff or owner, while the order is PENDING. Records the parts of the disposal dossier the tax file asks for (Thông tư 78/2014, amended by Thông tư 96/2015)."
+      description: "Permission: inventory.scrap.create. Staff or owner, while the order is PENDING. Records the parts of the disposal dossier the tax file asks for (Nghị định 320/2025/NĐ-CP Điều 9 khoản 2 điểm i7, Thông tư 20/2026/TT-BTC khoản 9 Điều 3 điểm g, Thông tư 173/2013/TT-BTC Điều 4)."
       parameters:
         - $ref: '#/components/parameters/businessIdHeader'
         - $ref: '#/components/parameters/scrapOrderId'
@@ -1938,15 +1914,20 @@ paths:
                   format: date-time
                 disposalMethod:
                   type: string
-                  enum: [INCINERATION, BURIAL, CHEMICAL, CONTRACTOR]
+                  enum: [INCINERATION, BURIAL, LANDFILL, MECHANICAL]
                 disposalLocation:
                   type: string
                   maxLength: 255
-                  description: Required when the method is CONTRACTOR.
+                  description: Where the goods are destroyed.
                 witnessNames:
                   type: string
                   maxLength: 500
                   description: The council members, separated by commas. At least two are needed.
+                provisionAmount:
+                  type: number
+                  minimum: 0
+                  default: 0
+                  description: The provision already set aside for this loss. The whole amount is subtracted from the deductible loss.
       responses:
         '200':
           description: Dossier recorded
@@ -1982,7 +1963,7 @@ paths:
     get:
       tags: [F08 Scrap Management]
       summary: Get the disposal dossier report
-      description: "Permission: inventory.lot.read. Only for an approved order. Returns the six steps of the disposal procedure, the bảng kê xuất nhập tồn and the tax amounts, so the frontend can print it as a PDF."
+      description: "Permission: inventory.lot.read. Only for an approved order. Returns the six steps of the disposal procedure, the bảng kê xuất nhập tồn and the tax amounts (tổng giá trị tổn thất, số đã bồi thường, phần trích lập dự phòng, số tổn thất được trừ, mã số thuế doanh nghiệp), so the frontend can print it as a PDF."
       parameters:
         - $ref: '#/components/parameters/businessIdHeader'
         - $ref: '#/components/parameters/scrapOrderId'

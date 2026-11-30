@@ -35,6 +35,7 @@ router.get("/me", requireSupabaseIdentity, async (req, res) => {
         phone: access.membership.business.phone,
         address: access.membership.business.address,
         industryType: access.membership.business.industryType,
+        taxCode: access.membership.business.taxCode,
         createdAt: access.membership.business.createdAt,
         role: access.membership.role.code,
         roleName: access.membership.role.displayName,

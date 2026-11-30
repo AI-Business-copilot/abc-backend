@@ -371,7 +371,7 @@ async function main() {
       scrapQty: 5,
       scrapSource: "SELLABLE_STOCK", // Xuất trừ khỏi tồn kho
       causeCode: "DAMAGED_TRANSIT",
-      disposalMethod: "CONTRACTOR",
+      disposalMethod: "INCINERATION",
       disposalLocation: "Khu xử lý môi trường Quận 1",
     },
     [{ buffer: SAMPLE_IMAGE_BUFFER }],

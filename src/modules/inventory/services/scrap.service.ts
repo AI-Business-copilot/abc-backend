@@ -9,7 +9,10 @@ import {
   DISPOSAL_METHODS,
   MIN_DISPOSAL_WITNESSES,
   SCRAP_CAUSE_CODES,
+  TAX_LEGISLATION,
   scrapCauseCodeLabel,
+  disposalMethodText,
+  type AnyDisposalMethod,
   type DisposalMethod,
   type ScrapCauseCode,
 } from "../scrap.types";
@@ -69,14 +72,6 @@ function formatScrapOrder<T extends { variant?: any } | null>(order: T): T {
   };
 }
 
-function parseQuantity(value: unknown, label: string): number {
-  const quantity = Number(value);
-  if (!Number.isInteger(quantity) || quantity <= 0) {
-    throw new HttpError(400, `${label} must be a whole number greater than 0.`);
-  }
-  return quantity;
-}
-
 /**
  * The plain-text reason of the loss, written from the cause code. The cause code is the only
  * thing staff state, so the reason is never asked for: the label of the code is what the
@@ -95,7 +90,7 @@ function parseCauseCode(value: unknown): ScrapCauseCode {
   return code as ScrapCauseCode;
 }
 
-/** How the goods are destroyed. */
+/** How the goods are destroyed. Only the methods on the list may be picked. */
 function parseDisposalMethod(value: unknown): DisposalMethod {
   const method = String(value ?? "");
   if (!(DISPOSAL_METHODS as readonly string[]).includes(method)) {
@@ -104,7 +99,7 @@ function parseDisposalMethod(value: unknown): DisposalMethod {
   return method as DisposalMethod;
 }
 
-/** Where the goods are destroyed. A contractor needs an address, so the location is required there. */
+/** Where the goods are destroyed. The location is what says where the disposal happened. */
 function parseDisposalLocation(value: unknown): string {
   const location = String(value ?? "").trim();
   if (!location) {
@@ -143,6 +138,15 @@ function parseCompensatedAmount(value: unknown): Prisma.Decimal {
   return amount;
 }
 
+/** The provision already set aside for the loss. It cannot be negative. */
+function parseProvisionAmount(value: unknown): Prisma.Decimal {
+  const amount = new Prisma.Decimal(String(value ?? 0));
+  if (amount.isNegative() || !amount.isFinite()) {
+    throw new HttpError(400, "provisionAmount must be zero or more.");
+  }
+  return amount;
+}
+
 /** A day that has already passed. The dossier cannot claim a disposal that did not happen yet. */
 function parseDisposalDate(value: unknown): Date {
   const date = value instanceof Date ? value : new Date(String(value ?? ""));
@@ -175,21 +179,22 @@ export class ScrapService {
     businessId: string,
     variantId: string,
     lotItemId: string | null,
-    source: ScrapSource,
   ) {
     const balance = await db.inventoryBalance.findFirst({ where: { businessId, variantId, lotItemId } });
     if (!balance) {
       throw new HttpError(409, "No inventory balance found for this lot item.");
     }
-    const available = source === "DAMAGED_STOCK" ? balance.damagedQuantity : balance.quantityOnHand;
-    return { balance, available };
+    return { balance };
   }
 
   /**
-   * STAFF only. The target is either a lot item or, for a product with no lot, a variant.
-   * A lot item must be QUARANTINED; a variant must have a variant quarantine. Either way there
-   * must be no other PENDING scrap order for that target. A rejected or cancelled order does not
-   * block a new one: the stock stays quarantined and any staff member can file a fresh order.
+   * STAFF only. The target is a lot item whose goods have expired: F08 scraps what cannot be
+   * sold anymore, so only an expired lot can be scrapped. Creating the order quarantines the
+   * whole lot right away, so the goods leave the shelf without a separate quarantine step.
+   * The order always covers the whole stock of the lot item: the server reads the balance and
+   * decides the quantity, so the staff never states one.
+   * There must be no other PENDING scrap order for that lot. A rejected or cancelled order does
+   * not block a new one: the stock stays quarantined and any staff member can file a fresh order.
    * Needs 1 to 10 evidence photos, which are saved with the order and cannot be changed afterward.
    * The cause, the disposal method and the disposal location are required: the tax dossier asks
    * for them, and the order cannot be approved without them.
@@ -200,11 +205,10 @@ export class ScrapService {
     data: {
       lotItemId?: unknown;
       variantId?: unknown;
-      scrapQty?: unknown;
-      scrapSource?: unknown;
       causeCode?: unknown;
       disposalMethod?: unknown;
       disposalLocation?: unknown;
+      scannedBarcode?: unknown;
     },
     files: { buffer: Buffer }[] | undefined,
   ) {
@@ -224,104 +228,92 @@ export class ScrapService {
     const disposalLocation = parseDisposalLocation(data.disposalLocation);
     const images = imageService.prepareImages(files);
 
-    // The target is a lot item when one is given, otherwise the variant itself.
+    // A product with no lot never expires, so it has nothing to scrap. Only a lot can be scrapped.
+    if (data.variantId !== undefined && data.variantId !== null) {
+      throw new HttpError(400, "Phiếu hủy chỉ dành cho hàng có lô hạn sử dụng.");
+    }
+
     const rawLotItemId = typeof data.lotItemId === "string" ? data.lotItemId.trim() : "";
-    const lotItemId = rawLotItemId ? assertUuid(data.lotItemId, "Lot item") : null;
-
-    let variantId: string;
-    let unitCost: Prisma.Decimal;
-    let quarantineQty: number | null;
-    let lotStatus: string | null = null;
-
-    if (lotItemId) {
-      const lotItem = await prisma.productLotItem.findFirst({
-        where: { id: lotItemId, businessId },
-        include: { variant: { select: { costPrice: true, isLockedForAudit: true } } },
-      });
-      if (!lotItem) {
-        throw new HttpError(404, "Lot item not found");
-      }
-      if (lotItem.variant.isLockedForAudit) {
-        throw new HttpError(409, "This SKU is locked for a stock audit. Finish the count before scrapping its stock.");
-      }
-      if (data.variantId !== undefined && data.variantId !== lotItem.variantId) {
-        throw new HttpError(400, "variantId does not match this lot item.");
-      }
-      if (lotItem.status !== "QUARANTINED") {
-        throw new HttpError(409, "Only a quarantined lot item can be scrapped. Quarantine it first.");
-      }
-      variantId = lotItem.variantId;
-      unitCost = lotItem.variant.costPrice;
-      quarantineQty = lotItem.quarantineQty;
-      lotStatus = lotItem.status;
-    } else {
-      // No lot item: the order targets the variant. The variant must be quarantined first,
-      // exactly as a lot item must be QUARANTINED.
-      variantId = assertUuid(data.variantId, "Variant");
-      const variant = await prisma.productVariant.findFirst({
-        where: { id: variantId, businessId },
-        select: { costPrice: true, isLockedForAudit: true },
-      });
-      if (!variant) {
-        throw new HttpError(404, "Variant not found");
-      }
-      if (variant.isLockedForAudit) {
-        throw new HttpError(409, "This SKU is locked for a stock audit. Finish the count before scrapping its stock.");
-      }
-      const quarantine = await prisma.variantQuarantine.findFirst({
-        where: { businessId, variantId },
-        select: { quarantineQty: true },
-      });
-      if (!quarantine) {
-        throw new HttpError(409, "Only a quarantined SKU can be scrapped. Quarantine it first.");
-      }
-      unitCost = variant.costPrice;
-      quarantineQty = quarantine.quarantineQty;
+    if (!rawLotItemId) {
+      throw new HttpError(400, "Vui lòng chọn lô hàng cần hủy.");
     }
+    const lotItemId = assertUuid(data.lotItemId, "Lot item");
 
-    const scrapQty =
-      data.scrapQty === undefined || data.scrapQty === null
-        ? quarantineQty
-        : parseQuantity(data.scrapQty, "scrapQty");
-    if (!scrapQty || scrapQty <= 0) {
-      throw new HttpError(400, "scrapQty is required because this target has no recorded quarantine quantity.");
+    const lotItem = await prisma.productLotItem.findFirst({
+      where: { id: lotItemId, businessId },
+      include: { variant: { select: { costPrice: true, isLockedForAudit: true } } },
+    });
+    if (!lotItem) {
+      throw new HttpError(404, "Lot item not found");
     }
-    if (quarantineQty && scrapQty > quarantineQty) {
-      throw new HttpError(409, `scrapQty ${scrapQty} is more than the ${quarantineQty} unit(s) quarantined.`);
+    if (lotItem.variant.isLockedForAudit) {
+      throw new HttpError(409, "This SKU is locked for a stock audit. Finish the count before scrapping its stock.");
     }
-
-    let scrapSource: ScrapSource;
-    if (data.scrapSource === undefined || data.scrapSource === null) {
-      const balance = await prisma.inventoryBalance.findFirst({
-        where: { businessId, variantId, lotItemId },
-      });
-      scrapSource = balance && balance.quantityOnHand >= scrapQty ? "SELLABLE_STOCK" : "DAMAGED_STOCK";
-    } else if (data.scrapSource === "DAMAGED_STOCK" || data.scrapSource === "SELLABLE_STOCK") {
-      scrapSource = data.scrapSource;
-    } else {
-      throw new HttpError(400, "scrapSource must be DAMAGED_STOCK or SELLABLE_STOCK.");
+    if (lotItem.status === "SCRAPPED") {
+      throw new HttpError(409, "Lô hàng này đã được hủy.");
     }
-
-    const { available } = await this.availableFor(prisma, businessId, variantId, lotItemId, scrapSource);
-    if (available < scrapQty) {
+    // Only expired goods can be scrapped. The status is calculated from the expiry date rather
+    // than read from the row, because a quarantined lot (a previous order was rejected) still
+    // has to be able to get a fresh order.
+    if (lotStatusService.calculateStatus(lotItem.expirationDate) !== "UNUSABLE") {
+      const days = lotStatusService.getDaysUntilExpiry(lotItem.expirationDate);
       throw new HttpError(
         409,
-        `Insufficient ${scrapSource === "DAMAGED_STOCK" ? "damaged" : "sellable"} quantity. Available: ${available}, requested: ${scrapQty}.`,
+        `Chỉ hàng hết hạn mới được lập phiếu hủy. Lô này còn ${days} ngày sử dụng.`,
       );
     }
 
-    // Cheap check before touching Storage. The loop below checks again in case of a race.
+    const variantId = lotItem.variantId;
+    const unitCost = lotItem.variant.costPrice;
+
+    // The staff scans the label of the goods in front of them before the order is written. The
+    // code has to point at this very lot item, otherwise the order would scrap something else.
+    // The code is optional on the wire: an order raised without a scan is still accepted, but a
+    // code that points at another lot is refused.
+    const scannedBarcode = typeof data.scannedBarcode === "string" ? data.scannedBarcode.trim().toUpperCase() : "";
+    if (scannedBarcode) {
+      const scanned = await prisma.productLotItem.findFirst({
+        where: { businessId, barcode: { equals: scannedBarcode, mode: "insensitive" } },
+        select: { id: true },
+      });
+      if (!scanned) {
+        throw new HttpError(404, "Không tìm thấy lô hàng với mã tem này.");
+      }
+      if (scanned.id !== lotItemId) {
+        throw new HttpError(409, "Tem đã quét không đúng lô hàng của phiếu hủy này.");
+      }
+    }
+
+    // The order always covers the whole stock of the lot item: the goods are expired, so they
+    // cannot be sold and cannot be split into a part that stays. The server reads the balance
+    // and decides the quantity, so the staff never states one.
+    const balance = await prisma.inventoryBalance.findFirst({
+      where: { businessId, variantId, lotItemId },
+    });
+    if (!balance) {
+      throw new HttpError(409, "No inventory balance found for this lot item.");
+    }
+    const scrapQty = balance.quantityOnHand + balance.damagedQuantity;
+    if (scrapQty <= 0) {
+      throw new HttpError(409, "Lô hàng này không còn tồn kho để hủy.");
+    }
+
+    // The source says which pool the goods came from. A lot that still holds damaged goods is
+    // recorded as damaged, the other lot is recorded as sellable stock.
+    const scrapSource: ScrapSource = balance.damagedQuantity > 0 ? "DAMAGED_STOCK" : "SELLABLE_STOCK";
+
+    // Cheap check before touching Storage. The transaction below checks again in case of a race.
     // Only a PENDING order blocks: a rejected or cancelled order is settled, so the stock stays
     // quarantined and any staff member can file a fresh order.
     const existingOrder = await prisma.scrapOrder.findFirst({
-      where: { businessId, ...(lotItemId ? { lotItemId } : { variantId, lotItemId: null }), status: "PENDING" },
+      where: { businessId, lotItemId, status: "PENDING" },
       orderBy: { createdAt: "desc" },
       select: { scrapCode: true, status: true },
     });
     if (existingOrder) {
       throw new HttpError(
         409,
-        `${lotItemId ? "This lot item" : "This SKU"} already has a scrap order waiting for review (${existingOrder.scrapCode}). ` +
+        `This lot item already has a scrap order waiting for review (${existingOrder.scrapCode}). ` +
           `Wait for the Owner to settle it before creating another.`,
       );
     }
@@ -341,48 +333,67 @@ export class ScrapService {
       }
 
       for (let attempt = 0; attempt < 3; attempt++) {
-        const existing = await prisma.scrapOrder.findFirst({
-          where: { businessId, ...(lotItemId ? { lotItemId } : { variantId, lotItemId: null }), status: "PENDING" },
-          orderBy: { createdAt: "desc" },
-          select: { scrapCode: true, status: true },
-        });
-        if (existing) {
-          throw new HttpError(
-            409,
-            `${lotItemId ? "This lot item" : "This SKU"} already has a scrap order waiting for review (${existing.scrapCode}). ` +
-              `Wait for the Owner to settle it before creating another.`,
-          );
-        }
-
         try {
-          // One nested create: the order and its photos are saved together or not at all.
-          const created = await prisma.scrapOrder.create({
-            data: {
-              id: orderId,
-              businessId,
-              scrapCode: await this.generateScrapCode(businessId),
-              variantId,
-              lotItemId,
-              scrapQty,
-              unitCost,
-              scrapSource,
-              scrapReason,
-              causeCode,
-              disposalMethod,
-              disposalLocation,
-              status: "PENDING",
-              createdBy: actor.userId,
-              images: {
-                create: storedImages.map((image) => ({
-                  businessId,
-                  storagePath: image.storagePath,
-                  mimeType: image.mimeType,
-                  sizeBytes: image.buffer.length,
-                  uploadedBy: actor.userId,
-                })),
+          const created = await prisma.$transaction(async (tx) => {
+            const existing = await tx.scrapOrder.findFirst({
+              where: { businessId, lotItemId, status: "PENDING" },
+              orderBy: { createdAt: "desc" },
+              select: { scrapCode: true, status: true },
+            });
+            if (existing) {
+              throw new HttpError(
+                409,
+                `This lot item already has a scrap order waiting for review (${existing.scrapCode}). ` +
+                  `Wait for the Owner to settle it before creating another.`,
+              );
+            }
+
+            // One nested create: the order and its photos are saved together or not at all.
+            const order = await tx.scrapOrder.create({
+              data: {
+                id: orderId,
+                businessId,
+                scrapCode: await this.generateScrapCode(businessId),
+                variantId,
+                lotItemId,
+                scrapQty,
+                unitCost,
+                scrapSource,
+                scrapReason,
+                causeCode,
+                disposalMethod,
+                disposalLocation,
+                scannedBarcode: scannedBarcode || null,
+                status: "PENDING",
+                createdBy: actor.userId,
+                images: {
+                  create: storedImages.map((image) => ({
+                    businessId,
+                    storagePath: image.storagePath,
+                    mimeType: image.mimeType,
+                    sizeBytes: image.buffer.length,
+                    uploadedBy: actor.userId,
+                  })),
+                },
               },
-            },
-            include: orderInclude,
+              include: orderInclude,
+            });
+
+            // The order and the quarantine are written in the same transaction: the goods never
+            // sit on the shelf without a decision behind them, and the decision never exists
+            // without the goods being off the shelf.
+            await tx.productLotItem.update({
+              where: { id: lotItemId },
+              data: {
+                status: "QUARANTINED",
+                quarantineQty: scrapQty,
+                quarantinedAt: new Date(),
+                quarantinedBy: actor.userId,
+                quarantineNote: `Tự động cách ly khi tạo phiếu hủy ${order.scrapCode}`,
+              },
+            });
+
+            return order;
           });
           return formatScrapOrder(created);
         } catch (error) {
@@ -465,6 +476,12 @@ export class ScrapService {
     assertStaff(actor);
     assertUuid(scrapOrderId, "Scrap order");
 
+    // The order always covers the whole stock of the lot item, so the quantity is fixed when the
+    // order is written and cannot be changed afterward.
+    if (data.scrapQty !== undefined && data.scrapQty !== null) {
+      throw new HttpError(400, "Số lượng hủy không còn sửa được: phiếu luôn hủy toàn bộ tồn của lô.");
+    }
+
     const update: Prisma.ScrapOrderUpdateInput = {};
     if (data.causeCode !== undefined) {
       const causeCode = parseCauseCode(data.causeCode);
@@ -472,10 +489,8 @@ export class ScrapService {
       // The reason follows the cause, so the two can never disagree.
       update.scrapReason = reasonFromCauseCode(causeCode);
     }
-    const newQty = data.scrapQty !== undefined ? parseQuantity(data.scrapQty, "scrapQty") : undefined;
-    if (newQty !== undefined) update.scrapQty = newQty;
     if (Object.keys(update).length === 0) {
-      throw new HttpError(400, "Send scrapQty or causeCode to update.");
+      throw new HttpError(400, "Gửi causeCode để cập nhật phiếu hủy.");
     }
 
     return prisma.$transaction(async (tx) => {
@@ -485,41 +500,6 @@ export class ScrapService {
       }
       if (locked.status !== "PENDING") {
         throw new HttpError(409, `Phiếu hủy đang ${scrapStatusLabel(locked.status)} không thể được sửa.`);
-      }
-
-      if (newQty !== undefined) {
-        const order = await tx.scrapOrder.findFirstOrThrow({
-          where: { id: scrapOrderId, businessId },
-          include: { lotItem: { select: { quarantineQty: true } } },
-        });
-        // The cap is the quarantined quantity: the lot item's for a lot order, the variant's for a
-        // product that has no lot.
-        if (order.lotItemId) {
-          if (order.lotItem?.quarantineQty && newQty > order.lotItem.quarantineQty) {
-            throw new HttpError(409, `scrapQty ${newQty} is more than the ${order.lotItem.quarantineQty} unit(s) quarantined.`);
-          }
-        } else {
-          const quarantine = await tx.variantQuarantine.findFirst({
-            where: { businessId, variantId: order.variantId },
-            select: { quarantineQty: true },
-          });
-          if (!quarantine) {
-            throw new HttpError(409, "This scrap order has no lot item and its SKU is not quarantined.");
-          }
-          if (newQty > quarantine.quarantineQty) {
-            throw new HttpError(409, `scrapQty ${newQty} is more than the ${quarantine.quarantineQty} unit(s) quarantined.`);
-          }
-        }
-        const { available } = await this.availableFor(
-          tx,
-          businessId,
-          order.variantId,
-          order.lotItemId,
-          order.scrapSource as ScrapSource,
-        );
-        if (available < newQty) {
-          throw new HttpError(409, `Insufficient quantity available. Available: ${available}, requested: ${newQty}.`);
-        }
       }
 
       const updated = await tx.scrapOrder.update({ where: { id: scrapOrderId }, data: update, include: orderInclude });
@@ -594,44 +574,59 @@ export class ScrapService {
       const order = await tx.scrapOrder.findFirstOrThrow({ where: { id: scrapOrderId, businessId } });
       await assertVariantNotLockedForAudit(tx, businessId, order.variantId);
 
-      // The target is either a lot item or, for a product with no lot, the variant itself.
+      // The target is always a lot item: a product with no lot never expires, so it has nothing
+      // to scrap.
       let lotItem: { id: string; status: string; expirationDate: Date; quarantineQty: number | null } | null = null;
-      let variantQuarantine: { id: string; quarantineQty: number } | null = null;
 
-      if (order.lotItemId) {
-        lotItem = await tx.productLotItem.findFirstOrThrow({ where: { id: order.lotItemId, businessId } });
-        if (lotItem.status !== "QUARANTINED") {
-          throw new HttpError(
-            409,
-            `Lô hàng đang ${lotStatusLabel(lotItem.status)}, không phải đang cách ly, nên không thể hủy hàng.`,
-          );
-        }
-      } else {
-        variantQuarantine = await tx.variantQuarantine.findFirst({
-          where: { businessId, variantId: order.variantId },
-          select: { id: true, quarantineQty: true },
+      if (!order.lotItemId) {
+        throw new HttpError(409, "Phiếu hủy này không có lô hàng nên không thể hủy hàng.");
+      }
+      lotItem = await tx.productLotItem.findFirstOrThrow({ where: { id: order.lotItemId, businessId } });
+      if (lotItem.status !== "QUARANTINED") {
+        throw new HttpError(
+          409,
+          `Lô hàng đang ${lotStatusLabel(lotItem.status)}, không phải đang cách ly, nên không thể hủy hàng.`,
+        );
+      }
+
+      // The order carries the code of the label the staff scanned when the order was raised. The
+      // barcode of a lot item never changes, so a mismatch means the order is about another lot
+      // than the one that was scanned. An order raised before the scan existed carries no code
+      // and is approved as it is.
+      if (order.scannedBarcode) {
+        const currentBarcode = await tx.productLotItem.findFirst({
+          where: { id: order.lotItemId, businessId },
+          select: { barcode: true },
         });
-        if (!variantQuarantine) {
-          throw new HttpError(409, "This scrap order has no lot item and its SKU is not quarantined.");
+        if (!currentBarcode?.barcode || currentBarcode.barcode.toUpperCase() !== order.scannedBarcode.toUpperCase()) {
+          throw new HttpError(409, "Mã tem trên phiếu không còn khớp với lô hàng. Hãy kiểm tra lại trước khi duyệt.");
         }
       }
 
-      const source = order.scrapSource as ScrapSource;
-      const { balance } = await this.availableFor(tx, businessId, order.variantId, order.lotItemId, source);
+      const { balance } = await this.availableFor(tx, businessId, order.variantId, order.lotItemId);
 
-      // Conditional decrement: if stock changed meanwhile this matches no row and the approval stops.
-      const reduced = await tx.inventoryBalance.updateMany({
-        where:
-          source === "DAMAGED_STOCK"
-            ? { id: balance.id, damagedQuantity: { gte: order.scrapQty } }
-            : { id: balance.id, quantityOnHand: { gte: order.scrapQty } },
-        data:
-          source === "DAMAGED_STOCK"
-            ? { damagedQuantity: { decrement: order.scrapQty }, updatedAt: new Date() }
-            : { quantityOnHand: { decrement: order.scrapQty }, updatedAt: new Date() },
-      });
-      if (reduced.count === 0) {
-        throw new HttpError(409, "There is not enough stock left to scrap this quantity.");
+      // The order covers the whole stock of the lot item, so the write-off may span both pools:
+      // the damaged goods go first, the rest comes off the sellable stock. Each decrement is
+      // conditional: if the stock changed meanwhile it matches no row and the approval stops.
+      const damagedPart = Math.min(balance.damagedQuantity, order.scrapQty);
+      const sellablePart = order.scrapQty - damagedPart;
+      if (damagedPart > 0) {
+        const reduced = await tx.inventoryBalance.updateMany({
+          where: { id: balance.id, damagedQuantity: { gte: damagedPart } },
+          data: { damagedQuantity: { decrement: damagedPart }, updatedAt: new Date() },
+        });
+        if (reduced.count === 0) {
+          throw new HttpError(409, "There is not enough stock left to scrap this quantity.");
+        }
+      }
+      if (sellablePart > 0) {
+        const reduced = await tx.inventoryBalance.updateMany({
+          where: { id: balance.id, quantityOnHand: { gte: sellablePart } },
+          data: { quantityOnHand: { decrement: sellablePart }, updatedAt: new Date() },
+        });
+        if (reduced.count === 0) {
+          throw new HttpError(409, "There is not enough stock left to scrap this quantity.");
+        }
       }
 
       // balanceAfter follows the other ledger writers: the variant's total on hand across lots.
@@ -657,8 +652,6 @@ export class ScrapService {
       });
 
       // The lot item is SCRAPPED only when nothing is left on it; otherwise it keeps what is still quarantined.
-      // A variant-level order consumes its quarantine instead: the quantity drops, and the record goes
-      // away when nothing is left to quarantine.
       let lotScrapped = false;
 
       if (lotItem) {
@@ -685,16 +678,6 @@ export class ScrapService {
               quarantineNote: null,
             },
           });
-        }
-      } else if (variantQuarantine) {
-        const quarantineLeft = variantQuarantine.quarantineQty - order.scrapQty;
-        if (quarantineLeft > 0) {
-          await tx.variantQuarantine.update({
-            where: { id: variantQuarantine.id },
-            data: { quarantineQty: quarantineLeft, updatedAt: new Date() },
-          });
-        } else {
-          await tx.variantQuarantine.delete({ where: { id: variantQuarantine.id } });
         }
       }
 
@@ -854,6 +837,8 @@ export class ScrapService {
    * Staff or owner, while the order is still PENDING. Records the parts of the disposal dossier
    * that the tax rules ask for: the cause of the loss, the amount recovered from an insurer or a
    * third party, and how and where the goods will be destroyed together with the council members.
+   * The tax fields decide what may be written off: the provision that was already set aside and
+   * the amount recovered from an insurer.
    * Every field is optional, so a dossier can be filled in over several steps.
    */
   async recordDisposalDossier(
@@ -867,6 +852,7 @@ export class ScrapService {
       disposalMethod?: unknown;
       disposalLocation?: unknown;
       witnessNames?: unknown;
+      provisionAmount?: unknown;
     },
   ) {
     if (!actor.userId || !actor.role) {
@@ -903,6 +889,9 @@ export class ScrapService {
     if (data.disposalDate !== undefined && data.disposalDate !== null && data.disposalDate !== "") {
       update.disposalDate = parseDisposalDate(data.disposalDate);
     }
+    if (data.provisionAmount !== undefined && data.provisionAmount !== null && data.provisionAmount !== "") {
+      update.provisionAmount = parseProvisionAmount(data.provisionAmount);
+    }
 
     if (Object.keys(update).length === 0) {
       throw new HttpError(400, "Send at least one dossier field to record.");
@@ -912,14 +901,6 @@ export class ScrapService {
       const locked = await lockScrapOrder(tx, businessId, scrapOrderId);
       if (locked.status !== "PENDING") {
         throw new HttpError(409, `Phiếu hủy đang ${scrapStatusLabel(locked.status)} không thể được bổ sung hồ sơ.`);
-      }
-
-      // A contractor needs an address, so the location is checked against the method that is
-      // stored now or that this request brings.
-      const method = update.disposalMethod ?? (await this.currentDisposalMethod(tx, businessId, scrapOrderId));
-      const location = update.disposalLocation ?? (await this.currentDisposalLocation(tx, businessId, scrapOrderId));
-      if (method === "CONTRACTOR" && !location) {
-        throw new HttpError(400, "disposalLocation is required when the goods are destroyed by a contractor.");
       }
 
       // The recovered amount can never be larger than the loss it comes from.
@@ -1024,7 +1005,7 @@ export class ScrapService {
       where: { id: scrapOrderId, businessId },
       include: {
         ...orderInclude,
-        business: { select: { name: true, address: true, industryType: true } },
+        business: { select: { name: true, address: true, industryType: true, taxCode: true } },
       },
     });
     if (!order) {
@@ -1064,6 +1045,15 @@ export class ScrapService {
 
     const totalLossValue = Number(order.totalLossValue ?? 0);
     const compensatedAmount = Number(order.compensatedAmount ?? 0);
+    const provisionAmount = Number(order.provisionAmount ?? 0);
+
+    // Nghị định 320/2025/NĐ-CP Điều 9 khoản 2 điểm i7: the loss that was compensated cannot be
+    // deducted, and the provision that was already deducted before cannot be deducted again. The
+    // rule works with amounts, not with percentages, so nothing is scaled here.
+    const deductibleLoss = Math.max(
+      0,
+      totalLossValue - compensatedAmount - provisionAmount,
+    );
 
     return {
       scrapCode: order.scrapCode,
@@ -1088,7 +1078,7 @@ export class ScrapService {
       },
       step3_decision: {
         causeCode: order.causeCode as ScrapCauseCode | null,
-        disposalMethod: order.disposalMethod as DisposalMethod | null,
+        disposalMethod: order.disposalMethod as AnyDisposalMethod | null,
         disposalLocation: order.disposalLocation,
         approvedBy: order.approvedByUser?.fullName ?? null,
         approvedDate: order.approvedAt ? order.approvedAt.toISOString() : null,
@@ -1096,7 +1086,7 @@ export class ScrapService {
       },
       step4_execution: {
         status: order.disposalMethod
-          ? `Đã ghi nhận phương thức tiêu hủy: ${order.disposalMethod}`
+          ? `Đã ghi nhận phương thức tiêu hủy: ${disposalMethodText(order.disposalMethod)}`
           : "Chưa ghi nhận",
       },
       step5_disposal: {
@@ -1114,31 +1104,14 @@ export class ScrapService {
         })),
       },
       tax_fields: {
+        businessTaxCode: order.business?.taxCode ?? null,
         totalLossValue,
         compensatedAmount,
-        // Only the part of the loss that was not compensated may be deducted.
-        deductibleLoss: totalLossValue - compensatedAmount,
-        taxLegislation: "Thông tư 96/2015 sửa đổi Thông tư 78/2014/TT-BTC",
+        provisionAmount,
+        deductibleLoss,
+        taxLegislation: TAX_LEGISLATION,
       },
     };
-  }
-
-  private async currentDisposalMethod(
-    db: Prisma.TransactionClient,
-    businessId: string,
-    scrapOrderId: string,
-  ): Promise<string | null> {
-    const order = await db.scrapOrder.findFirst({ where: { id: scrapOrderId, businessId }, select: { disposalMethod: true } });
-    return order?.disposalMethod ?? null;
-  }
-
-  private async currentDisposalLocation(
-    db: Prisma.TransactionClient,
-    businessId: string,
-    scrapOrderId: string,
-  ): Promise<string | null> {
-    const order = await db.scrapOrder.findFirst({ where: { id: scrapOrderId, businessId }, select: { disposalLocation: true } });
-    return order?.disposalLocation ?? null;
   }
 
   private async currentCompensatedAmount(

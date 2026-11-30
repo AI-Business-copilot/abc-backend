@@ -596,21 +596,6 @@ export class InventoryController {
     }
   }
 
-  async quarantineVariant(req: Request, res: Response) {
-    try {
-      const businessId = String(res.locals.businessId || "");
-      const result = await lotService.quarantineVariant(
-        businessId,
-        String(req.params.variantId),
-        String(res.locals.userId || ""),
-        req.body ?? {},
-      );
-      return res.json(result);
-    } catch (err: any) {
-      return fail(res, err);
-    }
-  }
-
   /** Put a lot item on a shelf. The cell is created when it does not exist yet. */
   async assignLotItemShelf(req: Request, res: Response) {
     try {
@@ -620,16 +605,6 @@ export class InventoryController {
         String(req.params.itemId),
         req.body ?? {},
       );
-      return res.json(result);
-    } catch (err: any) {
-      return fail(res, err);
-    }
-  }
-
-  async getVariantQuarantine(req: Request, res: Response) {
-    try {
-      const businessId = String(res.locals.businessId || "");
-      const result = await lotService.getVariantQuarantine(businessId, String(req.params.variantId));
       return res.json(result);
     } catch (err: any) {
       return fail(res, err);
@@ -757,7 +732,7 @@ export class InventoryController {
     }
   }
 
-  // F08: the disposal dossier the tax rules ask for (Thông tư 78/2014, amended by Thông tư 96/2015).
+  // F08: the disposal dossier the tax rules ask for (Nghị định 320/2025/NĐ-CP).
 
   /** Staff or owner, while the order is still PENDING. */
   async recordScrapDossier(req: Request, res: Response) {
