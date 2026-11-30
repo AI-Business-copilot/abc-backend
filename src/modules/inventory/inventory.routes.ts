@@ -39,6 +39,8 @@ router.delete("/audits/:id/items/:itemId", requirePermission("inventory.audit.cr
 
 // Owner: add employee + variant + lot rows, and reassign an item to another employee
 router.post("/audits/:id/items/assign", requirePermission("inventory.audit.create"), controller.addAuditItems.bind(controller));
+// Owner: put the same two people on many rows at once, for the audits that cover the whole shop.
+router.patch("/audits/:id/items/assign", requirePermission("inventory.audit.create"), controller.reassignAuditItems.bind(controller));
 router.patch("/audits/:id/items/:itemId/assign", requirePermission("inventory.audit.create"), controller.reassignAuditItem.bind(controller));
 
 router.post("/audits/:id/items", requirePermission("inventory.audit.count"), controller.recordCount.bind(controller));
@@ -81,6 +83,23 @@ router.get("/lots/expiring", requirePermission("inventory.lot.read"), controller
 router.get("/lots/:id", requirePermission("inventory.lot.read"), controller.getLot.bind(controller));
 router.post("/lots/:lotId/items/:itemId/quarantine", requirePermission("inventory.scrap.create"), controller.quarantineLot.bind(controller));
 
+// F08: the shelves and the positions on them. Reading the shelves is part of the lot list,
+// so it needs the same permission as reading the lots.
+router.get("/shelves", requirePermission("inventory.lot.read"), controller.listShelves.bind(controller));
+router.post("/shelves", requirePermission("inventory.shelf.manage"), controller.createShelf.bind(controller));
+router.patch("/shelves/:id", requirePermission("inventory.shelf.manage"), controller.updateShelf.bind(controller));
+router.delete("/shelves/:id", requirePermission("inventory.shelf.manage"), controller.removeShelf.bind(controller));
+router.post("/shelves/:id/cells", requirePermission("inventory.shelf.manage"), controller.createShelfCell.bind(controller));
+router.patch("/shelves/cells/:cellId", requirePermission("inventory.shelf.manage"), controller.updateShelfCell.bind(controller));
+router.delete("/shelves/cells/:cellId", requirePermission("inventory.shelf.manage"), controller.removeShelfCell.bind(controller));
+
+// F08: put a lot item on a shelf. The cell is created when it does not exist yet.
+router.patch(
+  "/lots/:lotId/items/:itemId/shelf",
+  requirePermission("inventory.scrap.create"),
+  controller.assignLotItemShelf.bind(controller),
+);
+
 // F08: a product with no lot item keeps its quarantine on the variant.
 router.get("/variants/:variantId/quarantine", requirePermission("inventory.lot.read"), controller.getVariantQuarantine.bind(controller));
 router.post("/variants/:variantId/quarantine", requirePermission("inventory.scrap.create"), controller.quarantineVariant.bind(controller));
@@ -100,6 +119,11 @@ router.patch("/scrap-orders/:id/approve", requirePermission("inventory.scrap.app
 router.patch("/scrap-orders/:id/reject", requirePermission("inventory.scrap.approve"), controller.rejectScrapOrder.bind(controller));
 router.patch("/scrap-orders/:id/cancel", requirePermission("inventory.scrap.approve"), controller.cancelScrapOrder.bind(controller));
 router.get("/scrap-statistics", requirePermission("inventory.lot.read"), controller.getScrapStatistics.bind(controller));
+
+// F08: the disposal dossier for the tax file (Thông tư 78/2014, amended by Thông tư 96/2015).
+router.patch("/scrap-orders/:id/dossier", requirePermission("inventory.scrap.create"), controller.recordScrapDossier.bind(controller));
+router.patch("/scrap-orders/:id/confirm-disposal", requirePermission("inventory.scrap.approve"), controller.confirmScrapDisposal.bind(controller));
+router.get("/scrap-orders/:id/dossier-report", requirePermission("inventory.lot.read"), controller.getScrapDossierReport.bind(controller));
 
 // F08: scrap order evidence images. View only; images are created with the scrap order and cannot be changed afterward.
 router.get("/scrap-orders/:id/images", requirePermission("inventory.lot.read"), controller.listScrapImages.bind(controller));

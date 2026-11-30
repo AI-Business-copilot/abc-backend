@@ -76,7 +76,25 @@ components:
       schema:
         type: string
         format: uuid
-    
+
+    shelfId:
+      name: id
+      in: path
+      required: true
+      description: Warehouse shelf UUID
+      schema:
+        type: string
+        format: uuid
+
+    shelfCellId:
+      name: cellId
+      in: path
+      required: true
+      description: Warehouse shelf position UUID
+      schema:
+        type: string
+        format: uuid
+
     scrapOrderId:
       name: id
       in: path
@@ -165,6 +183,8 @@ components:
             employee the row was assigned to.
           items:
             $ref: '#/components/schemas/AuditCounterDetail'
+        shelfCell:
+          $ref: '#/components/schemas/ShelfCellLocation'
 
     AuditCounterDetail:
       type: object
@@ -322,6 +342,71 @@ components:
           $ref: '#/components/schemas/Pagination'
     
     # F08 SCHEMAS
+    ShelfCell:
+      type: object
+      description: One position on a shelf: a level and a slot.
+      properties:
+        id:
+          type: string
+          format: uuid
+        level:
+          type: integer
+          description: The level of the cell, 1 is the bottom of the shelf.
+        slot:
+          type: integer
+          description: The position on that level.
+        isActive:
+          type: boolean
+        itemCount:
+          type: integer
+          description: How many lot items sit on this position.
+
+    Shelf:
+      type: object
+      description: A shelf of the warehouse, with the positions it holds.
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+          example: "A2"
+        name:
+          type: string
+          nullable: true
+        isActive:
+          type: boolean
+        cells:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShelfCell'
+        itemCount:
+          type: integer
+          description: How many lot items sit on this shelf.
+
+    ShelfCellLocation:
+      type: object
+      description: Where a lot item physically sits.
+      properties:
+        id:
+          type: string
+          format: uuid
+        level:
+          type: integer
+        slot:
+          type: integer
+        shelf:
+          type: object
+          properties:
+            id:
+              type: string
+              format: uuid
+            code:
+              type: string
+            name:
+              type: string
+              nullable: true
+
     ExpiringLot:
       type: object
       description: One variant inside a batch, with the status calculated for today.
@@ -356,6 +441,11 @@ components:
           type: integer
         damaged:
           type: integer
+        shelfCell:
+          allOf:
+            - $ref: '#/components/schemas/ShelfCellLocation'
+          nullable: true
+          description: The shelf and position the lot sits on, null when it has no location yet.
 
     LotDetail:
       type: object
@@ -374,7 +464,40 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ExpiringLot'
-    
+
+    ExpiringProductSku:
+      type: object
+      description: One SKU of a product, with the lot items it holds.
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Variant UUID
+        sku:
+          type: string
+        lots:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExpiringLot'
+
+    ExpiringProductGroup:
+      type: object
+      description: One product, with its SKUs and their lots. Returned when groupBy is `product`.
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Product template UUID
+        name:
+          type: string
+        imageUrl:
+          type: string
+          nullable: true
+        skus:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExpiringProductSku'
+
     ScrapOrder:
       type: object
       properties:
@@ -731,6 +854,12 @@ paths:
                 scopeType:
                   type: string
                   enum: [FULL_STORE, CATEGORY, SHELF]
+                  description: "Phạm vi kiểm kê. Mọi phạm vi đều sinh dòng cho mọi lô hàng còn tồn kho, bỏ qua lô đã hủy hàng và lô đang cách ly (lô chỉ hết hạn vẫn được kiểm kê). FULL_STORE sinh dòng cho toàn bộ cửa hàng (không gồm SKU không có lô). CATEGORY sinh dòng cho lô của danh mục (kèm danh mục con). SHELF sinh dòng cho lô nằm trong ô kệ đã chọn. Mọi phạm vi đều sinh dòng tự động, chủ gán 2 người kiểm kê sau."
+                note:
+                  type: string
+                  nullable: true
+                  maxLength: 1000
+                  description: "Ghi chú của chủ cửa hàng về đợt kiểm kê (ví dụ: kiểm kê định kỳ hàng tháng)."
       responses:
         '201':
           description: Audit created
@@ -862,12 +991,52 @@ paths:
       responses:
         '201':
           description: Items assigned
-  
+    patch:
+      tags: [F07 Stock Audit]
+      summary: Reassign many items at once
+      description: "Permission: inventory.audit.create. Owner only. Gán cùng 2 người kiểm kê cho nhiều dòng trong 1 request (tối đa 500 dòng), dùng cho đợt kiểm kê toàn cửa hàng."
+      parameters:
+        - $ref: '#/components/parameters/businessIdHeader'
+        - $ref: '#/components/parameters/auditId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [itemIds, assignedToUserId, secondCounterUserId]
+              properties:
+                itemIds:
+                  type: array
+                  maxItems: 500
+                  items:
+                    type: string
+                    format: uuid
+                  description: "Các dòng kiểm kê cần gán. Chỉ dòng đang IN_PROGRESS mới gán được."
+                assignedToUserId:
+                  type: string
+                  format: uuid
+                secondCounterUserId:
+                  type: string
+                  format: uuid
+                  description: "Người kiểm kê thứ hai, phải khác người được giao."
+      responses:
+        '200':
+          description: Items reassigned
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  assigned:
+                    type: integer
+                    description: "Số dòng đã gán."
+
   /inventory/audits/{id}/items/{itemId}/assign:
     patch:
       tags: [F07 Stock Audit]
       summary: Reassign item
-      description: "Permission: inventory.audit.create"
+      description: "Permission: inventory.audit.create. Owner only. Đổi người được giao cho một dòng kiểm kê đang IN_PROGRESS."
       parameters:
         - $ref: '#/components/parameters/businessIdHeader'
         - $ref: '#/components/parameters/auditId'
@@ -1149,25 +1318,40 @@ paths:
     patch:
       tags: [F07 Stock Audit]
       summary: Approve audit
-      description: "Permission: inventory.audit.approve"
+      description: >-
+        "Permission: inventory.audit.approve. Owner only. Every row of the audit must be APPROVED
+        and carry a discrepancy reason. The approval applies the counted stock to the inventory and
+        unlocks the SKUs the audit was holding."
       parameters:
         - $ref: '#/components/parameters/businessIdHeader'
         - $ref: '#/components/parameters/auditId'
       responses:
         '200':
-          description: Audit approved
-  
+          description: Audit approved and applied
+        '400':
+          description: A row is not approved yet or has no discrepancy reason
+        '403':
+          description: The caller is not the owner of the business
+
   /inventory/audits/{id}/apply:
     patch:
       tags: [F07 Stock Audit]
       summary: Apply audit to inventory
-      description: "Permission: inventory.audit.apply"
+      description: >-
+        "Permission: inventory.audit.apply. Owner only. Only the rows the owner approved
+        (itemStatus = APPROVED) are written to the inventory, and every applied row must carry a
+        discrepancy reason. The SKUs the audit was holding are unlocked; a SKU another running
+        audit still holds stays locked."
       parameters:
         - $ref: '#/components/parameters/businessIdHeader'
         - $ref: '#/components/parameters/auditId'
       responses:
         '200':
           description: Audit applied
+        '409':
+          description: A row has not been approved yet
+        '403':
+          description: The caller is not the owner of the business
   
   # F08 ENDPOINTS
   /inventory/lots/expiring:
@@ -1184,10 +1368,16 @@ paths:
             enum: [HEALTHY, WARNING, UNUSABLE, QUARANTINED, SCRAPPED]
         - name: groupBy
           in: query
-          description: Set to `lot` to page over batches instead of items. Each entry then holds `id`, `lotNumber` and the matching `items`.
+          description: Set to `lot` to page over batches instead of items. Each entry then holds `id`, `lotNumber` and the matching `items`. Set to `product` to page over products instead: each entry holds `id`, `name`, `imageUrl` and the `skus` it contains, each SKU holding its `lots`.
           schema:
             type: string
-            enum: [lot]
+            enum: [lot, product]
+        - name: shelfCellId
+          in: query
+          description: Only the lots that sit on this shelf position.
+          schema:
+            type: string
+            format: uuid
       responses:
         '200':
           description: List of expiring lots
@@ -1208,6 +1398,206 @@ paths:
               schema:
                 $ref: '#/components/schemas/LotDetail'
   
+  /inventory/lots/{lotId}/items/{itemId}/shelf:
+    patch:
+      tags: [F08 Lot Management]
+      summary: Put a lot item on a shelf
+      description: >
+        "Permission: inventory.scrap.create. Records where the lot physically sits, as
+        `Ke A2 - Tang 3 - O 04`. The cell is created when it does not exist yet, so the staff
+        only pick a shelf, a level and a slot."
+      parameters:
+        - $ref: '#/components/parameters/businessIdHeader'
+        - $ref: '#/components/parameters/lotId'
+        - $ref: '#/components/parameters/lotItemId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [shelfId, level, slot]
+              properties:
+                shelfId:
+                  type: string
+                  format: uuid
+                level:
+                  type: integer
+                  minimum: 1
+                slot:
+                  type: integer
+                  minimum: 1
+      responses:
+        '200':
+          description: The lot item was put on the shelf
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  shelfCell:
+                    $ref: '#/components/schemas/ShelfCellLocation'
+
+  /inventory/shelves:
+    get:
+      tags: [F08 Lot Management]
+      summary: List the shelves of the warehouse
+      description: "Permission: inventory.lot.read. Every shelf with the positions it holds."
+      parameters:
+        - $ref: '#/components/parameters/businessIdHeader'
+      responses:
+        '200':
+          description: The shelves of this business
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Shelf'
+    post:
+      tags: [F08 Lot Management]
+      summary: Create a shelf
+      description: "Permission: inventory.shelf.manage. The shelf code is unique inside the business."
+      parameters:
+        - $ref: '#/components/parameters/businessIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code:
+                  type: string
+                  example: "A2"
+                name:
+                  type: string
+                  nullable: true
+      responses:
+        '201':
+          description: The shelf was created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Shelf'
+
+  /inventory/shelves/{id}:
+    patch:
+      tags: [F08 Lot Management]
+      summary: Update a shelf
+      description: "Permission: inventory.shelf.manage. Renames the shelf or changes its code."
+      parameters:
+        - $ref: '#/components/parameters/businessIdHeader'
+        - $ref: '#/components/parameters/shelfId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                code:
+                  type: string
+                name:
+                  type: string
+                  nullable: true
+      responses:
+        '200':
+          description: The updated shelf
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Shelf'
+    delete:
+      tags: [F08 Lot Management]
+      summary: Delete a shelf
+      description: >
+        "Permission: inventory.shelf.manage. The shelf is only deactivated, not removed: the lot
+        items still point at its cells."
+      parameters:
+        - $ref: '#/components/parameters/businessIdHeader'
+        - $ref: '#/components/parameters/shelfId'
+      responses:
+        '204':
+          description: The shelf was deleted
+
+  /inventory/shelves/{id}/cells:
+    post:
+      tags: [F08 Lot Management]
+      summary: Create a position on a shelf
+      description: "Permission: inventory.shelf.manage. A position is a level and a slot on the shelf."
+      parameters:
+        - $ref: '#/components/parameters/businessIdHeader'
+        - $ref: '#/components/parameters/shelfId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [level, slot]
+              properties:
+                level:
+                  type: integer
+                  minimum: 1
+                slot:
+                  type: integer
+                  minimum: 1
+      responses:
+        '201':
+          description: The position was created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ShelfCell'
+
+  /inventory/shelves/cells/{cellId}:
+    patch:
+      tags: [F08 Lot Management]
+      summary: Move a position on a shelf
+      description: >
+        "Permission: inventory.shelf.manage. Moves a position to another level and slot on the
+        same shelf. The goods on it move with it: the lot items keep pointing at it."
+      parameters:
+        - $ref: '#/components/parameters/businessIdHeader'
+        - $ref: '#/components/parameters/shelfCellId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                level:
+                  type: integer
+                  minimum: 1
+                slot:
+                  type: integer
+                  minimum: 1
+      responses:
+        '200':
+          description: The position was moved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ShelfCell'
+    delete:
+      tags: [F08 Lot Management]
+      summary: Delete a position on a shelf
+      description: >
+        "Permission: inventory.shelf.manage. The position is only deactivated, not removed: the lot
+        items still point at it, so they keep their location."
+      parameters:
+        - $ref: '#/components/parameters/businessIdHeader'
+        - $ref: '#/components/parameters/shelfCellId'
+      responses:
+        '204':
+          description: The position was deleted
+
   /inventory/lots/{lotId}/items/{itemId}/quarantine:
     post:
       tags: [F08 Lot Management]
@@ -1297,7 +1687,7 @@ paths:
           multipart/form-data:
             schema:
               type: object
-              required: [lotItemId, scrapQty, scrapReason]
+              required: [lotItemId, scrapQty, causeCode, disposalMethod, disposalLocation]
               properties:
                 lotItemId:
                   type: string
@@ -1305,8 +1695,18 @@ paths:
                   description: The quarantined lot item to scrap.
                 scrapQty:
                   type: integer
-                scrapReason:
+                causeCode:
                   type: string
+                  enum: [EXPIRED, DAMAGED_TRANSIT, QUALITY_FAIL, OLD_STOCK]
+                  description: The cause of the loss, as the disposal dossier states it.
+                disposalMethod:
+                  type: string
+                  enum: [INCINERATION, BURIAL, CHEMICAL, CONTRACTOR]
+                  description: How the goods are destroyed.
+                disposalLocation:
+                  type: string
+                  maxLength: 255
+                  description: Where the goods are destroyed.
                 scrapSource:
                   type: string
                   enum: [DAMAGED_STOCK, SELLABLE_STOCK]
@@ -1416,7 +1816,87 @@ paths:
       responses:
         '200':
           description: Scrap order cancelled
-  
+
+  /inventory/scrap-orders/{id}/dossier:
+    patch:
+      tags: [F08 Scrap Management]
+      summary: Record the disposal dossier of a scrap order
+      description: "Permission: inventory.scrap.create. Staff or owner, while the order is PENDING. Records the parts of the disposal dossier the tax file asks for (Thông tư 78/2014, amended by Thông tư 96/2015)."
+      parameters:
+        - $ref: '#/components/parameters/businessIdHeader'
+        - $ref: '#/components/parameters/scrapOrderId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                causeCode:
+                  type: string
+                  enum: [EXPIRED, DAMAGED_TRANSIT, QUALITY_FAIL, OLD_STOCK]
+                compensatedAmount:
+                  type: number
+                  description: The amount recovered from an insurer or a third party. Only the loss that was not compensated may be deducted.
+                disposalDate:
+                  type: string
+                  format: date-time
+                disposalMethod:
+                  type: string
+                  enum: [INCINERATION, BURIAL, CHEMICAL, CONTRACTOR]
+                disposalLocation:
+                  type: string
+                  maxLength: 255
+                  description: Required when the method is CONTRACTOR.
+                witnessNames:
+                  type: string
+                  maxLength: 500
+                  description: The council members, separated by commas. At least two are needed.
+      responses:
+        '200':
+          description: Dossier recorded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScrapOrder'
+
+  /inventory/scrap-orders/{id}/confirm-disposal:
+    patch:
+      tags: [F08 Scrap Management]
+      summary: Confirm the physical disposal of a scrap order
+      description: "Permission: inventory.scrap.approve. Owner only, on an approved order. Records the day the goods were physically destroyed; the stock was already written off at approval."
+      parameters:
+        - $ref: '#/components/parameters/businessIdHeader'
+        - $ref: '#/components/parameters/scrapOrderId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                disposalDate:
+                  type: string
+                  format: date-time
+                  description: Defaults to now. A date in the future is refused.
+      responses:
+        '200':
+          description: Physical disposal confirmed
+
+  /inventory/scrap-orders/{id}/dossier-report:
+    get:
+      tags: [F08 Scrap Management]
+      summary: Get the disposal dossier report
+      description: "Permission: inventory.lot.read. Only for an approved order. Returns the six steps of the disposal procedure, the bảng kê xuất nhập tồn and the tax amounts, so the frontend can print it as a PDF."
+      parameters:
+        - $ref: '#/components/parameters/businessIdHeader'
+        - $ref: '#/components/parameters/scrapOrderId'
+      responses:
+        '200':
+          description: Dossier report
+        '409':
+          description: The order is not approved yet
+
   /inventory/scrap-statistics:
     get:
       tags: [F08 Scrap Management]

@@ -38,6 +38,12 @@ type CreateAuditBody = {
   note?: unknown;
   /** Rows created by the owner: employee + variant + lot. */
   items?: unknown;
+  /** What the audit covers: FULL_STORE, CATEGORY or SHELF. */
+  scopeType?: unknown;
+  /** The category the audit covers. Only used when scopeType is CATEGORY. */
+  categoryId?: unknown;
+  /** The shelf position the audit covers. Only used when scopeType is SHELF. */
+  shelfCellId?: unknown;
 };
 
 type AssignItemsBody = {
@@ -49,6 +55,15 @@ type ReassignItemBody = {
   /** The second employee, when the owner asks for a second count on the row. */
   secondCounterUserId?: unknown;
 };
+
+/** The body of the batch assignment: many rows, the same two people. */
+type ReassignItemsBatchBody = ReassignItemBody & {
+  /** The rows to put the people on. */
+  itemIds?: unknown;
+};
+
+/** How many rows one batch assignment may carry. */
+const MAX_BATCH_ASSIGN_ITEMS = 500;
 
 type RecordCountBody = {
   variantId?: unknown;
@@ -163,6 +178,15 @@ const AUDIT_ITEM_SELECT = {
       expirationDate: true,
       manufacturingDate: true,
       lot: { select: { id: true, lotNumber: true } },
+      // Where the goods physically sit, so the counters know which shelf they have to walk to.
+      shelfCell: {
+        select: {
+          id: true,
+          level: true,
+          slot: true,
+          shelf: { select: { id: true, code: true, name: true } },
+        },
+      },
     },
   },
   assignedToUser: { select: { id: true, fullName: true, email: true } },
@@ -295,6 +319,18 @@ function formatAuditItem(item: AuditItemRow, viewerId?: string | null, viewerIsO
     /** What the system currently has on the lot item, to show next to a correction. */
     lotExpirationDate: item.lotItem?.expirationDate ?? null,
     lotManufacturingDate: item.lotItem?.manufacturingDate ?? null,
+    /**
+     * Where the lot physically sits: "Ke A2 - Tang 3 - O 04". The counters need it to find the
+     * goods, so it comes with every row of the count.
+     */
+    shelfCell: item.lotItem?.shelfCell
+      ? {
+          id: item.lotItem.shelfCell.id,
+          level: item.lotItem.shelfCell.level,
+          slot: item.lotItem.shelfCell.slot,
+          shelf: item.lotItem.shelfCell.shelf,
+        }
+      : null,
     /** True when the employee changed an existing lot item's dates. */
     datesCorrected: Boolean(item.lotItemId && (item.newLotExpirationDate || item.newLotManufacturingDate)),
     snapshotQty: item.snapshotQty,
@@ -363,6 +399,17 @@ function parseOptionalDate(value: unknown, label: string): Date | null {
   return date;
 }
 
+/** The owner's note on the audit. An empty value means no note. */
+function parseNote(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const note = value.trim();
+  if (!note) return null;
+  if (note.length > 1000) {
+    throw new HttpError(400, "Ghi chú không được dài quá 1000 ký tự.");
+  }
+  return note;
+}
+
 /**
  * For an existing lot: compare the dates sent by the employee with the lot's dates.
  * Returns only the values that differ (null = keep the lot's value), so a correction is stored on the
@@ -408,6 +455,93 @@ async function assertBusinessOwner(db: DbClient, businessId: string, userId: str
 }
 
 /**
+ * Free the SKUs an audit was holding when it ends.
+ *
+ * A SKU that another running audit still holds stays locked: that audit still needs it. Both
+ * the variants and the lot items are handled the same way, so an audit can never unlock a
+ * stock another audit is counting.
+ *
+ * A full store audit locked every SKU of the shop, not only the ones it counted, so it also
+ * frees the ones it never touched.
+ */
+async function releaseAuditLocks(
+  tx: Prisma.TransactionClient,
+  businessId: string,
+  auditId: string,
+  variantIds: string[],
+  lotItemIds: string[],
+  lockAllVariants = false,
+) {
+  // A full store audit locked the whole shop, so the whole shop has to be freed again.
+  const lockedVariants = lockAllVariants
+    ? (await tx.productVariant.findMany({ where: { businessId }, select: { id: true } })).map((v) => v.id)
+    : variantIds;
+
+  if (lockedVariants.length === 0 && lotItemIds.length === 0) return;
+
+  const heldVariants = new Set<string>();
+  const heldLotItems = new Set<string>();
+
+  const filters: Prisma.StockAuditItemWhereInput[] = [];
+  if (lockedVariants.length > 0) filters.push({ variantId: { in: lockedVariants } });
+  if (lotItemIds.length > 0) filters.push({ lotItemId: { in: lotItemIds } });
+
+  const others = await tx.stockAudit.findMany({
+    where: {
+      businessId,
+      id: { not: auditId },
+      isLockedForAudit: true,
+      status: { in: ["IN_PROGRESS", "PENDING_APPROVAL"] },
+      stockAuditItems: { some: { OR: filters } },
+    },
+    select: {
+      stockAuditItems: {
+        where: { OR: filters },
+        select: { variantId: true, lotItemId: true },
+      },
+    },
+  });
+
+  for (const other of others) {
+    for (const item of other.stockAuditItems) {
+      if (item.variantId) heldVariants.add(item.variantId);
+      if (item.lotItemId) heldLotItems.add(item.lotItemId);
+    }
+  }
+
+  // Another full store audit freezes the whole shop, so every SKU stays locked while it runs.
+  // This audit ending must not free a SKU that audit still needs.
+  const otherFullStore = await tx.stockAudit.findFirst({
+    where: {
+      businessId,
+      id: { not: auditId },
+      isLockedForAudit: true,
+      status: { in: ["IN_PROGRESS", "PENDING_APPROVAL"] },
+      scopeType: "FULL_STORE",
+    },
+    select: { id: true },
+  });
+
+  const freeVariants = otherFullStore
+    ? []
+    : lockedVariants.filter((variantId) => !heldVariants.has(variantId));
+  if (freeVariants.length > 0) {
+    await tx.productVariant.updateMany({
+      where: { id: { in: freeVariants } },
+      data: { isLockedForAudit: false, updatedAt: new Date() },
+    });
+  }
+
+  const freeLotItems = lotItemIds.filter((lotItemId) => !heldLotItems.has(lotItemId));
+  if (freeLotItems.length > 0) {
+    await tx.productLotItem.updateMany({
+      where: { id: { in: freeLotItems } },
+      data: { isLockedForAudit: false },
+    });
+  }
+}
+
+/**
  * Only one of the row's two counters may count or submit it.
  *
  * The owner never counts: they assign the two counters, compare their numbers and resolve the
@@ -449,6 +583,57 @@ async function assertAssigneesAreStaff(db: DbClient, businessId: string, userIds
   }
 }
 
+/**
+ * The two people of a row, read off the request.
+ *
+ * Every row is counted twice, so the owner always names a second person, and that person has
+ * to be someone else: two people counting the same row is the point.
+ */
+function resolveAssignees(body: ReassignItemBody): {
+  assignedToUserId: string;
+  secondCounterUserId: string;
+} {
+  const assignedToUserId =
+    typeof body.assignedToUserId === "string" ? body.assignedToUserId.trim() : "";
+  if (!assignedToUserId) {
+    throw new HttpError(400, "Chưa chọn nhân viên.");
+  }
+
+  const secondCounterUserId =
+    typeof body.secondCounterUserId === "string" ? body.secondCounterUserId.trim() : "";
+  if (!secondCounterUserId) {
+    throw new HttpError(400, "Chưa chọn người kiểm kê thứ hai.");
+  }
+
+  if (secondCounterUserId === assignedToUserId) {
+    throw new HttpError(400, "Người kiểm kê thứ hai phải khác người được giao.");
+  }
+
+  return { assignedToUserId, secondCounterUserId };
+}
+
+/**
+ * Put the same two people on a set of rows.
+ *
+ * Changing the people means the old counts no longer belong to this row's counters, so the
+ * counts of the people who no longer hold the row are dropped.
+ */
+async function applyAssignment(
+  tx: Prisma.TransactionClient,
+  itemIds: string[],
+  assignedToUserId: string,
+  secondCounterUserId: string,
+) {
+  await tx.stockAuditItem.updateMany({
+    where: { id: { in: itemIds } },
+    data: { assignedToUserId, secondCounterUserId },
+  });
+
+  await tx.stockAuditItemCount.deleteMany({
+    where: { itemId: { in: itemIds }, counterUserId: { notIn: [assignedToUserId, secondCounterUserId] } },
+  });
+}
+
 /** Current on-hand quantity for a variant + lot item (0 when there is no balance row). */
 async function getSnapshotQty(db: DbClient, businessId: string, variantId: string, lotItemId: string | null) {
   const balance = await db.inventoryBalance.findFirst({
@@ -459,9 +644,10 @@ async function getSnapshotQty(db: DbClient, businessId: string, variantId: strin
 }
 
 type NormalizedRow = {
-  assignedToUserId: string;
+  /** Null only for a row the scope generated: the owner assigns the counters later. */
+  assignedToUserId: string | null;
   /** The second employee. Every row is counted by two people. */
-  secondCounterUserId: string;
+  secondCounterUserId: string | null;
   variantId: string;
   lotItemId: string;
 };
@@ -512,6 +698,11 @@ async function normalizeAndValidateRows(
   businessId: string,
   rawItems: unknown,
   existing: Array<{ variantId: string; lotItemId: string | null }> = [],
+  /**
+   * True for the rows a scope generated: nobody has been assigned to them yet, because the
+   * owner picks the counters afterwards. Rows the owner typed still need two counters.
+   */
+  allowUnassigned = false,
 ): Promise<NormalizedRow[]> {
   if (!Array.isArray(rawItems) || rawItems.length === 0) {
     throw new HttpError(400, "Cần ít nhất một dòng kiểm kê (nhân viên + SKU + lô).");
@@ -524,15 +715,15 @@ async function normalizeAndValidateRows(
     const variantId = typeof raw?.variantId === "string" ? raw.variantId.trim() : "";
     const lotItemId =
       typeof raw?.lotItemId === "string" && raw.lotItemId.trim() ? raw.lotItemId.trim() : null;
-    if (!assignedToUserId) {
+    if (!assignedToUserId && !allowUnassigned) {
       throw new HttpError(400, `Dòng ${index + 1}: chưa chọn nhân viên.`);
     }
     // Every row is counted twice: the owner always names a second person.
-    if (!secondCounterUserId) {
+    if (!secondCounterUserId && !allowUnassigned) {
       throw new HttpError(400, `Dòng ${index + 1}: chưa chọn người kiểm kê thứ hai.`);
     }
     // The second counter is a different person: two people counting the same row is the point.
-    if (secondCounterUserId === assignedToUserId) {
+    if (secondCounterUserId && assignedToUserId && secondCounterUserId === assignedToUserId) {
       throw new HttpError(
         400,
         `Dòng ${index + 1}: người kiểm kê thứ hai phải khác người được giao.`,
@@ -546,12 +737,17 @@ async function normalizeAndValidateRows(
       throw new HttpError(400, `Dòng ${index + 1}: bắt buộc chọn lô có sẵn.`);
     }
 
-    return { assignedToUserId, secondCounterUserId, variantId, lotItemId };
+    return {
+      assignedToUserId: assignedToUserId || null,
+      secondCounterUserId: secondCounterUserId || null,
+      variantId,
+      lotItemId,
+    };
   });
 
   await assertAssigneesAreStaff(db, businessId, [
-    ...rows.map((r) => r.assignedToUserId),
-    ...rows.map((r) => r.secondCounterUserId),
+    ...rows.map((r) => r.assignedToUserId).filter((id): id is string => Boolean(id)),
+    ...rows.map((r) => r.secondCounterUserId).filter((id): id is string => Boolean(id)),
   ]);
 
   const variantIds = [...new Set(rows.map((r) => r.variantId))];
@@ -593,6 +789,23 @@ async function normalizeAndValidateRows(
       throw new HttpError(409, `${scrapped} Lô đã bị hủy hàng thì không thể kiểm kê.`);
     }
 
+    // A quarantined lot has been pulled off the shelf, so it is not there to be counted. Its
+    // quantity is still in the balance, so counting it would produce a false difference.
+    const quarantined = rows
+      .map((row, index) => ({ row, index }))
+      .filter(({ row }) => {
+        const item = lotItems.find((l) => l.id === row.lotItemId);
+        return item?.status === "QUARANTINED";
+      })
+      .map(
+        ({ row, index }) =>
+          `Dòng ${index + 1}: lô ${lotNumberById.get(row.lotItemId) ?? row.lotItemId} đang cách ly.`,
+      )
+      .join(" ");
+    if (quarantined) {
+      throw new HttpError(409, `${quarantined} Lô đang cách ly thì không thể kiểm kê.`);
+    }
+
     // A lot whose scrap decision is still open cannot be audited: locking the row blocks the
     // scrap approval, and the audit application would rewrite the stock the order was judged
     // against. Report the exact scrap code and status.
@@ -623,6 +836,142 @@ async function normalizeAndValidateRows(
   }
 
   return rows;
+}
+
+/**
+ * The rows an audit covers, generated from its scope.
+ *
+ * The scope decides which rows the audit covers, so a scope that points at nothing is refused
+ * here instead of producing an audit with no rows.
+ *
+ * The rows come without counters. Nobody can be named here, because the owner does not know yet
+ * which employees will count; they assign them on the audit detail page. That is why the rows
+ * are allowed to have no assignee.
+ */
+async function buildRowsFromScope(
+  db: DbClient,
+  businessId: string,
+  scopeType: "FULL_STORE" | "CATEGORY" | "SHELF",
+  scope: { categoryIds?: string[]; shelfCellId?: string | null },
+): Promise<NormalizedRow[]> {
+  const where: Prisma.ProductLotItemWhereInput =
+    scopeType === "SHELF"
+      ? { businessId, shelfCellId: scope.shelfCellId! }
+      : scopeType === "CATEGORY"
+        ? {
+            businessId,
+            variant: { template: { categoryId: { in: scope.categoryIds ?? [] } } },
+          }
+        : { businessId };
+
+  // Every scope counts the same things: a lot that still has stock on hand. A lot that already
+  // expired still has stock, so it is counted too.
+  const items = await db.productLotItem.findMany({
+    where: {
+      ...where,
+      // A scrapped lot has no stock left to count, and a quarantined lot has been pulled off the
+      // shelf, so neither can be counted.
+      status: { notIn: ["SCRAPPED", "QUARANTINED"] },
+      // A lot locked by another audit cannot be counted twice at the same time.
+      isLockedForAudit: false,
+      // Only the lots that still have stock on hand are worth counting.
+      inventoryBalances: { some: { businessId, quantityOnHand: { gt: 0 } } },
+    },
+    select: { id: true, variantId: true },
+    orderBy: { expirationDate: "asc" },
+  });
+
+  if (items.length === 0) {
+    return [];
+  }
+
+  // A lot whose scrap decision is still open stays out of the audit, the same as for a row the
+  // owner typed by hand.
+  const blocked = await findLotsWithOpenScrapOrder(
+    db,
+    businessId,
+    items.map((item) => item.id),
+  );
+
+  return items
+    .filter((item) => !blocked.has(item.id))
+    .map((item) => ({
+      assignedToUserId: null,
+      secondCounterUserId: null,
+      variantId: item.variantId,
+      lotItemId: item.id,
+    }));
+}
+
+/**
+ * Read the scope off the request and check it.
+ *
+ * The scope decides which rows the audit covers, so a scope that points at nothing is refused
+ * here instead of producing an audit with no rows.
+ */
+async function resolveAuditScope(
+  db: DbClient,
+  businessId: string,
+  body: CreateAuditBody,
+): Promise<{
+  scopeType: "FULL_STORE" | "CATEGORY" | "SHELF";
+  categoryId: string | null;
+  shelfCellId: string | null;
+}> {
+  const requested = String(body.scopeType ?? "FULL_STORE").trim().toUpperCase();
+  if (requested !== "FULL_STORE" && requested !== "CATEGORY" && requested !== "SHELF") {
+    throw new HttpError(400, "Phạm vi kiểm kê không hợp lệ.");
+  }
+
+  if (requested === "FULL_STORE") {
+    return { scopeType: "FULL_STORE", categoryId: null, shelfCellId: null };
+  }
+
+  if (requested === "SHELF") {
+    const shelfCellId = typeof body.shelfCellId === "string" ? body.shelfCellId.trim() : "";
+    if (!shelfCellId) {
+      throw new HttpError(400, "Hãy chọn ô kệ cần kiểm kê.");
+    }
+    const cell = await db.inventoryShelfCell.findFirst({
+      where: { id: shelfCellId, businessId },
+      select: { id: true },
+    });
+    if (!cell) {
+      throw new HttpError(404, "Không tìm thấy ô kệ đã chọn.");
+    }
+    return { scopeType: "SHELF", categoryId: null, shelfCellId };
+  }
+
+  const categoryId = typeof body.categoryId === "string" ? body.categoryId.trim() : "";
+  if (!categoryId) {
+    throw new HttpError(400, "Hãy chọn danh mục cần kiểm kê.");
+  }
+  const category = await db.category.findFirst({
+    where: { id: categoryId, businessId },
+    select: { id: true },
+  });
+  if (!category) {
+    throw new HttpError(404, "Không tìm thấy danh mục đã chọn.");
+  }
+
+  return { scopeType: "CATEGORY", categoryId, shelfCellId: null };
+}
+
+/**
+ * The category ids a scope covers: the category itself plus its children.
+ *
+ * The category tree is two levels deep, so a parent category covers its children too.
+ */
+async function resolveCategoryIds(
+  db: DbClient,
+  businessId: string,
+  categoryId: string,
+): Promise<string[]> {
+  const children = await db.category.findMany({
+    where: { businessId, parentId: categoryId },
+    select: { id: true },
+  });
+  return [categoryId, ...children.map((child) => child.id)];
 }
 
 /** Build the data for new audit item rows: lot number autofilled, snapshot read from the balance. */
@@ -667,6 +1016,7 @@ class AuditService {
     // The code is generated for the caller; an explicitly provided code is still accepted.
     const providedCode = typeof body.auditCode === "string" ? body.auditCode.trim() : "";
     const auditType = "RE_AUDIT";
+    const note = parseNote(body.note);
 
     const auditCode = providedCode || (await nextAuditCode(businessId));
 
@@ -678,12 +1028,42 @@ class AuditService {
       throw new HttpError(409, `Mã kiểm kê "${auditCode}" đã tồn tại trong cửa hàng này.`);
     }
 
+    // The scope decides which rows the audit covers. It was written to the database but never
+    // read, so "Theo ke" and "Theo danh muc" were dead options.
+    const scope = await resolveAuditScope(prisma, businessId, body);
+
     // Items are added in a separate step from the audit detail page, so they are optional here.
     // When rows are provided (employee + variant + optional lot), they are validated and created too.
     const hasRows = Array.isArray(body.items) && body.items.length > 0;
-    const rows = hasRows
+    let rows = hasRows
       ? await normalizeAndValidateRows(prisma, businessId, body.items)
       : [];
+
+    // A scoped audit gets its rows from the stock itself: the lots on the shelf position, the
+    // lots of the category, or every lot of the shop. The rows come without counters, because
+    // the owner assigns them on the audit detail page.
+    if (!hasRows) {
+      rows =
+        scope.scopeType === "SHELF"
+          ? await buildRowsFromScope(prisma, businessId, "SHELF", {
+              shelfCellId: scope.shelfCellId,
+            })
+          : scope.scopeType === "CATEGORY"
+            ? await buildRowsFromScope(prisma, businessId, "CATEGORY", {
+                categoryIds: await resolveCategoryIds(prisma, businessId, scope.categoryId!),
+              })
+            : await buildRowsFromScope(prisma, businessId, "FULL_STORE", {});
+
+      // A full store audit with no stock to count would be an empty audit, so it is refused
+      // instead: the shop has nothing that can be counted right now.
+      if (scope.scopeType === "FULL_STORE" && rows.length === 0) {
+        throw new HttpError(
+          400,
+          "Cửa hàng không còn lô hàng nào còn tồn kho để kiểm kê.",
+        );
+      }
+    }
+
     const affectedVariantIds = [...new Set(rows.map((r) => r.variantId))];
 
     // Create the audit and the owner-defined rows in one transaction. A draft locks nothing:
@@ -700,6 +1080,10 @@ class AuditService {
           // The count has not started: the date is written when the owner starts the audit.
           countStartAt: null,
           createdBy: user.id,
+          note,
+          scopeType: scope.scopeType,
+          categoryId: scope.categoryId,
+          shelfCellId: scope.shelfCellId,
         },
         select: {
           id: true,
@@ -709,6 +1093,7 @@ class AuditService {
           status: true,
           isLockedForAudit: true,
           countStartAt: true,
+          note: true,
         },
       });
 
@@ -732,6 +1117,7 @@ class AuditService {
       status: audit.status,
       isLockedForAudit: audit.isLockedForAudit,
       countStartAt: audit.countStartAt,
+      note: audit.note,
       itemCount: rows.length,
       affectedVariantCount: affectedVariantIds.length,
     };
@@ -746,12 +1132,14 @@ class AuditService {
    */
   async startAudit(businessId: string, authUserId: string, auditId: string) {
     const user = await resolveUser(authUserId);
+    await assertBusinessOwner(prisma, businessId, user.id);
 
     const audit = await prisma.stockAudit.findFirst({
       where: { id: auditId, businessId },
       select: {
         id: true,
         status: true,
+        scopeType: true,
         stockAuditItems: {
           select: {
             id: true,
@@ -776,6 +1164,19 @@ class AuditService {
       throw new HttpError(400, "Đợt kiểm kê chưa có dòng nào. Hãy thêm dòng rồi bắt đầu.");
     }
 
+    // Every row is counted by two people, so a row without counters cannot be counted. The rows
+    // a scope generated have none: the owner assigns them on the audit detail page, and the
+    // counting only starts once every row has its two people.
+    const unassigned = audit.stockAuditItems.filter(
+      (item) => !item.assignedToUserId || !item.secondCounterUserId,
+    );
+    if (unassigned.length > 0) {
+      throw new HttpError(
+        400,
+        `Còn ${unassigned.length} dòng chưa gán đủ 2 người kiểm kê. Hãy gán nhân viên cho các dòng này rồi bắt đầu.`,
+      );
+    }
+
     // The draft may have been sitting for a while: the lot may have been scrapped, or a scrap
     // order may have been opened on it since the row was written. The same validation the rows
     // went through when they were added is run again before the counting starts.
@@ -794,6 +1195,10 @@ class AuditService {
     const variantIds = [...new Set(rows.map((r) => r.variantId))];
     const lotItemIds = [...new Set(rows.map((r) => r.lotItemId))];
 
+    // A full store audit covers the whole shop, so it freezes every SKU of the shop, not only
+    // the ones it counts. The stock that moves while the count runs would make the count wrong.
+    const lockAllVariants = audit.scopeType === "FULL_STORE";
+
     const started = await prisma.$transaction(async (tx) => {
       // The snapshot is read now, so the audit compares against the stock of this moment.
       for (const item of audit.stockAuditItems) {
@@ -807,7 +1212,7 @@ class AuditService {
 
       // From now on the SKUs are frozen: no sale, purchase, scrap or return may move them.
       await tx.productVariant.updateMany({
-        where: { id: { in: variantIds } },
+        where: lockAllVariants ? { businessId } : { id: { in: variantIds } },
         data: { isLockedForAudit: true, updatedAt: new Date() },
       });
 
@@ -946,6 +1351,7 @@ class AuditService {
         select: {
           id: true,
           status: true,
+          scopeType: true,
           stockAuditItems: { select: { variantId: true, lotItemId: true } },
         },
       });
@@ -968,39 +1374,14 @@ class AuditService {
       ];
 
       // A SKU that another running audit also holds stays locked: that audit still needs it.
-      const heldByAnother = new Set<string>();
-      if (variantIds.length > 0) {
-        const others = await tx.stockAudit.findMany({
-          where: {
-            businessId,
-            id: { not: auditId },
-            isLockedForAudit: true,
-            status: { in: ["IN_PROGRESS", "PENDING_APPROVAL"] },
-            stockAuditItems: { some: { variantId: { in: variantIds } } },
-          },
-          select: { stockAuditItems: { select: { variantId: true } } },
-        });
-        for (const other of others) {
-          for (const item of other.stockAuditItems) {
-            heldByAnother.add(item.variantId);
-          }
-        }
-      }
-
-      const freeVariants = variantIds.filter((variantId) => !heldByAnother.has(variantId));
-      if (freeVariants.length > 0) {
-        await tx.productVariant.updateMany({
-          where: { id: { in: freeVariants } },
-          data: { isLockedForAudit: false, updatedAt: new Date() },
-        });
-      }
-
-      if (lotItemIds.length > 0) {
-        await tx.productLotItem.updateMany({
-          where: { id: { in: lotItemIds } },
-          data: { isLockedForAudit: false },
-        });
-      }
+      await releaseAuditLocks(
+        tx,
+        businessId,
+        auditId,
+        variantIds,
+        lotItemIds,
+        audit.scopeType === "FULL_STORE",
+      );
 
       return tx.stockAudit.update({
         where: { id: auditId },
@@ -1026,7 +1407,7 @@ class AuditService {
     const viewerIsOwner = await isBusinessOwner(prisma, businessId, viewer.id);
 
     const where: Prisma.StockAuditWhereInput = { businessId };
-    if (["DRAFT", "IN_PROGRESS", "DONE", "CANCELLED"].includes(status)) {
+    if (["DRAFT", "IN_PROGRESS", "PENDING_APPROVAL", "DONE", "CANCELLED"].includes(status)) {
       // A draft is a preparation the owner makes before counting starts, so staff never see it.
       if (status === "DRAFT" && !viewerIsOwner) {
         where.status = "__no_draft__";
@@ -1043,6 +1424,8 @@ class AuditService {
         include: {
           approvedByUser: { select: { fullName: true, email: true } },
           stockAuditItems: { select: { id: true } },
+          category: { select: { id: true, name: true } },
+          shelfCell: { select: { id: true, level: true, slot: true, shelf: { select: { code: true } } } },
         },
         // A draft has no start date yet, so it sorts by its code instead of by a null date.
         orderBy: [{ countStartAt: { sort: "desc", nulls: "last" } }, { auditCode: "desc" }],
@@ -1062,7 +1445,12 @@ class AuditService {
         isLockedForAudit: audit.isLockedForAudit,
         countStartAt: audit.countStartAt,
         completedAt: audit.completedAt,
+        note: audit.note,
         approvedBy: audit.approvedByUser?.fullName || audit.approvedByUser?.email || null,
+        categoryName: audit.category?.name ?? null,
+        shelfLabel: audit.shelfCell
+          ? `Kệ ${audit.shelfCell.shelf.code} - Tầng ${audit.shelfCell.level} - Ô ${audit.shelfCell.slot}`
+          : null,
       })),
       pagination: {
         page,
@@ -1083,6 +1471,8 @@ class AuditService {
         business: { select: { industryType: true } },
         approvedByUser: { select: { fullName: true, email: true } },
         createdByUser: { select: { id: true, fullName: true, email: true } },
+        category: { select: { id: true, name: true } },
+        shelfCell: { select: { id: true, level: true, slot: true, shelf: { select: { code: true } } } },
         stockAuditItems: {
           select: AUDIT_ITEM_SELECT,
           orderBy: { id: "asc" },
@@ -1108,10 +1498,15 @@ class AuditService {
       isLockedForAudit: audit.isLockedForAudit,
       countStartAt: audit.countStartAt,
       completedAt: audit.completedAt,
+      note: audit.note,
       industryType: audit.business?.industryType || null,
       approvedBy: audit.approvedByUser?.fullName || audit.approvedByUser?.email || null,
       createdBy: person(audit.createdByUser),
       itemCount: audit.stockAuditItems.length,
+      categoryName: audit.category?.name ?? null,
+      shelfLabel: audit.shelfCell
+        ? `Kệ ${audit.shelfCell.shelf.code} - Tầng ${audit.shelfCell.level} - Ô ${audit.shelfCell.slot}`
+        : null,
       items: audit.stockAuditItems.map((item) => formatAuditItem(item, viewer.id, viewerIsOwner)),
     };
   }
@@ -1184,6 +1579,7 @@ class AuditService {
   /** Owner: add more employee + variant + lot rows to a draft or a running audit. */
   async addAuditItems(businessId: string, authUserId: string, auditId: string, body: AssignItemsBody) {
     const user = await resolveUser(authUserId);
+    await assertBusinessOwner(prisma, businessId, user.id);
 
     const audit = await prisma.stockAudit.findFirst({
       where: { id: auditId, businessId },
@@ -1233,26 +1629,15 @@ class AuditService {
   /** Owner: reassign an item to a different employee, and set the second counter. */
   async reassignAuditItem(
     businessId: string,
+    authUserId: string,
     auditId: string,
     itemId: string,
     body: ReassignItemBody,
   ) {
-    const assignedToUserId =
-      typeof body.assignedToUserId === "string" ? body.assignedToUserId.trim() : "";
-    if (!assignedToUserId) {
-      throw new HttpError(400, "Chưa chọn nhân viên.");
-    }
+    const user = await resolveUser(authUserId);
+    await assertBusinessOwner(prisma, businessId, user.id);
 
-    // Every row is counted twice, so the owner always names a second person.
-    const secondCounterUserId =
-      typeof body.secondCounterUserId === "string" ? body.secondCounterUserId.trim() : "";
-    if (!secondCounterUserId) {
-      throw new HttpError(400, "Chưa chọn người kiểm kê thứ hai.");
-    }
-
-    if (secondCounterUserId === assignedToUserId) {
-      throw new HttpError(400, "Người kiểm kê thứ hai phải khác người được giao.");
-    }
+    const { assignedToUserId, secondCounterUserId } = resolveAssignees(body);
 
     const audit = await prisma.stockAudit.findFirst({
       where: { id: auditId, businessId },
@@ -1283,17 +1668,87 @@ class AuditService {
 
     await assertAssigneesAreStaff(prisma, businessId, [assignedToUserId, secondCounterUserId]);
 
-    await prisma.stockAuditItem.update({
-      where: { id: itemId },
-      data: { assignedToUserId, secondCounterUserId },
+    await prisma.$transaction(async (tx) => {
+      await applyAssignment(tx, [itemId], assignedToUserId, secondCounterUserId);
     });
 
-    // Changing the people means the old counts no longer belong to this row's counters.
-    await prisma.stockAuditItemCount.deleteMany({
-      where: { itemId, counterUserId: { notIn: [assignedToUserId, secondCounterUserId] } },
+    return getFormattedItem(prisma, itemId, user.id, true);
+  }
+
+  /**
+   * Owner: put the same two people on many rows at once.
+   *
+   * A full store audit generates a row for every lot of the shop, so assigning the counters one
+   * row per request would mean hundreds of requests. This does the same thing in one.
+   */
+  async reassignAuditItems(
+    businessId: string,
+    authUserId: string,
+    auditId: string,
+    body: ReassignItemsBatchBody,
+  ) {
+    const user = await resolveUser(authUserId);
+    await assertBusinessOwner(prisma, businessId, user.id);
+
+    const { assignedToUserId, secondCounterUserId } = resolveAssignees(body);
+
+    const itemIds = [
+      ...new Set(
+        (Array.isArray(body.itemIds) ? body.itemIds : [])
+          .filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+          .map((id) => id.trim()),
+      ),
+    ];
+
+    if (itemIds.length === 0) {
+      throw new HttpError(400, "Chưa chọn dòng kiểm kê nào để gán.");
+    }
+
+    if (itemIds.length > MAX_BATCH_ASSIGN_ITEMS) {
+      throw new HttpError(
+        400,
+        `Mỗi lần gán tối đa ${MAX_BATCH_ASSIGN_ITEMS} dòng. Hãy chia nhỏ ra.`,
+      );
+    }
+
+    const audit = await prisma.stockAudit.findFirst({
+      where: { id: auditId, businessId },
+      select: { status: true },
     });
 
-    return getFormattedItem(prisma, itemId, null, true);
+    if (!audit) {
+      throw new HttpError(404, "Không tìm thấy đợt kiểm kê.");
+    }
+
+    // A draft is where the owner builds the rows, so they can be changed then too.
+    if (audit.status !== "DRAFT" && audit.status !== "IN_PROGRESS") {
+      throw new HttpError(409, "Chỉ có thể đổi người được giao khi đợt kiểm kê đang Nháp hoặc IN_PROGRESS.");
+    }
+
+    const items = await prisma.stockAuditItem.findMany({
+      where: { id: { in: itemIds }, auditId },
+      select: { id: true, itemStatus: true },
+    });
+
+    if (items.length !== itemIds.length) {
+      throw new HttpError(404, "Có dòng kiểm kê không tồn tại trong đợt kiểm kê này.");
+    }
+
+    const notInProgress = items.filter((item) => item.itemStatus !== "IN_PROGRESS");
+    if (notInProgress.length > 0) {
+      throw new HttpError(
+        409,
+        `${notInProgress.length} dòng không còn đang đếm. Chỉ gán lại được dòng đang IN_PROGRESS.`,
+      );
+    }
+
+    await assertAssigneesAreStaff(prisma, businessId, [assignedToUserId, secondCounterUserId]);
+
+    await prisma.$transaction(async (tx) => {
+      await applyAssignment(tx, itemIds, assignedToUserId, secondCounterUserId);
+    });
+
+    return { assigned: itemIds.length };
   }
 
   async updateCount(
@@ -2231,28 +2686,29 @@ class AuditService {
     }));
   }
 
+  /**
+   * Owner: close the audit and write the counted stock to the inventory.
+   *
+   * The route stays, but the work is done by `applyAudit`: closing an audit without applying it
+   * would leave the counted stock unwritten and the SKUs locked for good - the audit could not be
+   * applied afterwards (it needs IN_PROGRESS), not cancelled (it needs IN_PROGRESS either) and
+   * not deleted (it needs DRAFT).
+   */
   async approveAudit(businessId: string, authUserId: string, auditId: string) {
     const user = await resolveUser(authUserId);
+    await assertBusinessOwner(prisma, businessId, user.id);
 
     const audit = await prisma.stockAudit.findFirst({
       where: { id: auditId, businessId },
-      include: {
+      select: {
+        id: true,
+        auditCode: true,
+        status: true,
         stockAuditItems: {
           select: {
             id: true,
-            auditId: true,
-            variantId: true,
-            lotItemId: true,
-            snapshotQty: true,
-            countedQty: true,
-            diffQty: true,
             discrepancyReason: true,
             itemStatus: true,
-            assignedToUserId: true,
-            submittedAt: true,
-            submittedBy: true,
-            approvedAt: true,
-            approvedBy: true,
           },
         },
       },
@@ -2270,10 +2726,8 @@ class AuditService {
       throw new HttpError(400, "Đợt kiểm kê chưa có dòng kiểm kê nào.");
     }
 
-    // Validate: all items must be APPROVED (or we can allow PENDING_APPROVAL for backward compatibility)
-    const nonApprovedItems = audit.stockAuditItems.filter(
-      (item) => item.itemStatus !== "APPROVED" && item.itemStatus !== "PENDING_APPROVAL",
-    );
+    // Only a row the owner has approved may be written to the stock.
+    const nonApprovedItems = audit.stockAuditItems.filter((item) => item.itemStatus !== "APPROVED");
 
     if (nonApprovedItems.length > 0) {
       throw new HttpError(
@@ -2292,34 +2746,30 @@ class AuditService {
       }
     }
 
-    const updated = await prisma.stockAudit.update({
-      where: { id: auditId },
-      data: {
-        status: "DONE",
-        approvedBy: user.id,
-        completedAt: new Date(),
-      },
-      select: {
-        id: true,
-        auditCode: true,
-        status: true,
-        approvedBy: true,
-      },
-    });
+    const applied = await this.applyAudit(businessId, authUserId, auditId);
 
     return {
-      id: updated.id,
-      auditCode: updated.auditCode,
-      status: updated.status,
+      id: applied.id,
+      auditCode: applied.auditCode,
+      status: applied.status,
       approvedBy: user.fullName || user.email,
     };
   }
 
   async applyAudit(businessId: string, authUserId: string, auditId: string) {
     const user = await resolveUser(authUserId);
+    await assertBusinessOwner(prisma, businessId, user.id);
     const lotStatusService = new LotStatusService();
 
     return prisma.$transaction(async (tx) => {
+      // Two applies running side by side would write the counted stock twice: the row is locked
+      // so the second request waits and then sees the audit is already DONE.
+      await tx.$queryRaw`
+        SELECT id FROM stock_audits
+         WHERE id = ${auditId}::uuid AND business_id = ${businessId}::uuid
+         FOR UPDATE
+      `;
+
       const audit = await tx.stockAudit.findFirst({
         where: { id: auditId, businessId },
         select: {
@@ -2327,6 +2777,7 @@ class AuditService {
           auditCode: true,
           status: true,
           auditType: true,
+          scopeType: true,
           stockAuditItems: {
             select: {
               id: true,
@@ -2341,6 +2792,7 @@ class AuditService {
               countedDamagedQty: true,
               diffQty: true,
               discrepancyReason: true,
+              itemStatus: true,
               variant: { select: { costPrice: true } },
               lotItem: {
                 select: {
@@ -2371,6 +2823,26 @@ class AuditService {
 
       if (audit.stockAuditItems.length === 0) {
         throw new HttpError(400, "Đợt kiểm kê chưa có dòng kiểm kê nào để áp dụng.");
+      }
+
+      // Only a row the owner has approved may be written to the stock. A row nobody counted
+      // still carries countedQty = 0, so applying it would zero the stock.
+      const notApproved = audit.stockAuditItems.filter((item) => item.itemStatus !== "APPROVED");
+      if (notApproved.length > 0) {
+        throw new HttpError(
+          409,
+          `${notApproved.length} dòng kiểm kê chưa được duyệt. Chỉ áp dụng được các dòng đã ở trạng thái APPROVED.`,
+        );
+      }
+
+      // Every row must say why it differs from the snapshot, so the ledger entry can be read.
+      for (const item of audit.stockAuditItems) {
+        if (!item.discrepancyReason) {
+          throw new HttpError(
+            400,
+            `Dòng kiểm kê ${item.id} chưa có lý do chênh lệch. Bắt buộc nhập lý do trước khi áp dụng.`,
+          );
+        }
       }
 
       // A scrap order that is still open is judged against the stock this apply is about to
@@ -2437,7 +2909,6 @@ class AuditService {
               ...(releasesQuarantine
                 ? { quarantineQty: null, quarantinedAt: null, quarantinedBy: null, quarantineNote: null }
                 : {}),
-              isLockedForAudit: false,
             },
           });
         }
@@ -2510,11 +2981,24 @@ class AuditService {
         await tx.inventoryLedger.createMany({ data: ledgerEntries });
       }
 
-      // Unlock all affected variants
-      await tx.productVariant.updateMany({
-        where: { id: { in: affectedVariantIds } },
-        data: { isLockedForAudit: false, updatedAt: new Date() },
-      });
+      // Unlock the SKUs this audit was holding. A SKU another running audit still holds stays
+      // locked: that audit still needs it. A full store audit froze the whole shop, so the
+      // whole shop is freed again.
+      const affectedLotItemIds = [
+        ...new Set(
+          audit.stockAuditItems
+            .map((item) => item.lotItemId)
+            .filter((id): id is string => Boolean(id)),
+        ),
+      ];
+      await releaseAuditLocks(
+        tx,
+        businessId,
+        auditId,
+        affectedVariantIds,
+        affectedLotItemIds,
+        audit.scopeType === "FULL_STORE",
+      );
 
       // Mark audit as DONE
       const applied = await tx.stockAudit.update({
@@ -2523,6 +3007,7 @@ class AuditService {
           status: "DONE",
           completedAt: new Date(),
           isLockedForAudit: false,
+          approvedBy: user.id,
         },
         select: {
           id: true,
