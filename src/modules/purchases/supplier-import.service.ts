@@ -5,6 +5,8 @@ import { uuid } from "./purchases.query";
 import { atomic } from "./purchases-transaction";
 import { parseSupplierFile } from "./supplier-import.parser";
 import { upsertImportedCatalog } from "./supplier-import-catalog";
+import { supplierPricing } from "./supplier-pricing";
+import { money } from "./purchases.input";
 
 type File = { originalname: string; buffer: Buffer };
 const templateSelect = { id: true, name: true, isActive: true, hasLotTracking: true, unitOfMeasure: true } as const;
@@ -16,8 +18,8 @@ async function plan(tx: Prisma.TransactionClient, businessId: string, supplierId
     where: { businessId, sku: { in: parsed.items.map(item => item.sku) } },
     select: {
       id: true, sku: true, isActive: true,
-      template: { select: { name: true, isActive: true } },
-      supplierProducts: { where: { businessId, supplierId }, select: { supplyPrice: true, updatedAt: true } },
+      template: { select: { name: true, isActive: true, unitOfMeasure: true } },
+      supplierProducts: { where: { businessId, supplierId }, select: { supplyPrice: true, updatedAt: true, purchaseUnit: true, unitsPerPurchase: true, purchasePrice: true } },
     },
   });
   const templates = await tx.productTemplate.findMany({
@@ -30,31 +32,58 @@ async function plan(tx: Prisma.TransactionClient, businessId: string, supplierId
     const existing = variantsBySku.get(line.sku);
     const catalog = existing?.supplierProducts[0];
     const template = templatesByName.get(line.name);
+    const baseUnit = existing?.template?.unitOfMeasure || line.unit;
+    const unitConflict = line.unitProvided && !!line.unitsPerPurchase && line.unit.toLocaleLowerCase("vi") !== baseUnit.toLocaleLowerCase("vi");
     const conflict = !existing && ((template && (!template.isActive || template.hasLotTracking || template.unitOfMeasure !== line.unit)) || (newUnits.has(line.name) && newUnits.get(line.name) !== line.unit));
     if (!existing) newUnits.set(line.name, line.unit);
-    const error = line.error || (existing && (!existing.isActive || !existing.template.isActive) ? "SKU đã ngừng kinh doanh." : undefined)
+    let pricing: ReturnType<typeof supplierPricing> | undefined;
+    let pricingError: string | undefined;
+    try {
+      if (line.purchaseUnit || line.unitsPerPurchase) {
+        if (!/^\d+$/.test(line.unitsPerPurchase || "")) throw new Error("Số sản phẩm mỗi đơn vị mua phải là số nguyên dương.");
+        const unitsPerPurchase = Number(line.unitsPerPurchase);
+        const purchaseUnit = line.purchaseUnit || (!parsed.mapping.purchaseUnit ? "Lô" : "");
+        if (parsed.priceBasis === "base") {
+          const supplyPrice = money(line.price, "Giá mỗi sản phẩm");
+          const purchasePrice = catalog?.unitsPerPurchase === unitsPerPurchase && catalog.supplyPrice.equals(supplyPrice) && catalog.purchasePrice != null
+            ? catalog.purchasePrice : supplyPrice.mul(unitsPerPurchase);
+          pricing = supplierPricing({ purchaseUnit, unitsPerPurchase, purchasePrice: purchasePrice.toFixed(2), supplyPrice: line.price });
+        } else pricing = supplierPricing({ purchaseUnit, unitsPerPurchase, purchasePrice: line.price });
+      } else {
+        const explicit = line.purchaseUnit !== undefined || line.unitsPerPurchase !== undefined;
+        if (!explicit && parsed.priceBasis === "purchase") {
+          if (!catalog?.purchaseUnit || !catalog.unitsPerPurchase) throw new Error("Cần khai báo số sản phẩm mỗi thùng/lô để dùng giá cả thùng/lô.");
+          pricing = supplierPricing({ purchaseUnit: catalog.purchaseUnit, unitsPerPurchase: catalog.unitsPerPurchase, purchasePrice: line.price });
+        } else pricing = supplierPricing({ supplyPrice: line.price, ...(explicit ? { purchaseUnit: null, unitsPerPurchase: null, purchasePrice: null } : {}) }, catalog);
+      }
+    } catch (error) { pricingError = error instanceof Error ? error.message : "Quy cách mua không hợp lệ."; }
+    const error = line.error || pricingError || (unitConflict ? `Đơn vị tồn kho của SKU hiện có là ${baseUnit}. Hãy khai báo quy cách theo đơn vị này.` : undefined) || (existing && (!existing.isActive || !existing.template?.isActive) ? "SKU đã ngừng kinh doanh hoặc thiếu hồ sơ sản phẩm." : undefined)
       || (conflict ? "Tên sản phẩm đã có thiết lập khác. Hãy dùng SKU hiện có hoặc tên khác." : undefined);
-    return { ...line, error, variantId: existing?.id ?? null, action: existing ? (catalog ? "update" : "link") : "create", currentName: existing?.template.name ?? null,
+    return { ...line, unit: baseUnit, error, basePrice: pricing?.supplyPrice.toFixed(2) ?? null,
+      purchaseUnit: pricing?.purchaseUnit ?? null, unitsPerPurchase: pricing?.unitsPerPurchase ?? null, purchasePrice: pricing?.purchasePrice?.toFixed(2) ?? null,
+      variantId: existing?.id ?? null, action: existing ? (catalog ? "update" : "link") : "create", currentName: existing?.template?.name ?? null,
       // Include current state so a changed catalog requires a fresh preview.
-      currentPrice: catalog?.supplyPrice.toFixed(2) ?? null, currentUpdatedAt: catalog?.updatedAt ?? null };
+      currentPrice: catalog?.supplyPrice.toFixed(2) ?? null, currentPurchaseUnit: catalog?.purchaseUnit ?? null,
+      currentUnitsPerPurchase: catalog?.unitsPerPurchase ?? null, currentPurchasePrice: catalog?.purchasePrice?.toFixed(2) ?? null,
+      currentUpdatedAt: catalog?.updatedAt ?? null };
   });
-  const digest = createHash("sha256").update(JSON.stringify({ businessId, supplierId, mapping: parsed.mapping, items, issues: parsed.issues })).digest("hex");
+  const digest = createHash("sha256").update(JSON.stringify({ businessId, supplierId, mapping: parsed.mapping, priceBasis: parsed.priceBasis, items, issues: parsed.issues })).digest("hex");
   return {
     preview: { ...parsed, items, digest, valid: !parsed.issues.length && !!items.length && items.every(item => !item.error) },
     templatesByName,
   };
 }
 
-export async function previewSupplierImport(businessId: string, id: string, file: File, mapping?: unknown) {
+export async function previewSupplierImport(businessId: string, id: string, file: File, mapping?: unknown, priceBasis?: unknown) {
   const supplierId = uuid(id, "supplierId");
-  const parsed = await parseSupplierFile(file, mapping);
+  const parsed = await parseSupplierFile(file, mapping, priceBasis);
   return atomic(async tx => (await plan(tx, businessId, supplierId, parsed)).preview);
 }
 
-export async function confirmSupplierImport(businessId: string, id: string, file: File, mapping: unknown, expectedDigest: unknown) {
+export async function confirmSupplierImport(businessId: string, id: string, file: File, mapping: unknown, expectedDigest: unknown, priceBasis?: unknown) {
   const supplierId = uuid(id, "supplierId");
   if (typeof expectedDigest !== "string" || !/^[a-f0-9]{64}$/.test(expectedDigest)) throw new HttpError(400, "Hãy xem trước file trước khi nhập.");
-  const parsed = await parseSupplierFile(file, mapping);
+  const parsed = await parseSupplierFile(file, mapping, priceBasis);
   return atomic(async tx => {
     const { preview, templatesByName } = await plan(tx, businessId, supplierId, parsed);
     if (preview.digest !== expectedDigest) throw new HttpError(409, "Dữ liệu đã thay đổi. Vui lòng xem trước lại.");
@@ -86,7 +115,8 @@ export async function confirmSupplierImport(businessId: string, id: string, file
     await upsertImportedCatalog(tx, businessId, supplierId, preview.items.map(line => {
       const variantId = variantIdsBySku.get(line.sku);
       if (!variantId) throw new HttpError(409, "Danh mục đã thay đổi. Vui lòng xem trước lại.");
-      return { variantId, supplierSku: line.supplierSku, name: line.name, price: line.price };
+      return { variantId, supplierSku: line.supplierSku, name: line.name, price: line.basePrice!,
+        purchaseUnit: line.purchaseUnit, unitsPerPurchase: line.unitsPerPurchase, purchasePrice: line.purchasePrice };
     }));
     return {
       created: newLines.length,

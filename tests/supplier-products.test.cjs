@@ -5,7 +5,7 @@ const { Prisma } = require("@prisma/client");
 const businessId = "11111111-1111-4111-8111-111111111111";
 const supplierId = "22222222-2222-4222-8222-222222222222";
 const variantId = "33333333-3333-4333-8333-333333333333";
-let supplier; let variant; let rows; let calls; let databaseError;
+let supplier; let variant; let rows; let calls; let databaseError; let catalog;
 const db = {
   supplier: { findFirst: async (args) => { calls.push(["supplier", args]); return supplier; } },
   productVariant: {
@@ -14,6 +14,7 @@ const db = {
     count: async (args) => { calls.push(["count", args]); return rows.length; },
   },
   supplierProduct: {
+    findUnique: async (args) => { calls.push(["catalog", args]); return catalog; },
     upsert: async (args) => { calls.push(["save", args]); if (databaseError) throw databaseError; return args.create; },
     updateMany: async (args) => { calls.push(["retire", args]); if (databaseError) throw databaseError; return { count: 1 }; },
   },
@@ -23,7 +24,7 @@ const databasePath = require.resolve("../src/shared/infrastructure/database/pris
 require.cache[databasePath] = { id: databasePath, filename: databasePath, loaded: true, exports: { prisma: db } };
 const { SupplierProductsService } = require("../src/modules/purchases/supplier-products.service.ts");
 const service = new SupplierProductsService();
-beforeEach(() => { supplier = { id: supplierId, isActive: true }; variant = { id: variantId }; rows = []; calls = []; databaseError = undefined; });
+beforeEach(() => { supplier = { id: supplierId, isActive: true }; variant = { id: variantId }; rows = []; calls = []; databaseError = undefined; catalog = null; });
 
 test("missing supplier product schema reports unavailability for reads and writes", async () => {
   databaseError = new Prisma.PrismaClientKnownRequestError('The table public.supplier_products does not exist.', { code: "P2021", clientVersion: Prisma.prismaVersion.client });
@@ -49,7 +50,7 @@ test("foreign or missing suppliers and SKUs cannot be linked or read", async () 
   assert.equal(calls.some(([name]) => name === "products" || name === "save"), false);
   supplier = { id: supplierId, isActive: true }; variant = null;
   await assert.rejects(service.save(businessId, supplierId, { variantId, supplyPrice: "10" }), (err) => err.statusCode === 404);
-  assert.deepEqual(calls.at(-1)[1].where, { id: variantId, businessId, isActive: true });
+  assert.deepEqual(calls.at(-1)[1].where, { id: variantId, businessId, isActive: true, template: { businessId, isActive: true } });
 });
 
 test("catalog queries page only this supplier's SKU links and preserve exact prices", async () => {
@@ -128,4 +129,54 @@ test("invalid supply conditions and status filters fail before database writes",
   }
   await assert.rejects(service.list(businessId, supplierId, { isActive: "invalid" }), err => err.statusCode === 400);
   assert.equal(calls.length, 0);
+});
+
+test("supplier packaging saves an exact purchase price and rounded base price", async () => {
+  await service.save(businessId, supplierId, { variantId, purchaseUnit: " Thùng ", unitsPerPurchase: 7, purchasePrice: "100" });
+  const saved = calls.find(([key]) => key === "save")[1];
+  assert.equal(saved.create.purchaseUnit, "Thùng");
+  assert.equal(saved.create.unitsPerPurchase, 7);
+  assert.equal(saved.create.purchasePrice.toFixed(2), "100.00");
+  assert.equal(saved.create.supplyPrice.toFixed(2), "14.29");
+  assert.deepEqual(calls.find(([key]) => key === "catalog")[1].where.businessId_supplierId_variantId, { businessId, supplierId, variantId });
+});
+
+test("partial or inconsistent packaging is rejected before accessing the database", async () => {
+  for (const patch of [
+    { purchaseUnit: "Thùng" }, { purchaseUnit: "", unitsPerPurchase: 12, purchasePrice: "100" },
+    { purchaseUnit: "Thùng", unitsPerPurchase: 0, purchasePrice: "100" },
+    { purchaseUnit: "Thùng", unitsPerPurchase: 1.5, purchasePrice: "100" },
+    { purchaseUnit: "Thùng", unitsPerPurchase: 12, purchasePrice: "-1" },
+    { purchaseUnit: "Thùng", unitsPerPurchase: 12, purchasePrice: "100" },
+  ]) await assert.rejects(service.save(businessId, supplierId, { variantId, supplyPrice: "10", ...patch }), error => error.statusCode === 400);
+  assert.equal(calls.length, 0);
+});
+
+test("legacy price updates preserve packaging and explicit nulls remove it", async () => {
+  catalog = { purchaseUnit: "Thùng", unitsPerPurchase: 12 };
+  await service.save(businessId, supplierId, { variantId, supplyPrice: "125000" });
+  let saved = calls.find(([key]) => key === "save")[1];
+  assert.equal(saved.update.purchasePrice.toFixed(2), "1500000.00");
+  assert.equal(saved.update.unitsPerPurchase, 12);
+  calls = [];
+  await service.save(businessId, supplierId, { variantId, supplyPrice: "125000", purchaseUnit: null, unitsPerPurchase: null, purchasePrice: null });
+  saved = calls.find(([key]) => key === "save")[1];
+  assert.equal(saved.update.purchasePrice, null);
+  assert.equal(saved.update.purchaseUnit, null);
+  assert.equal(saved.update.unitsPerPurchase, null);
+});
+
+test("an unchanged rounded base quote cannot drift the exact original package price", async () => {
+  catalog = { purchaseUnit: "Thùng", unitsPerPurchase: 7, supplyPrice: new Prisma.Decimal("14.29"), purchasePrice: new Prisma.Decimal("100") };
+  await service.save(businessId, supplierId, { variantId, supplyPrice: "14.29", note: "Updated note" });
+  const saved = calls.find(([key]) => key === "save")[1];
+  assert.equal(saved.update.purchasePrice.toFixed(2), "100.00");
+});
+
+test("legacy catalog links missing a product template stay readable but cannot be ordered", async () => {
+  rows = [{ id: variantId, sku: "OLD", isActive: true, template: null, inventoryBalances: [], supplierProducts: [{ supplyPrice: new Prisma.Decimal("10") }], purchaseReceiptItems: [] }];
+  const result = await service.list(businessId, supplierId, {});
+  assert.equal(result.items[0].productName, "OLD");
+  assert.equal(result.items[0].unitOfMeasure, null);
+  assert.equal(result.items[0].isActive, false);
 });

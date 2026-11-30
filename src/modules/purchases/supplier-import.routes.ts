@@ -5,7 +5,7 @@ import { HttpError } from "../../shared/http/http-error";
 import { confirmSupplierImport, previewSupplierImport } from "./supplier-import.service";
 
 const router = Router();
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 2, fieldSize: 4096 } }).single("file");
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 3, fieldSize: 4096 } }).single("file");
 function workbook(req: Request, res: Response, next: NextFunction) {
   upload(req, res, error => {
     if (error) return next(error instanceof multer.MulterError ? new HttpError(400, "Chọn một file tối đa 5 MB.") : error);
@@ -18,9 +18,9 @@ function mapping(req: Request): unknown {
   try { return JSON.parse(req.body.mapping); } catch { throw new HttpError(400, "Ánh xạ cột không hợp lệ."); }
 }
 router.post("/suppliers/:id/products/import/preview", requirePermission("inventory.receive"), requirePermission("products.manage"), workbook, async (req, res) => {
-  res.json(await previewSupplierImport(String(res.locals.businessId), String(req.params.id), req.file!, mapping(req)));
+  res.json(await previewSupplierImport(String(res.locals.businessId), String(req.params.id), req.file!, mapping(req), req.body.priceBasis));
 });
 router.post("/suppliers/:id/products/import/confirm", requirePermission("inventory.receive"), requirePermission("products.manage"), workbook, async (req, res) => {
-  res.json(await confirmSupplierImport(String(res.locals.businessId), String(req.params.id), req.file!, mapping(req), req.body.digest));
+  res.json(await confirmSupplierImport(String(res.locals.businessId), String(req.params.id), req.file!, mapping(req), req.body.digest, req.body.priceBasis));
 });
 export default router;

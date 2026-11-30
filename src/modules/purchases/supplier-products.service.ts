@@ -3,7 +3,8 @@ import { atomic } from "./purchases-transaction";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import { HttpError } from "../../shared/http/http-error";
-import { money, object, quantity } from "./purchases.input";
+import { object, quantity } from "./purchases.input";
+import { supplierPricing } from "./supplier-pricing";
 import { filters, pagination, uuid, type PurchaseQuery } from "./purchases.query";
 
 function handleSchemaError(error: unknown): never {
@@ -52,10 +53,10 @@ export class SupplierProductsService {
       return {
         supplier, pagination: pagination(f.page, f.pageSize, total),
         items: rows.map((row) => ({
-          id: row.id, sku: row.sku, productName: row.template.name,
-          unitOfMeasure: row.template.unitOfMeasure,
+          id: row.id, sku: row.sku, productName: row.template?.name ?? row.sku,
+          unitOfMeasure: row.template?.unitOfMeasure ?? null,
           catalog: row.supplierProducts[0] ?? null,
-          hasLotTracking: Boolean(row.template.hasLotTracking), isActive: row.isActive === true,
+          hasLotTracking: Boolean(row.template?.hasLotTracking), isActive: row.isActive === true && !!row.template,
           costPrice: Number(row.costPrice ?? 0),
           onHand: row.inventoryBalances.reduce((sum, balance) => sum + balance.quantityOnHand, 0),
           supplyPrice: row.supplierProducts[0]?.supplyPrice.toFixed(2) ?? null,
@@ -72,10 +73,10 @@ export class SupplierProductsService {
     const supplierId = uuid(id, "supplierId");
     const body = object(value);
     const variantId = uuid(body.variantId, "variantId");
-    const supplyPrice = money(body.supplyPrice, "supplyPrice");
-    const allowed = ["variantId", "supplyPrice", "supplierSku", "supplierProductName", "minOrderQty", "orderMultiple", "leadTimeDays", "isPreferred", "isActive", "note"];
+    const pricing = supplierPricing(body);
+    const allowed = ["variantId", "supplyPrice", "purchaseUnit", "unitsPerPurchase", "purchasePrice", "supplierSku", "supplierProductName", "minOrderQty", "orderMultiple", "leadTimeDays", "isPreferred", "isActive", "note"];
     if (Object.keys(body).some(key => !allowed.includes(key))) throw new HttpError(400, "Invalid supplier product fields.");
-    const data: Prisma.SupplierProductUpdateManyMutationInput = { supplyPrice, priceUpdatedAt: new Date() };
+    const data: Prisma.SupplierProductUpdateManyMutationInput = { ...pricing, priceUpdatedAt: new Date() };
     for (const [key, max] of [["supplierSku", 100], ["supplierProductName", 255], ["note", 5000]] as const) if (body[key] !== undefined) data[key] = optionalText(body[key], key, max);
     for (const key of ["minOrderQty", "orderMultiple"] as const) if (body[key] !== undefined) data[key] = quantity(body[key]);
     if (body.leadTimeDays !== undefined) {
@@ -90,12 +91,15 @@ export class SupplierProductsService {
       const supplier = await tx.supplier.findFirst({ where: { id: supplierId, businessId } });
       if (!supplier) throw new HttpError(404, "Supplier not found.");
       if (!supplier.isActive) throw new HttpError(409, "NCC đã ngừng hợp tác.");
-      const variant = await tx.productVariant.findFirst({ where: { id: variantId, businessId, isActive: true } });
+      const variant = await tx.productVariant.findFirst({ where: { id: variantId, businessId, isActive: true, template: { businessId, isActive: true } } });
       if (!variant) throw new HttpError(404, "Active SKU not found.");
+      const current = await tx.supplierProduct.findUnique({ where: { businessId_supplierId_variantId: { businessId, supplierId, variantId } } });
+      const normalizedPricing = supplierPricing(body, current);
+      Object.assign(data, normalizedPricing);
       if (data.isPreferred === true) await tx.supplierProduct.updateMany({ where: { businessId, variantId, isPreferred: true }, data: { isPreferred: false } });
       return tx.supplierProduct.upsert({
         where: { businessId_supplierId_variantId: { businessId, supplierId, variantId } },
-        create: { businessId, supplierId, variantId, ...data, supplyPrice } as Prisma.SupplierProductUncheckedCreateInput, update: data,
+        create: { businessId, supplierId, variantId, ...data } as Prisma.SupplierProductUncheckedCreateInput, update: data,
       });
     }).catch(handleSchemaError);
   }

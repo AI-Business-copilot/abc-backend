@@ -71,6 +71,19 @@ test("price-only correction keeps quantity and records signed value change", asy
   assert.equal(state.ledger[0].quantityChanged, 0); assert.equal(state.ledger[0].totalCostValue.toFixed(2), "4.00");
 });
 
+test("package corrections use exact old and new purchase values instead of rounded unit prices", async () => {
+  state.receipt.purchaseReceiptItems[0] = { ...state.receipt.purchaseReceiptItems[0], receivedQty: 7, actualCost: D("14.29"), purchaseUnit: "Hộp", purchaseQty: 1, unitsPerPurchase: 7, purchasePrice: D(100) };
+  state.receipt.totalAmount = D(100); state.supplier.debtAmount = D(90);
+  state.order.purchaseOrderItems[0] = { id, orderedQty: 30, receivedQty: 7 };
+  state.balance.quantityOnHand = 7; state.ledgerQuantity = 7; state.variant.costPrice = D("14.29");
+  const result = await service.correctReceipt(businessId, "auth", id, { expectedTotalAmount: "100", items: [{ id, expectedReceivedQty: 7, expectedActualCost: "14.29", purchaseUnit: "Hộp", purchaseQty: 2, unitsPerPurchase: 7, purchasePrice: "100" }] });
+  assert.equal(result.totalAmount.toFixed(2), "200.00");
+  assert.equal(state.balance.quantityOnHand, 14);
+  assert.equal(state.ledger[0].totalCostValue.toFixed(2), "100.00");
+  assert.equal(state.supplier.debtAmount.toFixed(2), "190.00");
+  assert.equal(state.receipt.purchaseReceiptItems[0].purchaseQty, 2);
+});
+
 test("correction rejects stale totals, over-receipt, foreign lines and totals below payments", async () => {
   for (const body of [
     { ...input(), expectedTotalAmount: "30" }, input(11), input(1, "1"),

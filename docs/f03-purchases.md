@@ -1,3 +1,7 @@
+# Quy đổi đơn vị mua
+
+Danh mục NCC lưu quy cách mua mặc định theo SKU, dùng chung cho nhập tay và Excel. Đơn mua tự điền quy cách và giá mua, có thể đổi sang mua lẻ hoặc quy cách khác. Tồn kho luôn tính theo đơn vị cơ sở; chứng từ lưu snapshot riêng. Xem [đặc tả quy đổi và triển khai migration](purchase-units.md).
+
 ﻿# F03 — Đặt mua, nhận hàng và thanh toán nhà cung cấp
 
 ## Đồng bộ mobile và Swagger (23/11/2026)
@@ -657,3 +661,6 @@ Phạm vi cửa hàng được kiểm soát tại src/shared/auth/business-scope
 - Các route yêu cầu `inventory.read` + `finance.read`; ghi thêm `inventory.receive`. Bảng `supplier_products` có khóa ngoại ghép doanh nghiệp–NCC và doanh nghiệp–SKU để chặn liên kết chéo doanh nghiệp tại DB.
 - Migration: `prisma/migrations/20261103090000_supplier_products/migration.sql`. Client đã được generate. Migration chưa được áp dụng lên database dùng chung: lịch sử migration remote khác repo; cần xác nhận riêng trước khi thay đổi schema, không chạy toàn bộ migration pending một cách tự động.
 - Kiểm tra: `node --test tests/supplier-products.test.cjs` (mock DB boundary; không phải kiểm thử PostgreSQL thật).
+# Quy đổi đơn vị mua
+
+Đặt mua / nhận hàng / sửa phiếu lưu quy cách trên từng dòng. Quy cách mặc định có thể lấy từ danh mục NCC; lô sản xuất vẫn khai báo độc lập khi nhận. Xem [đặc tả quy đổi và triển khai migration](purchase-units.md). Tổng tiền dòng có quy cách lấy lượng mua × giá mỗi đơn vị mua để giữ đúng tiền hàng khi chia giá bị lẻ.

@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const { test, beforeEach } = require("node:test");
 require("ts-node/register/transpile-only");
 const { Prisma } = require("@prisma/client");
-const { orderInput, receiptInput } = require("../src/modules/purchases/purchases.input.ts");
+const { orderInput, receiptInput, purchaseAmount } = require("../src/modules/purchases/purchases.input.ts");
 const D = (v) => new Prisma.Decimal(v);
 const businessId = "11111111-1111-4111-8111-111111111111";
 const id = "22222222-2222-4222-8222-222222222222";
@@ -48,7 +48,14 @@ const tx = {
       return state.receipt;
     },
     findFirst: async ({ where }) => { calls.push(["receiptScope", where]); return state.receipt; },
-    findUniqueOrThrow: async () => state.receipt,
+    findUniqueOrThrow: async () => ({ ...state.receipt,
+      business: { name: "Cửa hàng A", address: "Địa chỉ cửa hàng", phone: "0901234567" },
+      supplier: clone(state.supplier), createdByUser: { fullName: "Người nhận" }, po: { poCode: "PO-001" },
+      purchaseReceiptItems: state.items.filter(item => item.receiptId === state.receipt.id).map((item, index) => ({
+        id: `receipt-item-${index}`, ...clone(item), variant: clone(state.variant),
+        lotItem: item.lotItemId ? { ...state.lotItem, lot: state.lot } : null,
+      })),
+    }),
     update: async ({ data }) => Object.assign(state.receipt, data),
   },
   productLot: {
@@ -84,16 +91,55 @@ const databasePath = require.resolve("../src/shared/infrastructure/database/pris
 require.cache[databasePath] = { id: databasePath, filename: databasePath, loaded: true, exports: { prisma: db } };
 const { PurchasesWriteService } = require("../src/modules/purchases/purchases-write.service.ts");
 const service = new PurchasesWriteService();
+const units = (purchaseQty = 2, unitsPerPurchase = 7, purchasePrice = "100") => ({ purchaseUnit: "Thùng", purchaseQty, unitsPerPurchase, purchasePrice });
 const receive = (extra = {}) => ({ receiptCode: "PR-001", paidAmount: "10.00", items: [{ poItemId: itemId, receivedQty: 2, actualCost: "20.00" }], ...extra });
 beforeEach(() => {
   calls.length = 0; conflicts = 0;
   state = {
-    supplier: { id: supplierId, isActive: true, debtAmount: D(0) },
+    supplier: { id: supplierId, name: "NCC ban đầu", supplierCode: "NCC-1", phone: "0909999999", address: "Địa chỉ NCC", taxCode: null, contactPerson: "Người giao", isActive: true, debtAmount: D(0) },
     order: { id, supplierId, status: "ORDERED", purchaseOrderItems: [{ id: itemId, variantId, orderedQty: 5, receivedQty: 0, unitPrice: D(20) }] },
-    variant: { id: variantId, isActive: true, costPrice: D(10), template: { hasLotTracking: false } },
+    variant: { id: variantId, sku: "SKU-1", barcode: null, isActive: true, costPrice: D(10), template: { name: "Sản phẩm ban đầu", unitOfMeasure: "Hộp", hasLotTracking: false } },
     quantity: 10, balance: { id: "balance", quantityOnHand: 10 }, lot: null, receipt: null, items: [], ledger: [], codes: [],
     shift: { id }, payments: [],
   };
+});
+
+test("one SKU orders and receives two packages plus loose units with exact totals", async () => {
+  const item = { variantId, ...units(2, 20, "2700000"), extraQty: 3, extraPrice: "135000" };
+  const created = await service.createOrder(businessId, "auth", { poCode: "PO-MIXED", supplierId, expectedDeliveryDate: "2099-12-31", items: [item] });
+  const saved = created.purchaseOrderItems.create[0];
+  assert.equal(saved.orderedQty, 43);
+  assert.equal(saved.extraQty, 3);
+  assert.equal(purchaseAmount(saved, saved.orderedQty, saved.unitPrice).toFixed(2), "5805000.00");
+  assert.equal(state.quantity, 10);
+  Object.assign(state.order.purchaseOrderItems[0], saved);
+  await service.receiveOrder(businessId, "auth", id, receive({ paidAmount: "0", items: [
+    { poItemId: itemId, ...units(2, 20, "2700000") },
+    { poItemId: itemId, receivedQty: 3, actualCost: "135000" },
+  ] }));
+  assert.equal(state.quantity, 53);
+  assert.equal(state.order.purchaseOrderItems[0].receivedQty, 43);
+  assert.equal(state.order.status, "COMPLETED");
+  assert.equal(state.receipt.totalAmount.toFixed(2), "5805000.00");
+  assert.equal(state.supplier.debtAmount.toFixed(2), "5805000.00");
+  assert.equal(state.items.length, 2);
+  assert.equal(state.ledger.reduce((sum, row) => sum.plus(row.totalCostValue), D(0)).toFixed(2), "5805000.00");
+});
+
+test("extra units validate their price, conversion, quantity and allow an extra-only order", () => {
+  const body = { poCode: "PO-MIXED", supplierId, expectedDeliveryDate: "2099-12-31" };
+  const item = { variantId, ...units(2), extraQty: 3, extraPrice: "15" };
+  for (const patch of [{ extraQty: 0 }, { extraQty: 1.5 }, { extraPrice: undefined }, { extraPrice: "-1" }, { orderedQty: 14 }, { extraQty: 2147483647 }]) {
+    assert.throws(() => orderInput({ ...body, items: [{ ...item, ...patch }] }));
+  }
+  const mixed = orderInput({ ...body, items: [item] }).items[0];
+  assert.equal(mixed.orderedQty, 17);
+  assert.equal(purchaseAmount(mixed, 17, mixed.unitPrice).toFixed(2), "245.00");
+  const looseOnly = orderInput({ ...body, items: [{ ...item, purchaseQty: 0 }] }).items[0];
+  assert.equal(looseOnly.orderedQty, 3);
+  assert.equal(purchaseAmount(looseOnly, 3, looseOnly.unitPrice).toFixed(2), "45.00");
+  assert.throws(() => orderInput({ ...body, items: [{ variantId, orderedQty: 3, unitPrice: "15", extraQty: 3, extraPrice: "15" }] }));
+  assert.throws(() => receiptInput(receive({ items: [{ poItemId: itemId, ...units(2), extraQty: 3, extraPrice: "15" }] })));
 });
 
 test("validates quantities, decimal precision, dates and duplicate order SKU", () => {
@@ -146,6 +192,92 @@ test("receiving updates stock, ledger, weighted cost, partial PO and supplier de
   assert.deepEqual(calls.find(([name]) => name === "orderScope")[1], { id, businessId });
 });
 
+test("purchase units are explicit per line; exact package amounts survive indivisible base prices", () => {
+  for (const factor of [7, 13, 31]) {
+    const parsed = receiptInput({ receiptCode: "PR-PACK", items: [{ poItemId: itemId, ...units(2, factor, "100") }] });
+    assert.equal(parsed.items[0].receivedQty, 2 * factor);
+    assert.equal(parsed.items[0].actualCost.toFixed(2), D(100).div(factor).toFixed(2));
+    assert.equal(parsed.totalAmount.toFixed(2), "200.00");
+    assert.equal(parsed.items[0].unitsPerPurchase, factor);
+  }
+  const plain = receiptInput({ receiptCode: "PR-PLAIN", items: [{ poItemId: itemId, receivedQty: 17, actualCost: "10" }] });
+  assert.equal(plain.items[0].receivedQty, 17);
+  assert.equal(plain.items[0].unitsPerPurchase, null);
+});
+
+test("incomplete, overflowing or inconsistent purchase-unit payloads are rejected", () => {
+  for (const patch of [
+    { unitsPerPurchase: undefined }, { purchaseQty: 1.5 }, { unitsPerPurchase: 0 },
+    { purchaseUnit: " " }, { purchasePrice: "1.001" }, { purchaseQty: 2147483647 },
+    { receivedQty: 2 }, { actualCost: "100" },
+  ]) assert.throws(() => receiptInput({ receiptCode: "PR-BAD", items: [{ poItemId: itemId, ...units(), ...patch }] }));
+});
+
+test("receiving packages uses converted stock and exact value, then allows a loose-unit delivery", async () => {
+  state.order.purchaseOrderItems[0].orderedQty = 17;
+  const payload = { receiptCode: "PR-PACK", paidAmount: "0", items: [{ poItemId: itemId, ...units() }] };
+  await service.receiveOrder(businessId, "auth", id, payload);
+  assert.equal(state.quantity, 24);
+  assert.equal(state.order.purchaseOrderItems[0].receivedQty, 14);
+  assert.equal(state.order.status, "PARTIALLY_RECEIVED");
+  assert.equal(state.items[0].purchaseQty, 2);
+  assert.equal(state.items[0].unitsPerPurchase, 7);
+  assert.equal(state.ledger[0].quantityChanged, 14);
+  assert.equal(state.ledger[0].totalCostValue.toFixed(2), "200.00");
+  assert.equal(state.supplier.debtAmount.toFixed(2), "200.00");
+  assert.equal(state.variant.costPrice.toFixed(2), "12.50");
+  await service.receiveOrder(businessId, "auth", id, { receiptCode: "PR-LOOSE", items: [{ poItemId: itemId, receivedQty: 3, actualCost: "15" }] });
+  assert.equal(state.quantity, 27);
+  assert.equal(state.order.status, "COMPLETED");
+  assert.equal(state.supplier.debtAmount.toFixed(2), "245.00");
+});
+
+test("package over-receipt compares base quantities and rolls back", async () => {
+  await assert.rejects(service.receiveOrder(businessId, "auth", id, { receiptCode: "PR-PACK", items: [{ poItemId: itemId, ...units(1, 7) }] }), /exceeds remaining/);
+  assert.equal(state.quantity, 10); assert.equal(state.items.length, 0);
+});
+
+test("mixed apparel group preserves distinct SKU quantities and per-SKU allocation", () => {
+  const parsed = orderInput({ poCode: "PO-MIX", supplierId, expectedDeliveryDate: "2099-12-31", items: [
+    { variantId, ...units(2, 5, "500"), purchaseGroup: "Áo đen", purchaseUnit: "Kiện" },
+    { variantId: itemId, ...units(2, 8, "800"), purchaseGroup: "Áo đen", purchaseUnit: "Kiện" },
+  ] });
+  assert.deepEqual(parsed.items.map(line => line.orderedQty), [10, 16]);
+  assert.equal(parsed.items[0].purchaseGroup, parsed.items[1].purchaseGroup);
+});
+
+test("receiving persists printable identities atomically and later profile edits/payments preserve them", async () => {
+  await service.receiveOrder(businessId, "auth", id, receive());
+  const snapshot = clone(state.receipt.documentSnapshot);
+  assert.equal(snapshot.version, 1);
+  assert.equal(snapshot.business.name, "Cửa hàng A");
+  assert.equal(snapshot.poCode, "PO-001");
+  assert.equal(snapshot.creatorName, "Người nhận");
+  assert.equal(snapshot.supplier.name, "NCC ban đầu");
+  assert.equal(snapshot.items[0].receiptItemId, "receipt-item-0");
+  assert.equal(snapshot.items[0].name, "Sản phẩm ban đầu");
+  assert.equal(snapshot.items[0].unit, "Hộp");
+  state.supplier.name = "Tên NCC mới";
+  state.variant.template.name = "Tên hàng mới";
+  await service.updatePayment(businessId, "auth", id, { paidAmount: "40.00" });
+  assert.deepEqual(state.receipt.documentSnapshot, snapshot);
+  assert.equal(state.receipt.paidAmount.toFixed(2), "40.00");
+});
+
+test("snapshot failure rolls back the entire receipt and stock movement", async () => {
+  const update = tx.purchaseReceipt.update;
+  tx.purchaseReceipt.update = async () => { throw new Error("snapshot unavailable"); };
+  try {
+    await assert.rejects(service.receiveOrder(businessId, "auth", id, receive()), /snapshot unavailable/);
+    assert.equal(state.receipt, null);
+    assert.equal(state.quantity, 10);
+    assert.equal(state.items.length, 0);
+    assert.equal(state.ledger.length, 0);
+    assert.equal(state.payments.length, 0);
+    assert.equal(state.order.purchaseOrderItems[0].receivedQty, 0);
+  } finally { tx.purchaseReceipt.update = update; }
+});
+
 test("second delivery completes PO; reused receipt code cannot add stock twice", async () => {
   await service.receiveOrder(businessId, "auth", id, receive());
   await assert.rejects(service.receiveOrder(businessId, "auth", id, receive()), (err) => err.code === "P2002");
@@ -175,6 +307,8 @@ test("lot receipt stores dates; conflicting existing lot cannot be overwritten",
   const input = receive({ items: [{ poItemId: itemId, receivedQty: 2, actualCost: "20", lotNumber: "LOT-1", expirationDate: "2027-01-01" }] });
   await service.receiveOrder(businessId, "auth", id, input);
   assert.equal(state.items[0].lotItemId, "lot-item"); assert.equal(state.lotItem.lotId, "lot"); assert.equal(state.lotItem.expirationDate.toISOString(), "2027-01-01T00:00:00.000Z");
+  assert.equal(state.receipt.documentSnapshot.items[0].lotNumber, "LOT-1");
+  assert.equal(state.receipt.documentSnapshot.items[0].expirationDate, "2027-01-01T00:00:00.000Z");
   input.receiptCode = "PR-002"; input.items[0].expirationDate = "2027-02-01";
   await assert.rejects(service.receiveOrder(businessId, "auth", id, input), (err) => err.statusCode === 409);
   assert.equal(state.quantity, 12);

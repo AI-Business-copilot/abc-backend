@@ -3,11 +3,12 @@ import { validateSupplierOrder } from "./supplier-order";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import { HttpError } from "../../shared/http/http-error";
-import { money, object, orderInput, purchaseToday, receiptInput } from "./purchases.input";
+import { money, object, orderInput, purchaseToday, receiptInput, purchaseAmount } from "./purchases.input";
 import { uuid } from "./purchases.query";
 import { recordSupplierPayment } from "./purchases-payments.service";
 import { actor, atomic, supplierInBusiness, changeDebt } from "./purchases-transaction";
 import { orderFingerprint } from "./purchases-fingerprint";
+import { receiptDocumentInclude, receiptDocumentSnapshot } from "./receipt-document";
 
 export class PurchasesWriteService {
   async createSupplier(businessId: string, value: unknown) {
@@ -125,7 +126,7 @@ export class PurchasesWriteService {
         // Keep unrounded totals across multiple lots of the same SKU in this receipt.
         const cost = costing.get(variant.id) ?? { quantity: Math.max(0, onHand), value: variant.costPrice.mul(Math.max(0, onHand)) };
         cost.quantity += line.receivedQty;
-        cost.value = cost.value.plus(line.actualCost.mul(line.receivedQty));
+        cost.value = cost.value.plus(purchaseAmount(line, line.receivedQty, line.actualCost));
         costing.set(variant.id, cost);
         const costPrice = cost.value.div(cost.quantity).toDecimalPlaces(2);
         await tx.productVariant.update({ where: { id: variant.id }, data: { costPrice, updatedAt: new Date() } });
@@ -137,11 +138,12 @@ export class PurchasesWriteService {
         } else {
           await tx.inventoryBalance.create({ data: { businessId, variantId: variant.id, lotItemId, quantityOnHand: line.receivedQty } });
         }
-        await tx.purchaseReceiptItem.create({ data: { receiptId: receipt.id, poItemId: item.id, variantId: variant.id, lotItemId, receivedQty: line.receivedQty, actualCost: line.actualCost } });
+        await tx.purchaseReceiptItem.create({ data: { receiptId: receipt.id, poItemId: item.id, variantId: variant.id, lotItemId, receivedQty: line.receivedQty, actualCost: line.actualCost,
+          purchaseUnit: line.purchaseUnit, purchaseQty: line.purchaseQty, unitsPerPurchase: line.unitsPerPurchase, purchasePrice: line.purchasePrice, purchaseGroup: line.purchaseGroup } });
         await tx.inventoryLedger.create({ data: {
           businessId, variantId: variant.id, lotItemId, transactionType: "PURCHASE_RECEIPT",
           quantityChanged: line.receivedQty, balanceAfter: onHand + line.receivedQty,
-          unitCost: line.actualCost, totalCostValue: line.actualCost.mul(line.receivedQty),
+          unitCost: line.actualCost, totalCostValue: purchaseAmount(line, line.receivedQty, line.actualCost),
           referenceDocType: "PURCHASE_RECEIPT", referenceDocId: receipt.id, createdBy,
         } });
       }
@@ -151,7 +153,12 @@ export class PurchasesWriteService {
       const completed = order.purchaseOrderItems.every((item) => item.receivedQty + (incoming.get(item.id) ?? 0) === item.orderedQty);
       await tx.purchaseOrder.update({ where: { id }, data: { status: completed ? "COMPLETED" : "PARTIALLY_RECEIVED" } });
       await changeDebt(tx, businessId, order.supplierId, input.totalAmount.minus(input.paidAmount));
-      return tx.purchaseReceipt.findUniqueOrThrow({ where: { id: receipt.id }, include: { purchaseReceiptItems: true } });
+      const document = await tx.purchaseReceipt.findUniqueOrThrow({ where: { id: receipt.id }, include: receiptDocumentInclude });
+      return tx.purchaseReceipt.update({
+        where: { id: receipt.id },
+        data: { documentSnapshot: receiptDocumentSnapshot(document) },
+        include: { purchaseReceiptItems: true },
+      });
     });
   }
 
