@@ -69,6 +69,21 @@ model Business {
   promotionRedemptions    PromotionRedemption[]       @relation("promotion_redemptions_business_id")
   channelDailyMetrics     ChannelDailyProductMetric[] @relation("channel_daily_metrics_business_id")
 
+  // Nhan su, cham cong va tinh luong (HR)
+  hrEmployees             Employee[]           @relation("hr_employees_business_id")
+  hrShifts                Shift[]              @relation("hr_shifts_business_id")
+  hrHolidays              Holiday[]            @relation("hr_holidays_business_id")
+  hrWorkSchedules         WorkSchedule[]       @relation("hr_work_schedules_business_id")
+  hrScheduleAssignments   ScheduleAssignment[] @relation("hr_schedule_assignments_business_id")
+  hrPayrollSettings       PayrollSetting[]     @relation("hr_payroll_settings_business_id")
+  hrSalaryTemplates       SalaryTemplate[]     @relation("hr_salary_templates_business_id")
+  hrEmployeeSalaries      EmployeeSalary[]     @relation("hr_employee_salaries_business_id")
+  hrAllowances            Allowance[]          @relation("hr_allowances_business_id")
+  hrDeductions            Deduction[]          @relation("hr_deductions_business_id")
+  hrPayrollPayments       PayrollPayment[]     @relation("hr_payroll_payments_business_id")
+  hrEmployeeDebts         EmployeeDebt[]       @relation("hr_employee_debts_business_id")
+  hrDeductionEvents       DeductionEvent[]     @relation("hr_deduction_events_business_id")
+
   @@map("businesses")
 }
 
@@ -123,6 +138,11 @@ model User {
   lotItemsQuarantined              ProductLotItem[]          @relation("product_lot_items_quarantined_by")
   variantQuarantinesCreated        VariantQuarantine[]       @relation("variant_quarantines_quarantined_by")
   promotionsCreated                Promotion[]               @relation("promotions_created_by")
+
+  hrEmployees                     Employee[]                @relation("hr_employees_user_id")
+  hrPayrollPaymentsCreated        PayrollPayment[]           @relation("hr_payroll_payments_creator")
+  hrDeductionEventsCreated        DeductionEvent[]           @relation("hr_deduction_events_creator")
+  hrEmployeeDebtsCreated          EmployeeDebt[]             @relation("hr_employee_debts_creator")
 
   @@map("users")
 }
@@ -1678,6 +1698,265 @@ model ChannelDailyProductMetric {
   @@map("channel_daily_product_metrics")
 }
 
+
+// === NHAN SU / CHAM CONG / LUONG ===
+// Tien te luu dang chuoi thap phan trong API; DB dung DECIMAL de tranh sai so dong tien.
+model Employee {
+  id        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId String   @map("business_id") @db.Uuid
+  userId    String?   @map("user_id") @db.Uuid
+  code      String    @db.VarChar(30)
+  fullName  String    @map("full_name") @db.VarChar(150)
+  phone     String?   @db.VarChar(20)
+  email     String?   @db.VarChar(320)
+  status    String    @default("ACTIVE") @db.VarChar(20)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  business   Business           @relation("hr_employees_business_id", fields: [businessId], references: [id], onDelete: Cascade)
+  user       User?              @relation("hr_employees_user_id", fields: [userId], references: [id], onDelete: SetNull)
+  salary     EmployeeSalary?
+  schedules  ScheduleAssignment[]
+  payments   PayrollPayment[]
+  debts      EmployeeDebt[]
+  deductions DeductionEvent[]
+
+  @@unique([businessId, code], map: "uq_hr_employees_tenant_code")
+  @@unique([businessId, email], map: "uq_hr_employees_tenant_email")
+  @@index([businessId, status], map: "idx_hr_employees_tenant_status")
+  @@map("hr_employees")
+}
+
+model Shift {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId String   @map("business_id") @db.Uuid
+  name       String   @db.VarChar(100)
+  startTime  String   @map("start_time") @db.VarChar(5)
+  endTime    String   @map("end_time") @db.VarChar(5)
+  totalHours Decimal  @map("total_hours") @db.Decimal(5, 2)
+  isActive   Boolean  @default(true) @map("is_active")
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  business  Business      @relation("hr_shifts_business_id", fields: [businessId], references: [id], onDelete: Cascade)
+  schedules WorkSchedule[]
+
+  @@unique([businessId, name], map: "uq_hr_shifts_tenant_name")
+  @@index([businessId, isActive], map: "idx_hr_shifts_tenant_active")
+  @@map("hr_shifts")
+}
+
+model Holiday {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId String   @map("business_id") @db.Uuid
+  name       String   @db.VarChar(150)
+  date       DateTime @db.Date
+  isPaid     Boolean  @default(false) @map("is_paid")
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  business Business @relation("hr_holidays_business_id", fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@unique([businessId, date], map: "uq_hr_holidays_tenant_date")
+  @@index([businessId, date], map: "idx_hr_holidays_tenant_date")
+  @@map("hr_holidays")
+}
+
+model WorkSchedule {
+  id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId        String    @map("business_id") @db.Uuid
+  name              String    @db.VarChar(150)
+  startDate         DateTime  @map("start_date") @db.Date
+  endDate           DateTime? @map("end_date") @db.Date
+  repeatUnit        String    @map("repeat_unit") @db.VarChar(10)
+  repeatCount       Int       @default(1) @map("repeat_count")
+  weekdays          Int[]     @default([])
+  monthDays         Int[]     @default([]) @map("month_days")
+  workingHolidayIds Json      @default("[]") @map("working_holiday_ids")
+  shiftId           String    @map("shift_id") @db.Uuid
+  status            String    @default("ACTIVE") @db.VarChar(20)
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  business    Business             @relation("hr_work_schedules_business_id", fields: [businessId], references: [id], onDelete: Cascade)
+  shift       Shift                @relation(fields: [shiftId], references: [id], onDelete: Restrict)
+  assignments ScheduleAssignment[]
+
+  @@index([businessId, startDate], map: "idx_hr_work_schedules_tenant_start")
+  @@map("hr_work_schedules")
+}
+
+model ScheduleAssignment {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId String   @map("business_id") @db.Uuid
+  scheduleId String   @map("schedule_id") @db.Uuid
+  employeeId String   @map("employee_id") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  business  Business     @relation("hr_schedule_assignments_business_id", fields: [businessId], references: [id], onDelete: Cascade)
+  schedule  WorkSchedule @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
+  employee  Employee     @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@unique([scheduleId, employeeId], map: "uq_hr_schedule_assignments_pair")
+  @@index([businessId, employeeId], map: "idx_hr_schedule_assignments_tenant_employee")
+  @@map("hr_schedule_assignments")
+}
+
+model PayrollSetting {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId      String    @unique(map: "uq_hr_payroll_settings_business") @map("business_id") @db.Uuid
+  startDayOfMonth Int       @default(1) @map("start_day_of_month")
+  hasCommission   Boolean   @default(false) @map("has_commission")
+  paidHolidayIds  Json      @default("[]") @map("paid_holiday_ids")
+  periodType      String    @default("MONTH") @map("period_type")
+  fromDate        DateTime? @map("from_date") @db.Date
+  toDate          DateTime? @map("to_date") @db.Date
+  applyToAll      Boolean   @default(true) @map("apply_to_all")
+  employeeIds     Json      @default("[]") @map("employee_ids")
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  business Business @relation("hr_payroll_settings_business_id", fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@map("hr_payroll_settings")
+}
+
+model SalaryTemplate {
+  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId       String   @map("business_id") @db.Uuid
+  name             String   @db.VarChar(150)
+  periodType       String   @default("MONTH") @map("period_type")
+  periodStartDay   Int?     @map("period_start_day")
+  periodEndDay     Int?     @map("period_end_day")
+  customFrom       DateTime? @map("custom_from") @db.Date
+  customTo         DateTime? @map("custom_to") @db.Date
+  commissionEnabled Boolean  @default(false) @map("commission_enabled")
+  commissionType   String?  @map("commission_type")
+  revenueMode      String?  @map("revenue_mode")
+  minRevenue       Decimal? @map("min_revenue") @db.Decimal(14, 2)
+  commissionTiers  Json     @default("[]") @map("commission_tiers")
+  note             String?  @db.Text
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  business  Business         @relation("hr_salary_templates_business_id", fields: [businessId], references: [id], onDelete: Cascade)
+  salaries EmployeeSalary[]
+
+  @@unique([businessId, name], map: "uq_hr_salary_templates_tenant_name")
+  @@map("hr_salary_templates")
+}
+
+model EmployeeSalary {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId    String    @map("business_id") @db.Uuid
+  employeeId    String    @unique(map: "uq_hr_employee_salaries_employee") @map("employee_id") @db.Uuid
+  templateId    String?   @map("template_id") @db.Uuid
+  paymentType   String    @map("payment_type") @db.VarChar(20)
+  rate          Decimal   @db.Decimal(14, 2)
+  allowanceIds  Json      @default("[]") @map("allowance_ids")
+  deductionIds  Json      @default("[]") @map("deduction_ids")
+  effectiveFrom DateTime  @map("effective_from") @db.Date
+  note          String?   @db.Text
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  business  Business        @relation("hr_employee_salaries_business_id", fields: [businessId], references: [id], onDelete: Cascade)
+  employee  Employee        @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  template SalaryTemplate? @relation(fields: [templateId], references: [id], onDelete: SetNull)
+
+  @@unique([businessId, employeeId], map: "uq_hr_employee_salaries_tenant_employee")
+  @@map("hr_employee_salaries")
+}
+
+model Allowance {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId String   @map("business_id") @db.Uuid
+  name       String   @db.VarChar(150)
+  amountType String   @default("AMOUNT") @map("amount_type") @db.VarChar(10)
+  amount     Decimal  @db.Decimal(14, 2)
+  applyMode  String   @default("FIXED") @map("apply_mode") @db.VarChar(10)
+  isActive   Boolean  @default(true) @map("is_active")
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  business Business @relation("hr_allowances_business_id", fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@unique([businessId, name], map: "uq_hr_allowances_tenant_name")
+  @@map("hr_allowances")
+}
+
+model Deduction {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId     String   @map("business_id") @db.Uuid
+  name           String   @db.VarChar(150)
+  amountType     String   @default("AMOUNT") @map("amount_type") @db.VarChar(10)
+  amount         Decimal  @db.Decimal(14, 2)
+  reasonType     String   @default("FIXED") @map("reason_type") @db.VarChar(10)
+  conditionType  String   @default("ONCE") @map("condition_type") @db.VarChar(15)
+  intervalMinutes Int?    @map("interval_minutes")
+  isActive       Boolean  @default(true) @map("is_active")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  business Business @relation("hr_deductions_business_id", fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@unique([businessId, name], map: "uq_hr_deductions_tenant_name")
+  @@map("hr_deductions")
+}
+
+model PayrollPayment {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId String   @map("business_id") @db.Uuid
+  employeeId String   @map("employee_id") @db.Uuid
+  amount     Decimal  @db.Decimal(14, 2)
+  paidAt     DateTime @map("paid_at") @db.Date
+  note       String?  @db.Text
+  createdBy  String   @map("created_by") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  business Business @relation("hr_payroll_payments_business_id", fields: [businessId], references: [id], onDelete: Cascade)
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  creator  User     @relation("hr_payroll_payments_creator", fields: [createdBy], references: [id], onDelete: Restrict)
+
+  @@index([businessId, employeeId, paidAt], map: "idx_hr_payroll_payments_tenant_employee")
+  @@map("hr_payroll_payments")
+}
+
+model EmployeeDebt {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId String   @map("business_id") @db.Uuid
+  employeeId String   @map("employee_id") @db.Uuid
+  amount     Decimal  @db.Decimal(14, 2)
+  direction  String   @db.VarChar(10)
+  category   String   @db.VarChar(50)
+  note       String?  @db.Text
+  createdBy  String   @map("created_by") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  business Business @relation("hr_employee_debts_business_id", fields: [businessId], references: [id], onDelete: Cascade)
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  creator  User     @relation("hr_employee_debts_creator", fields: [createdBy], references: [id], onDelete: Restrict)
+
+  @@index([businessId, employeeId, createdAt], map: "idx_hr_employee_debts_tenant_employee")
+  @@map("hr_employee_debts")
+}
+
+model DeductionEvent {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId String   @map("business_id") @db.Uuid
+  employeeId String   @map("employee_id") @db.Uuid
+  deductionId String? @map("deduction_id") @db.Uuid
+  reasonType String   @map("reason_type") @db.VarChar(10)
+  amount     Decimal  @db.Decimal(14, 2)
+  minutes    Int?     @map("minutes")
+  happenedAt DateTime @map("happened_at") @db.Date
+  note       String?  @db.Text
+  createdBy  String   @map("created_by") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  business  Business  @relation("hr_deduction_events_business_id", fields: [businessId], references: [id], onDelete: Cascade)
+  employee  Employee  @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  creator   User      @relation("hr_deduction_events_creator", fields: [createdBy], references: [id], onDelete: Restrict)
+
+  @@index([businessId, employeeId, happenedAt], map: "idx_hr_deduction_events_tenant_employee")
+  @@map("hr_deduction_events")
+}
 
 enum StockTransactionType {
   OPENING_STOCK

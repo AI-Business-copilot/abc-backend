@@ -5,6 +5,9 @@ export const RESERVED_BUSINESS_ROLE_PERMISSION_CODES = new Set([
   "invitations.manage",
   "business.memberships.manage",
   "business.audit.read",
+  "attendance.manage",
+  "payroll.manage",
+  "payroll.read",
   "inventory.audit.approve_item",
   "inventory.scrap.approve",
 ]);
