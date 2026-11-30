@@ -30,6 +30,8 @@ export interface LotItemShelfCell {
 interface LotItemRow {
   id: string;
   variantId: string;
+  /** The code printed on the label of the goods, like LI-2026-00001. */
+  barcode: string | null;
   manufacturingDate: Date | null;
   expirationDate: Date;
   status: string;
@@ -47,6 +49,8 @@ export interface LotItemWithStatus {
   id: string;
   lotId: string;
   lotNumber: string;
+  /** The code printed on the label of the goods, like LI-2026-00001. */
+  barcode: string | null;
   variantId: string;
   manufacturingDate: Date | null;
   expirationDate: Date;
@@ -114,6 +118,38 @@ export interface ExpiringLotsResult {
   summary: Record<string, number>;
 }
 
+/**
+ * The lot item a scanned label points at.
+ *
+ * It holds everything the row editor needs to fill one audit row: the SKU, the product, the
+ * dates and the stock on hand. The barcode sits on the lot item, so a scan names one row with
+ * no need to pick a SKU by hand.
+ */
+export interface ScannedLotItem {
+  /** The lot item id, which is what an audit row points at. */
+  lotItemId: string;
+  barcode: string | null;
+  lotId: string;
+  lotNumber: string;
+  variantId: string;
+  sku: string;
+  variantBarcode: string | null;
+  attributeText: string;
+  productId: string;
+  productName: string;
+  productImageUrl: string | null;
+  hasLotTracking: boolean;
+  manufacturingDate: Date | null;
+  expirationDate: Date;
+  onHand: number;
+  dbStatus: string;
+  effectiveStatus: string;
+  isScrapped: boolean;
+  isQuarantined: boolean;
+  /** True when a scrap order still blocks the lot from being counted. */
+  hasOpenScrapOrder: boolean;
+}
+
 export class LotService {
   constructor(private lotStatusService: LotStatusService) { }
 
@@ -134,6 +170,7 @@ export class LotService {
       id: item.id,
       lotId: item.lot.id,
       lotNumber: item.lot.lotNumber,
+      barcode: item.barcode,
       variantId: item.variantId,
       manufacturingDate: item.manufacturingDate,
       expirationDate: item.expirationDate,
@@ -158,6 +195,7 @@ export class LotService {
     return {
       id: true,
       variantId: true,
+      barcode: true,
       manufacturingDate: true,
       expirationDate: true,
       status: true,
@@ -612,104 +650,6 @@ export class LotService {
   }
 
   /**
-   * Staff pull a quantity of one product off the shelf, for a product that has no lot item.
-   * The quarantined quantity is recorded on the variant, the same way the lot flow records it on
-   * the lot item, so the goods can then be scrapped.
-   */
-  async quarantineVariant(
-    businessId: string,
-    variantId: string,
-    userId: string,
-    body: { quantity?: unknown; note?: unknown },
-  ): Promise<any> {
-    const quantity = Number(body.quantity);
-    if (!Number.isInteger(quantity) || quantity <= 0) {
-      throw new HttpError(400, 'quantity must be a whole number greater than 0.');
-    }
-
-    const note = typeof body.note === 'string' && body.note.trim() ? body.note.trim() : null;
-    if (note && note.length > 500) {
-      throw new HttpError(400, 'note must be 500 characters or fewer.');
-    }
-
-    return prisma.$transaction(async (tx) => {
-      const variant = await tx.productVariant.findUnique({ where: { id: variantId } });
-      if (!variant || variant.businessId !== businessId) {
-        throw new HttpError(404, 'Variant not found');
-      }
-
-      await assertVariantNotLockedForAudit(tx, businessId, variantId);
-
-      const pending = await tx.scrapOrder.count({
-        where: { businessId, variantId, lotItemId: null, status: 'PENDING' },
-      });
-      if (pending > 0) {
-        throw new HttpError(
-          409,
-          'This SKU has a scrap order waiting for review. Resolve it before changing the quarantine.',
-        );
-      }
-
-      const balances = await tx.inventoryBalance.aggregate({
-        where: { businessId, variantId, lotItemId: null },
-        _sum: { quantityOnHand: true, damagedQuantity: true },
-      });
-      const available = (balances._sum.quantityOnHand ?? 0) + (balances._sum.damagedQuantity ?? 0);
-
-      if (quantity > available) {
-        throw new HttpError(
-          409,
-          `Quarantine quantity ${quantity} is more than the ${available} unit(s) of this SKU.`,
-        );
-      }
-
-      // One quarantine row per variant: a second quarantine replaces the first.
-      return tx.variantQuarantine.upsert({
-        where: { businessId_variantId: { businessId, variantId } },
-        create: {
-          businessId,
-          variantId,
-          quarantineQty: quantity,
-          quarantinedAt: new Date(),
-          quarantinedBy: userId,
-          quarantineNote: note,
-        },
-        update: {
-          quarantineQty: quantity,
-          quarantinedAt: new Date(),
-          quarantinedBy: userId,
-          quarantineNote: note,
-          updatedAt: new Date(),
-        },
-        include: {
-          variant: { select: { id: true, sku: true, template: { select: { name: true } } } },
-        },
-      });
-    });
-  }
-
-  /** The variant-level quarantine of a SKU, or null when it is not quarantined. */
-  async getVariantQuarantine(businessId: string, variantId: string) {
-    const quarantine = await prisma.variantQuarantine.findFirst({
-      where: { businessId, variantId },
-      include: {
-        variant: { select: { id: true, sku: true, template: { select: { name: true } } } },
-      },
-    });
-    if (!quarantine) return null;
-    return {
-      id: quarantine.id,
-      variantId: quarantine.variantId,
-      sku: quarantine.variant.sku,
-      productName: quarantine.variant.template.name,
-      quarantineQty: quarantine.quarantineQty,
-      quarantinedAt: quarantine.quarantinedAt,
-      quarantinedBy: quarantine.quarantinedBy,
-      quarantineNote: quarantine.quarantineNote,
-    };
-  }
-
-  /**
    * Find all UNUSABLE lot items that should trigger notifications
    */
   async getUnusableLots(businessId: string): Promise<LotItemWithStatus[]> {
@@ -819,5 +759,87 @@ export class LotService {
         .join('; ');
       throw new HttpError(409, `These lots cannot be sold: ${detail}`);
     }
+  }
+
+  /**
+   * The lot item a scanned label points at.
+   *
+   * The barcode sits on the lot item and not on the batch, because the lot item is the unit a
+   * stock audit counts: an audit row points at a lot item id. So a scan names exactly one row,
+   * with no need to pick a SKU by hand.
+   *
+   * The code is read case-insensitively and with the spaces around it removed, because the
+   * staff type it or read it off a label by eye.
+   */
+  async findLotItemByBarcode(businessId: string, barcode: string): Promise<ScannedLotItem> {
+    const code = String(barcode ?? "").trim().toUpperCase();
+    if (!code) {
+      throw new HttpError(400, "Mã lô không hợp lệ.");
+    }
+
+    const item = await prisma.productLotItem.findFirst({
+      where: { businessId, barcode: { equals: code, mode: "insensitive" } },
+      select: {
+        id: true,
+        barcode: true,
+        manufacturingDate: true,
+        expirationDate: true,
+        status: true,
+        lot: { select: { id: true, lotNumber: true } },
+        variant: {
+          select: {
+            id: true,
+            sku: true,
+            barcode: true,
+            template: { select: { id: true, name: true, imageUrl: true, hasLotTracking: true } },
+            variantAttributeValues: {
+              select: { attributeValue: { select: { value: true } } },
+            },
+          },
+        },
+        inventoryBalances: { select: { quantityOnHand: true, damagedQuantity: true } },
+        // Only the orders that keep the lot out of an audit: one waiting for the Owner, and one
+        // the Owner rejected. An approved or closed order is settled, so the lot can be counted.
+        scrapOrders: {
+          where: { status: { in: ["PENDING", "REJECTED"] } },
+          select: { id: true, scrapCode: true, status: true },
+          orderBy: { createdAt: "desc" },
+          take: 1,
+        },
+      },
+    });
+
+    if (!item) {
+      throw new HttpError(404, "Không tìm thấy lô hàng với mã này.");
+    }
+
+    const effectiveStatus = this.lotStatusService.getEffectiveStatus(item.status, item.expirationDate);
+    const scrapOrder = item.scrapOrders[0] ?? null;
+
+    return {
+      lotItemId: item.id,
+      barcode: item.barcode,
+      lotId: item.lot.id,
+      lotNumber: item.lot.lotNumber,
+      variantId: item.variant.id,
+      sku: item.variant.sku,
+      variantBarcode: item.variant.barcode,
+      attributeText: item.variant.variantAttributeValues
+        .map((value) => value.attributeValue.value)
+        .join(" · "),
+      productId: item.variant.template.id,
+      productName: item.variant.template.name,
+      productImageUrl: item.variant.template.imageUrl,
+      hasLotTracking: Boolean(item.variant.template.hasLotTracking),
+      manufacturingDate: item.manufacturingDate,
+      expirationDate: item.expirationDate,
+      onHand: item.inventoryBalances.reduce((sum, balance) => sum + balance.quantityOnHand, 0),
+      dbStatus: item.status,
+      effectiveStatus,
+      isScrapped: effectiveStatus === "SCRAPPED",
+      isQuarantined: effectiveStatus === "QUARANTINED",
+      // A lot whose scrap decision is still open cannot be put into an audit.
+      hasOpenScrapOrder: scrapOrder !== null,
+    };
   }
 }

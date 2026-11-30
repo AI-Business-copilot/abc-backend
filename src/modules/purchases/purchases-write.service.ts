@@ -3,6 +3,8 @@ import { validateSupplierOrder } from "./supplier-order";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import { HttpError } from "../../shared/http/http-error";
+import { generateLotItemBarcode } from "../inventory/services/lot-code";
+
 import { money, object, orderInput, purchaseToday, receiptInput, purchaseAmount } from "./purchases.input";
 import { uuid } from "./purchases.query";
 import { recordSupplierPayment } from "./purchases-payments.service";
@@ -111,6 +113,11 @@ export class PurchasesWriteService {
                 businessId,
                 lotId: lot.id,
                 variantId: variant.id,
+                // The code printed on the label of the goods. It is set once, when the lot item
+                // is created, and never changes: a printed label must keep pointing at the row.
+                // The transaction is passed in, so a lot item created earlier in the same
+                // transaction is taken into account and no code is handed out twice.
+                barcode: await generateLotItemBarcode(businessId, tx),
                 expirationDate: line.expirationDate,
                 manufacturingDate: line.manufacturingDate,
               },

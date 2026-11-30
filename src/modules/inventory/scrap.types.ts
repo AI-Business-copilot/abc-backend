@@ -1,6 +1,16 @@
-// Types for the F08 disposal dossier (Thông tư 78/2014, amended by Thông tư 96/2015).
+// Types for the F08 disposal dossier (Nghị định 320/2025/NĐ-CP and Thông tư 20/2026/TT-BTC).
 // The dossier is the set of documents a business must keep to deduct a loss of expired or
 // damaged goods from its corporate income tax.
+
+/**
+ * The legal basis the dossier states. Nghị định 320/2025/NĐ-CP replaced Thông tư 78/2014 and
+ * Thông tư 96/2015 for the deductible loss of goods (Điều 9, khoản 2, điểm i7),
+ * Thông tư 20/2026/TT-BTC khoản 9 Điều 3 điểm g lists the documents the dossier must hold, and
+ * Thông tư 173/2013/TT-BTC lists the disposal methods.
+ */
+export const TAX_LEGISLATION =
+  "Nghị định 320/2025/NĐ-CP Điều 9 khoản 2 điểm i7; Thông tư 20/2026/TT-BTC khoản 9 Điều 3 điểm g; " +
+  "Thông tư 173/2013/TT-BTC Điều 4";
 
 /**
  * The cause of the loss as stated in the dossier. EXPIRED and DAMAGED_TRANSIT are the natural
@@ -10,9 +20,29 @@
 export const SCRAP_CAUSE_CODES = ["EXPIRED", "DAMAGED_TRANSIT", "QUALITY_FAIL", "OLD_STOCK"] as const;
 export type ScrapCauseCode = (typeof SCRAP_CAUSE_CODES)[number];
 
-/** How the goods were destroyed. */
-export const DISPOSAL_METHODS = ["INCINERATION", "BURIAL", "CHEMICAL", "CONTRACTOR"] as const;
+/**
+ * How the goods were destroyed. These are the methods the shop may pick.
+ *
+ * The list follows Điều 4 Thông tư 173/2013/TT-BTC: hủy đốt, hủy chôn, biện pháp cơ học và
+ * hình thức khác theo quy định pháp luật (vứt rác).
+ */
+export const DISPOSAL_METHODS = [
+  "INCINERATION",
+  "BURIAL",
+  "LANDFILL",
+  "MECHANICAL",
+] as const;
 export type DisposalMethod = (typeof DISPOSAL_METHODS)[number];
+
+/**
+ * The methods an order may still carry although the shop may no longer pick them. An order raised
+ * before a method was taken off the list keeps the method it was written with.
+ */
+export const LEGACY_DISPOSAL_METHODS = ["CHEMICAL", "CONTRACTOR"] as const;
+export type LegacyDisposalMethod = (typeof LEGACY_DISPOSAL_METHODS)[number];
+
+/** Every method an order may carry, the pickable ones and the ones that were taken off the list. */
+export type AnyDisposalMethod = DisposalMethod | LegacyDisposalMethod;
 
 /** Vietnamese labels, so the raw code never reaches the user. */
 export const scrapCauseCodeLabel: Record<ScrapCauseCode, string> = {
@@ -22,12 +52,23 @@ export const scrapCauseCodeLabel: Record<ScrapCauseCode, string> = {
   OLD_STOCK: "Tồn kho lâu ngày",
 };
 
-export const disposalMethodLabel: Record<DisposalMethod, string> = {
+export const disposalMethodLabel: Record<AnyDisposalMethod, string> = {
   INCINERATION: "Đốt cháy",
-  BURIAL: "Chôn lập",
-  CHEMICAL: "Hóa chất",
+  BURIAL: "Chôn lấp",
+  LANDFILL: "Vứt rác",
+  MECHANICAL: "Biện pháp cơ học",
+  CHEMICAL: "Sử dụng hóa chất",
   CONTRACTOR: "Thuê đơn vị tiêu hủy",
 };
+
+/**
+ * The label of the method an order carries. An order raised before a method was taken off the
+ * list keeps the method it was written with, so the raw code is shown instead of nothing.
+ */
+export function disposalMethodText(method: string | null | undefined): string {
+  if (!method) return "Chưa ghi nhận";
+  return disposalMethodLabel[method as AnyDisposalMethod] ?? method;
+}
 
 /** The minimum number of witnesses the council must have. */
 export const MIN_DISPOSAL_WITNESSES = 2;
@@ -66,7 +107,9 @@ export interface DisposalDossierReport {
   };
   step3_decision: {
     causeCode: ScrapCauseCode | null;
-    disposalMethod: DisposalMethod | null;
+    /** The method of the order. It may be one the shop can no longer pick, if the order was
+     * raised before that method was taken off the list. */
+    disposalMethod: AnyDisposalMethod | null;
     disposalLocation: string | null;
     approvedBy: string | null;
     approvedDate: string | null;
@@ -83,8 +126,14 @@ export interface DisposalDossierReport {
     bangKeXuatNhapTon: DossierLedgerLine[];
   };
   tax_fields: {
+    /** The tax code of the business that owns the order. Null when it was never recorded. */
+    businessTaxCode: string | null;
     totalLossValue: number;
     compensatedAmount: number;
+    /** The provision already set aside for this loss. The whole amount is subtracted. */
+    provisionAmount: number;
+    /** The loss that may be written off for tax: the loss, minus the compensation and the
+     * provision that was already deducted before. */
     deductibleLoss: number;
     taxLegislation: string;
   };

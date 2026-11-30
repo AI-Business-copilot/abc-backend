@@ -16,6 +16,8 @@ model Business {
   phone        String    @db.VarChar(20)
   address      String?   @db.Text
   industryType String    @map("industry_type") @db.VarChar(50)
+  /// The tax code of the business, as it is printed on the disposal dossier for the tax file.
+  taxCode       String?   @map("tax_code") @db.VarChar(30)
   status       String    @default("ACTIVE") @db.VarChar(20)
   createdAt    DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
   assistantOpenaiEnabled Boolean @default(false) @map("assistant_openai_enabled")
@@ -589,6 +591,8 @@ model ProductLotItem {
   businessId        String    @map("business_id") @db.Uuid
   lotId             String    @map("lot_id") @db.Uuid
   variantId         String    @map("variant_id") @db.Uuid
+  /// The scannable code printed on the label of this lot item. Unique per business.
+  barcode           String?   @map("barcode") @db.VarChar(100)
   manufacturingDate DateTime? @map("manufacturing_date") @db.Date
   expirationDate    DateTime  @map("expiration_date") @db.Date
   /// SQL CHECK (alert_days_before >= 0); can ap dung bang SQL rieng.
@@ -627,6 +631,7 @@ model ProductLotItem {
   @@index([businessId, variantId], map: "idx_product_lot_items_business_variant")
   @@index([lotId], map: "idx_product_lot_items_lot")
   @@index([businessId, shelfCellId], map: "idx_product_lot_items_business_shelf_cell")
+  @@unique([businessId, barcode], map: "uq_product_lot_item_barcode")
   @@map("product_lot_items")
 }
 
@@ -1353,21 +1358,30 @@ model ScrapOrder {
   cancelledBy         String?   @map("cancelled_by") @db.Uuid
   cancelledAt         DateTime? @map("cancelled_at") @db.Timestamptz(6)
   cancelledNote       String?   @map("cancelled_note") @db.VarChar(500)
-  /// The cause of the loss as stated in the disposal dossier (Thông tư 78/2014).
+  /// The cause of the loss as stated in the disposal dossier (Nghị định 320/2025/NĐ-CP).
   /// SQL CHECK (cause_code IN ('EXPIRED', 'DAMAGED_TRANSIT', 'QUALITY_FAIL', 'OLD_STOCK')).
   causeCode           String?   @map("cause_code") @db.VarChar(50)
   /// Reimbursement received from an insurer or a third party. Only the part of the loss that was
-  /// not compensated may be deducted for corporate income tax (Thông tư 96/2015 sửa đổi TT 78/2014).
+  /// not compensated may be deducted for corporate income tax (Nghị định 320/2025/NĐ-CP Điều 9
+  /// khoản 2 điểm i7).
   compensatedAmount   Decimal?  @default(0) @map("compensated_amount") @db.Decimal(12, 2)
   /// The day the goods were physically destroyed. Written when the disposal minutes are confirmed.
   disposalDate        DateTime? @map("disposal_date") @db.Timestamptz(6)
   /// How the goods were destroyed.
-  /// SQL CHECK (disposal_method IN ('INCINERATION', 'BURIAL', 'CHEMICAL', 'CONTRACTOR')).
+  /// SQL CHECK (disposal_method IN ('INCINERATION', 'BURIAL', 'LANDFILL', 'MECHANICAL', 'CHEMICAL', 'CONTRACTOR')).
+  /// CHEMICAL and CONTRACTOR are kept for the orders that were written with them; the server refuses
+  /// them on new requests.
   disposalMethod      String?   @map("disposal_method") @db.VarChar(100)
-  /// Where the goods were destroyed. Required when the method is CONTRACTOR.
+  /// Where the goods were destroyed.
   disposalLocation    String?   @map("disposal_location") @db.VarChar(255)
+  /// The code of the label the staff scanned when the order was raised, like LI-2026-00001.
+  /// Null for orders raised before this column existed, which are approved without a scan.
+  scannedBarcode      String?   @map("scanned_barcode") @db.VarChar(100)
   /// The members of the disposal council, separated by commas. At least two are needed.
   witnessNames        String?   @map("witness_names") @db.VarChar(500)
+  /// The provision already set aside for this loss. The whole amount is subtracted from the
+  /// deductible loss (Nghị định 320/2025/NĐ-CP Điều 9 khoản 2 điểm i7).
+  provisionAmount     Decimal?  @default(0) @map("provision_amount") @db.Decimal(12, 2)
 
   business        Business          @relation("scrap_orders_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   variant         ProductVariant    @relation("scrap_orders_variant_id", fields: [variantId], references: [id], onDelete: Restrict, onUpdate: NoAction)

@@ -45,9 +45,14 @@ const resetState = () => {
       variantId: VARIANT,
       status: "QUARANTINED",
       quarantineQty: 3,
-      expirationDate: new Date("2027-01-01T00:00:00Z"),
+      // The code printed on the label of this lot item.
+      barcode: "LI-2026-00001",
+      // The lot is expired, so it can be scrapped: F08 only scraps goods that cannot be sold.
+      expirationDate: new Date("2020-01-01T00:00:00Z"),
       variant: { id: VARIANT, costPrice: new Prisma.Decimal("10"), isLockedForAudit: false },
     },
+    // The lot item a scanned label points at. Null when no lot item carries that code.
+    scannedLotItem: { id: LOT_ITEM },
     order: {
       id: ORDER,
       businessId: BUSINESS,
@@ -56,6 +61,9 @@ const resetState = () => {
       scrapQty: 3,
       unitCost: new Prisma.Decimal("10"),
       scrapSource: "SELLABLE_STOCK",
+      // The label the staff scanned when the order was raised. Null for an order raised before
+      // the scan existed, which is approved without a scan.
+      scannedBarcode: null,
       status: "PENDING",
       createdBy: STAFF,
     },
@@ -128,6 +136,9 @@ const db = {
   productLotItem: {
     findFirst: async (args) => {
       calls.push(["lotItemFindFirst", args]);
+      // A lookup by barcode asks for the lot item a scanned label points at; a lookup by id asks
+      // for the lot item of the order.
+      if (args?.where?.barcode) return state.scannedLotItem ?? null;
       return state.lotItem;
     },
     findFirstOrThrow: async (args) => {
@@ -246,7 +257,7 @@ test("evidence photos must be one to ten real JPEG, PNG or WebP images", () => {
   );
 });
 
-test("only a staff member can open a scrap order for a quarantined lot", async () => {
+test("only a staff member can open a scrap order for an expired lot", async () => {
   await rejects(
     () => service.createScrapOrder(BUSINESS, ownerActor, { lotItemId: LOT_ITEM, ...dossier }, [{ buffer: jpeg }]),
     403,
@@ -257,7 +268,15 @@ test("only a staff member can open a scrap order for a quarantined lot", async (
     400,
   );
 
-  state.lotItem = { ...state.lotItem, status: "UNUSABLE" };
+  // A lot that still has shelf life is not expired, so it cannot be scrapped.
+  state.lotItem = { ...state.lotItem, status: "UNUSABLE", expirationDate: new Date("2027-01-01T00:00:00Z") };
+  await rejects(
+    () => service.createScrapOrder(BUSINESS, staffActor, { lotItemId: LOT_ITEM, ...dossier }, [{ buffer: jpeg }]),
+    409,
+  );
+
+  // A lot that was already scrapped has nothing left to scrap.
+  state.lotItem = { ...state.lotItem, status: "SCRAPPED", expirationDate: new Date("2020-01-01T00:00:00Z") };
   await rejects(
     () => service.createScrapOrder(BUSINESS, staffActor, { lotItemId: LOT_ITEM, ...dossier }, [{ buffer: jpeg }]),
     409,
@@ -270,38 +289,46 @@ test("only a staff member can open a scrap order for a quarantined lot", async (
   );
 });
 
-test("scrap creation checks the quantity, the source and the available stock", async () => {
-  const files = [{ buffer: jpeg }];
-  const base = { lotItemId: LOT_ITEM, ...dossier };
-
-  await rejects(() => service.createScrapOrder(BUSINESS, staffActor, { ...base, scrapQty: 4 }, files), 409);
-  await rejects(() => service.createScrapOrder(BUSINESS, staffActor, { ...base, scrapQty: 0 }, files), 400);
-  await rejects(() => service.createScrapOrder(BUSINESS, staffActor, { ...base, scrapQty: 1.5 }, files), 400);
+test("a product with no lot cannot be scrapped", async () => {
   await rejects(
-    () => service.createScrapOrder(BUSINESS, staffActor, { ...base, scrapSource: "SHELF" }, files),
+    () => service.createScrapOrder(BUSINESS, staffActor, { variantId: VARIANT, ...dossier }, [{ buffer: jpeg }]),
     400,
   );
+});
 
-  state.lotItem = { ...state.lotItem, quarantineQty: null };
-  await rejects(() => service.createScrapOrder(BUSINESS, staffActor, base, files), 400);
+test("the order always covers the whole stock of the lot item", async () => {
+  const files = [{ buffer: jpeg }];
+  const base = { lotItemId: LOT_ITEM, ...dossier };
+  // The last create call, so a second order in the same test is not confused with the first.
+  const lastOrder = () => {
+    const creates = calls.filter(([key]) => key === "orderCreate");
+    return creates[creates.length - 1][1].data;
+  };
 
-  state.lotItem = { ...state.lotItem, quarantineQty: 3 };
-  state.balance = { id: "balance-1", quantityOnHand: 1, damagedQuantity: 0 };
-  await rejects(() => service.createScrapOrder(BUSINESS, staffActor, { ...base, scrapQty: 2 }, files), 409);
+  // The server reads the balance, so the quantity is never stated by the staff member.
+  state.balance = { id: "balance-1", quantityOnHand: 10, damagedQuantity: 2 };
+  state.lastScrapCode = { scrapCode: "SCRAP-2026-00001" };
+  await service.createScrapOrder(BUSINESS, staffActor, base, files);
+  assert.equal(lastOrder().scrapQty, 12, "the whole stock of the lot item is scrapped");
+  // The lot still holds damaged goods, so the order is recorded as a loss of damaged stock.
+  assert.equal(lastOrder().scrapSource, "DAMAGED_STOCK");
 
-  state.balance = { id: "balance-1", quantityOnHand: 10, damagedQuantity: 1 };
-  await rejects(
-    () => service.createScrapOrder(BUSINESS, staffActor, { ...base, scrapQty: 2, scrapSource: "DAMAGED_STOCK" }, files),
-    409,
-  );
+  // A lot that holds nothing but sellable stock is recorded as sellable stock.
+  state.balance = { id: "balance-1", quantityOnHand: 10, damagedQuantity: 0 };
+  await service.createScrapOrder(BUSINESS, staffActor, base, files);
+  assert.equal(lastOrder().scrapQty, 10);
+  assert.equal(lastOrder().scrapSource, "SELLABLE_STOCK");
+
+  // A lot without any stock left has nothing to scrap.
+  state.balance = { id: "balance-1", quantityOnHand: 0, damagedQuantity: 0 };
+  await rejects(() => service.createScrapOrder(BUSINESS, staffActor, base, files), 409);
 
   state.balance = { id: "balance-1", quantityOnHand: 10, damagedQuantity: 2 };
   state.existingScrapOrder = { scrapCode: "SCRAP-TEST", status: "PENDING" };
-  await rejects(() => service.createScrapOrder(BUSINESS, staffActor, { ...base, scrapQty: 2 }, files), 409);
-  assert.equal(uploads.length, 0, "no photo is uploaded when the order cannot be created");
+  await rejects(() => service.createScrapOrder(BUSINESS, staffActor, base, files), 409);
 });
 
-test("a scrap order stores its photos, the quarantined quantity and a running code", async () => {
+test("a scrap order stores its photos and quarantines the whole lot", async () => {
   state.lastScrapCode = { scrapCode: "SCRAP-2026-00001" };
 
   const created = await service.createScrapOrder(
@@ -314,11 +341,12 @@ test("a scrap order stores its photos, the quarantined quantity and a running co
   const data = call("orderCreate")[1].data;
   assert.equal(data.businessId, BUSINESS);
   assert.equal(data.variantId, VARIANT);
-  assert.equal(data.scrapQty, 3, "the quarantined quantity is the default");
+  // The balance holds 10 sellable and 2 damaged units, and the order covers all of them.
+  assert.equal(data.scrapQty, 12);
   assert.equal(data.causeCode, "EXPIRED");
   // The reason follows the cause code, so the two can never disagree.
   assert.equal(data.scrapReason, "Hết hạn sử dụng");
-  assert.equal(data.scrapSource, "SELLABLE_STOCK");
+  assert.equal(data.scrapSource, "DAMAGED_STOCK");
   assert.equal(data.status, "PENDING");
   assert.equal(data.createdBy, STAFF);
   assert.equal(data.scrapCode, "SCRAP-2026-00002");
@@ -327,6 +355,63 @@ test("a scrap order stores its photos, the quarantined quantity and a running co
   assert.equal(data.images.create[0].mimeType, "image/jpeg");
   assert.equal(uploads.length, 2);
   assert.equal(created.id, ORDER);
+
+  // The lot goes into quarantine together with the order: the whole lot, not only the scrapped part.
+  const quarantine = call("lotItemUpdate")[1].data;
+  assert.equal(quarantine.status, "QUARANTINED");
+  assert.equal(quarantine.quarantineQty, 12, "the whole stock of the lot is quarantined");
+  assert.equal(quarantine.quarantinedBy, STAFF);
+});
+
+test("a scrap order is refused when the scanned label points at another lot", async () => {
+  // The label names another lot item, so the order is about other goods.
+  state.scannedLotItem = { id: "77777777-7777-4777-8777-777777777777" };
+  await rejects(
+    () => service.createScrapOrder(BUSINESS, staffActor, { lotItemId: LOT_ITEM, ...dossier, scannedBarcode: "LI-2026-00002" }, [{ buffer: jpeg }]),
+    409,
+  );
+  assert.equal(calls.some(([key]) => key === "orderCreate"), false, "no order is created");
+  assert.equal(uploads.length, 0, "no photo is uploaded");
+
+  // No lot item of this business carries that code.
+  state.scannedLotItem = null;
+  await rejects(
+    () => service.createScrapOrder(BUSINESS, staffActor, { lotItemId: LOT_ITEM, ...dossier, scannedBarcode: "LI-2026-99999" }, [{ buffer: jpeg }]),
+    404,
+  );
+  assert.equal(calls.some(([key]) => key === "orderCreate"), false, "no order is created");
+});
+
+test("a scrap order keeps the scanned label and the approval checks it again", async () => {
+  state.lastScrapCode = { scrapCode: "SCRAP-2026-00001" };
+
+  await service.createScrapOrder(
+    BUSINESS,
+    staffActor,
+    { lotItemId: LOT_ITEM, ...dossier, scannedBarcode: "li-2026-00001" },
+    [{ buffer: jpeg }],
+  );
+
+  const data = call("orderCreate")[1].data;
+  assert.equal(data.scannedBarcode, "LI-2026-00001", "the code is stored as it is read on the label");
+
+  // The approval checks the label again: a lot item whose code changed stops the approval.
+  state.order = { ...state.order, scannedBarcode: "LI-2026-00001" };
+  state.lotItem = { ...state.lotItem, barcode: "LI-2026-00009" };
+  await rejects(() => service.approveScrapOrder(BUSINESS, ownerActor, ORDER, { reviewedImageIds: [IMAGE_1] }), 409);
+  assert.equal(calls.some(([key]) => key === "ledgerCreate"), false);
+
+  state.lotItem = { ...state.lotItem, barcode: "LI-2026-00001" };
+  await service.approveScrapOrder(BUSINESS, ownerActor, ORDER, { reviewedImageIds: [IMAGE_1] });
+  assert.equal(call("orderUpdate")[1].data.status, "COMPLETED");
+});
+
+test("an order raised before the label scan is approved as it is", async () => {
+  state.order = { ...state.order, scannedBarcode: null };
+
+  await service.approveScrapOrder(BUSINESS, ownerActor, ORDER, { reviewedImageIds: [IMAGE_1] });
+
+  assert.equal(call("orderUpdate")[1].data.status, "COMPLETED");
 });
 
 test("scrap approval needs an owner, the reviewed photos and a quarantined lot", async () => {
@@ -356,12 +441,17 @@ test("scrap approval needs an owner, the reviewed photos and a quarantined lot",
   assert.equal(calls.some(([key]) => key === "ledgerCreate"), false);
 });
 
-test("approval reduces sellable stock and scraps a lot left with nothing", async () => {
+test("approval writes off the damaged goods first and scraps a lot left with nothing", async () => {
   const result = await service.approveScrapOrder(BUSINESS, ownerActor, ORDER, { reviewedImageIds: [IMAGE_1] });
 
-  const reduction = call("balanceUpdateMany")[1];
-  assert.equal(reduction.where.quantityOnHand.gte, 3);
-  assert.equal(reduction.data.quantityOnHand.decrement, 3);
+  // The order covers 3 units, the balance holds 2 damaged and 10 sellable ones: the damaged
+  // goods go first, the rest comes off the sellable stock.
+  const reductions = calls.filter(([key]) => key === "balanceUpdateMany").map(([, args]) => args);
+  assert.equal(reductions.length, 2, "the write-off spans both pools");
+  assert.equal(reductions[0].data.damagedQuantity.decrement, 2);
+  assert.equal(reductions[0].where.damagedQuantity.gte, 2);
+  assert.equal(reductions[1].data.quantityOnHand.decrement, 1);
+  assert.equal(reductions[1].where.quantityOnHand.gte, 1);
 
   const ledger = call("ledgerCreate")[1].data;
   assert.equal(ledger.transactionType, "SCRAP_DISPOSAL");
@@ -430,6 +520,13 @@ test("rejection records a known reason code and only accepts a pending order", a
   assert.equal(data.rejectedBy, OWNER);
   assert.equal(data.rejectionReasonCode, "PHOTO_UNCLEAR");
   assert.equal(data.rejectionNote, "Ảnh mờ");
+});
+
+test("the quantity of a pending order can no longer be changed", async () => {
+  await rejects(() => service.updateScrapOrder(BUSINESS, staffActor, ORDER, { scrapQty: 5 }), 400);
+  await rejects(() => service.updateScrapOrder(BUSINESS, ownerActor, ORDER, { scrapQty: 5 }), 403);
+  await rejects(() => service.updateScrapOrder(BUSINESS, staffActor, ORDER, {}), 400);
+  assert.equal(calls.some(([key]) => key === "orderUpdate"), false, "no order is changed");
 });
 
 test("scrap statistics count only approved orders as a loss", async () => {

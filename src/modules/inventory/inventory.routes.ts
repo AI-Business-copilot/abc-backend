@@ -80,6 +80,9 @@ router.patch("/audits/:id/apply", requirePermission("inventory.audit.apply"), co
 
 // F08: Lot Tracking & Scrap Management endpoints
 router.get("/lots/expiring", requirePermission("inventory.lot.read"), controller.getExpiringLots.bind(controller));
+// F07: the lot item a scanned label points at. The code sits on the lot item, so a scan names
+// exactly one audit row. The path is under /lot-items so it cannot be caught by /lots/:id.
+router.get("/lot-items/barcode/:barcode", requirePermission("inventory.read"), controller.getLotItemByBarcode.bind(controller));
 router.get("/lots/:id", requirePermission("inventory.lot.read"), controller.getLot.bind(controller));
 router.post("/lots/:lotId/items/:itemId/quarantine", requirePermission("inventory.scrap.create"), controller.quarantineLot.bind(controller));
 
@@ -100,10 +103,6 @@ router.patch(
   controller.assignLotItemShelf.bind(controller),
 );
 
-// F08: a product with no lot item keeps its quarantine on the variant.
-router.get("/variants/:variantId/quarantine", requirePermission("inventory.lot.read"), controller.getVariantQuarantine.bind(controller));
-router.post("/variants/:variantId/quarantine", requirePermission("inventory.scrap.create"), controller.quarantineVariant.bind(controller));
-
 router.post(
   "/scrap-orders",
   requirePermission("inventory.scrap.create"),
@@ -120,7 +119,7 @@ router.patch("/scrap-orders/:id/reject", requirePermission("inventory.scrap.appr
 router.patch("/scrap-orders/:id/cancel", requirePermission("inventory.scrap.approve"), controller.cancelScrapOrder.bind(controller));
 router.get("/scrap-statistics", requirePermission("inventory.lot.read"), controller.getScrapStatistics.bind(controller));
 
-// F08: the disposal dossier for the tax file (Thông tư 78/2014, amended by Thông tư 96/2015).
+// F08: the disposal dossier for the tax file (Nghị định 320/2025/NĐ-CP).
 router.patch("/scrap-orders/:id/dossier", requirePermission("inventory.scrap.create"), controller.recordScrapDossier.bind(controller));
 router.patch("/scrap-orders/:id/confirm-disposal", requirePermission("inventory.scrap.approve"), controller.confirmScrapDisposal.bind(controller));
 router.get("/scrap-orders/:id/dossier-report", requirePermission("inventory.lot.read"), controller.getScrapDossierReport.bind(controller));

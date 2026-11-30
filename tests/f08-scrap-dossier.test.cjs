@@ -1,4 +1,4 @@
-// F08: the disposal dossier (Thông tư 78/2014, amended by Thông tư 96/2015) and the POS fix
+// F08: the disposal dossier (Nghị định 320/2025/NĐ-CP) and the POS fix
 // that keeps quarantined goods off the shelf.
 
 const assert = require("node:assert/strict");
@@ -52,7 +52,7 @@ const resetState = () => {
         quarantineQty: null,
         lot: { id: "lot-1", lotNumber: "LOT-2026-01" },
       },
-      business: { name: "Công ty ABC", address: "123 Lê Lợi, Quận 1", industryType: "COSMETICS" },
+      business: { name: "Công ty ABC", address: "123 Lê Lợi, Quận 1", industryType: "COSMETICS", taxCode: "0301234567" },
       createdByUser: { id: STAFF, fullName: "Nguyễn Văn A", email: "a@example.com" },
       approvedByUser: null,
       rejectedByUser: null,
@@ -155,6 +155,7 @@ const service = new ScrapService();
 beforeEach(resetState);
 
 const call = (name) => calls.find(([key]) => key === name);
+const lastCall = (name) => calls.filter(([key]) => key === name).pop();
 const rejects = (fn, statusCode) =>
   assert.rejects(fn, (err) => {
     assert.equal(err.statusCode, statusCode, `expected ${statusCode}, got ${err.statusCode}: ${err.message}`);
@@ -197,9 +198,22 @@ test("the recovered amount stays between zero and the loss it comes from", async
   assert.equal(call("orderUpdate")[1].data.compensatedAmount.toFixed(2), "12.50");
 });
 
-test("a contractor needs an address, and only a pending order can still be completed", async () => {
+test("the disposal methods of Thông tư 173/2013 are accepted, and only a pending order can still be completed", async () => {
+  // Điều 4 Thông tư 173/2013/TT-BTC lists the methods the shop may pick again.
+  for (const method of ["INCINERATION", "BURIAL", "LANDFILL", "MECHANICAL"]) {
+    await service.recordDisposalDossier(BUSINESS, staffActor, ORDER, { disposalMethod: method });
+    assert.equal(lastCall("orderUpdate")[1].data.disposalMethod, method);
+  }
+  // The methods that were taken off the list are refused on any new request.
+  for (const method of ["CHEMICAL", "CONTRACTOR"]) {
+    await rejects(
+      () => service.recordDisposalDossier(BUSINESS, staffActor, ORDER, { disposalMethod: method }),
+      400,
+    );
+  }
+  // A method the law does not know is still refused.
   await rejects(
-    () => service.recordDisposalDossier(BUSINESS, staffActor, ORDER, { disposalMethod: "CONTRACTOR" }),
+    () => service.recordDisposalDossier(BUSINESS, staffActor, ORDER, { disposalMethod: "BURN" }),
     400,
   );
 
@@ -301,8 +315,26 @@ test("the dossier report carries the six steps, the bảng kê and the deductibl
   assert.equal(report.tax_fields.totalLossValue, 30);
   assert.equal(report.tax_fields.compensatedAmount, 10);
   assert.equal(report.tax_fields.deductibleLoss, 20);
+  assert.equal(report.tax_fields.businessTaxCode, "0301234567");
+  assert.equal(report.tax_fields.provisionAmount, 0);
 });
 
 test("the dossier report is only written for an approved order", async () => {
   await rejects(() => service.generateDossierReport(BUSINESS, ORDER), 409);
+});
+
+test("the tax fields decide what may be written off, and the provision cannot be negative", async () => {
+  await rejects(
+    () => service.recordDisposalDossier(BUSINESS, staffActor, ORDER, { provisionAmount: -5 }),
+    400,
+  );
+
+  state.order.status = "COMPLETED";
+  state.order.totalLossValue = new Prisma.Decimal("30");
+  state.order.compensatedAmount = new Prisma.Decimal("0");
+  state.order.provisionAmount = new Prisma.Decimal("10");
+
+  const report = await service.generateDossierReport(BUSINESS, ORDER);
+  // 30 - 0 - 10 = 20: the provision that was already deducted before cannot be deducted again.
+  assert.equal(report.tax_fields.deductibleLoss, 20);
 });
