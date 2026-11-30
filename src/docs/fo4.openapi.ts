@@ -42,8 +42,10 @@ export function createFo4Document() {
   for (const name of ["Login", "Session", "Error", "Pagination", "ShiftInput", "Shift"]) schemas[name] = base.components.schemas[name];
   const customer = "02. Khách hàng", shift = "03. Ca bán hàng", order = "04. Đơn bán", payment = "05. Xác nhận thanh toán";
   Object.assign(schemas, {
-    CustomerInput: object({ name: { ...text(150), example: "Khách F04" }, phone: { ...text(20), example: "0901234567" } }, ["name", "phone"]),
-    Customer: object({ id: uuid, name: text(150), phone: text(20), businessId: uuid }),
+    CustomerInput: object({ name: { ...text(150), example: "Khách F04" }, phone: { ...text(20), example: "0901234567" }, code: { ...text(50), description: "Mã khách hàng, để trống khi chưa gán." }, address: text(255), note: { type: "string", maxLength: 1000 }, avatarUrl: { type: "string", maxLength: 1000 } }, ["name", "phone"]),
+    Customer: object({ id: uuid, name: text(150), phone: text(20), businessId: uuid, code: { type: "string", nullable: true }, address: { type: "string", nullable: true }, note: { type: "string", nullable: true }, avatarUrl: { type: "string", nullable: true }, createdAt: { type: "string", format: "date-time", nullable: true }, updatedAt: { type: "string", format: "date-time", nullable: true } }),
+    CustomerDebt: object({ id: uuid, code: text(50), createdAt: { type: "string", format: "date-time" }, totalAmount: money, paidAmount: money, remainingAmount: money }),
+    CustomerDebts: object({ items: { type: "array", items: ref("CustomerDebt") } }),
     OrderInput: object({ orderCode: { ...text(50), example: "POS-F04-001" }, shiftId: uuid, customerId: uuid, items: { type: "array", minItems: 1, maxItems: 500, items: object({ variantId: uuid, quantity: { type: "integer", minimum: 1, maximum: 2147483647 } }, ["variantId", "quantity"]) } }, ["orderCode", "items"]),
     PromotionPreviewInput: object({ items: { type: "array", minItems: 1, maxItems: 500, items: object({ variantId: uuid, quantity: { type: "integer", minimum: 1, maximum: 2147483647 } }, ["variantId", "quantity"]) } }, ["items"]),
     PromotionPreview: object({ totalGrossAmount: money, discountAmount: money, totalNetAmount: money, promotion: { type: "object", nullable: true, properties: { id: uuid, name: text(150) } }, lineDiscounts: { type: "object", additionalProperties: money } }),
@@ -74,6 +76,8 @@ export function createFo4Document() {
     paths: {
       ...prepare,
       "/sales/customers": { get: op("fo4Customers", customer, "Tìm khách hàng", ref("Customers"), { parameters: paging }), post: op("fo4CreateCustomer", customer, "Tạo khách hàng (tùy chọn)", ref("Customer"), { input: "CustomerInput", write: true, status: 201 }) },
+      "/sales/customers/{id}": { get: op("fo4Customer", customer, "Chi tiết khách hàng", ref("Customer"), { parameters: id }), patch: op("fo4UpdateCustomer", customer, "Cập nhật hồ sơ khách hàng", ref("Customer"), { input: "CustomerInput", parameters: id, write: true }) },
+      "/sales/customers/{id}/debt": { get: op("fo4CustomerDebt", customer, "Công nợ từng hóa đơn của khách hàng", ref("CustomerDebts"), { parameters: [...id, query("from", { type: "string", format: "date" }), query("to", { type: "string", format: "date" })] }) },
       "/sales/cash-shifts/current": { get: op("fo4CurrentShift", shift, "Ca OPEN của chính người thao tác hoặc null", { ...ref("Shift"), nullable: true }) },
       "/sales/cash-shifts": { post: op("fo4OpenShift", shift, "Mở ca hoặc dùng lại ca OPEN hiện có", ref("Shift"), { input: "ShiftInput", write: true }) },
       "/sales/orders/promotion-preview": { post: op("fo4PromotionPreview", order, "Xem trước giá trị đơn và khuyến mãi tự động phù hợp nhất", ref("PromotionPreview"), { input: "PromotionPreviewInput" }) },

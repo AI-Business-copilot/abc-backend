@@ -11,9 +11,9 @@ const { createFo4Document } = require('../src/docs/fo4.openapi.ts');
 test('F04 documents every sales route and contains only F04 preparation and sales paths', () => {
   const spec = createFo4Document();
   const source = fs.readFileSync(require.resolve('../src/modules/sales/sales.routes.ts'), 'utf8');
-  const actual = [...source.matchAll(/router\.(get|post)\("([^"]+)"/g)].map(([, method, path]) => `${method} /sales${path.replace(/:id/g, '{id}')}`).sort();
+  const actual = [...source.matchAll(/router\.(get|post|patch)\("([^"]+)"/g)].map(([, method, path]) => `${method} /sales${path.replace(/:id/g, '{id}')}`).sort();
   const documented = Object.entries(spec.paths).filter(([path]) => path.startsWith('/sales/')).flatMap(([path, ops]) => Object.keys(ops).map(method => `${method} ${path}`)).sort();
-  assert.equal(actual.length, 10); assert.deepEqual(documented, actual);
+  assert.equal(actual.length, 13); assert.deepEqual(documented, actual);
   assert.ok(Object.keys(spec.paths).every(path => /^\/(sales\/|auth\/|inventory\/|health$)/.test(path)));
   for (const [, name] of JSON.stringify(spec).matchAll(/"\$ref":"#\/components\/schemas\/([^"]+)"/g)) assert.ok(spec.components.schemas[name], name);
   assert.deepEqual(spec.security, [{ bearerAuth: [] }]);

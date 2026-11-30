@@ -485,7 +485,13 @@ model Customer {
   businessId String    @map("business_id") @db.Uuid
   name       String    @db.VarChar(150)
   phone      String    @db.VarChar(20)
+  /// Ma khach hang do cua hang tu gan; de trong thi mobile hien ma suy tu id.
+  code       String?   @db.VarChar(50)
+  address    String?   @db.VarChar(255)
+  note       String?   @db.Text
+  avatarUrl  String?   @map("avatar_url") @db.Text
   createdAt  DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime? @default(now()) @map("updated_at") @db.Timestamptz(6)
 
   business Business @relation("customers_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   orders   Order[]  @relation("orders_customer_id")

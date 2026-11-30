@@ -1,7 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import { HttpError } from "../../shared/http/http-error";
-import { money, object, quantity, requiredText } from "../purchases/purchases.input";
+import { date, money, object, quantity, requiredText } from "../purchases/purchases.input";
 import { filters, pagination, text, uuid } from "../purchases/purchases.query";
 import { actor, atomic } from "../purchases/purchases-transaction";
 import { promotionsService } from "../promotions/promotions.service";
@@ -9,6 +9,8 @@ import type { PromotionCartLine } from "../promotions/promotion-calculator";
 
 const include = { orderItems: { include: { lotItem: { include: { lot: true } }, variant: { select: { sku: true, template: { select: { id: true, name: true, categoryId: true } } } } } }, orderPayments: true, customer: true, cashier: { select: { id: true, fullName: true, email: true } } } as const;
 const zero = () => new Prisma.Decimal(0);
+const optionalText = (value: unknown, name: string, max: number) =>
+  value === undefined || value === null || value === "" ? null : requiredText(value, name, max);
 
 /** Sắp xếp danh sách hóa đơn. Giá trị mặc định giữ nguyên hành vi cũ: mới nhất trước. */
 const orderSorts: Record<string, Prisma.OrderOrderByWithRelationInput[]> = {
@@ -172,7 +174,78 @@ export class SalesService {
 
   async createCustomer(businessId: string, value: unknown) {
     const body = object(value);
-    return prisma.customer.create({ data: { businessId, name: requiredText(body.name, "name", 150), phone: requiredText(body.phone, "phone", 20) } });
+    return prisma.customer.create({ data: {
+      businessId,
+      name: requiredText(body.name, "name", 150),
+      phone: requiredText(body.phone, "phone", 20),
+      code: optionalText(body.code, "code", 50),
+      address: optionalText(body.address, "address", 255),
+      note: optionalText(body.note, "note", 1000),
+      avatarUrl: optionalText(body.avatarUrl, "avatarUrl", 1000),
+    } });
+  }
+
+  async getCustomer(businessId: string, value: string) {
+    const id = uuid(value, "customerId");
+    const customer = await prisma.customer.findFirst({ where: { id, businessId } });
+    if (!customer) throw new HttpError(404, "Customer not found.");
+    return customer;
+  }
+
+  async updateCustomer(businessId: string, value: string, input: unknown) {
+    const id = uuid(value, "customerId");
+    const body = object(input);
+    const customer = await prisma.customer.findFirst({ where: { id, businessId }, select: { id: true } });
+    if (!customer) throw new HttpError(404, "Customer not found.");
+    const data: Prisma.CustomerUpdateInput = { updatedAt: new Date() };
+    if (body.name !== undefined) data.name = requiredText(body.name, "name", 150);
+    if (body.phone !== undefined) data.phone = requiredText(body.phone, "phone", 20);
+    if (body.code !== undefined) data.code = optionalText(body.code, "code", 50);
+    if (body.address !== undefined) data.address = optionalText(body.address, "address", 255);
+    if (body.note !== undefined) data.note = optionalText(body.note, "note", 1000);
+    if (body.avatarUrl !== undefined) data.avatarUrl = optionalText(body.avatarUrl, "avatarUrl", 1000);
+    try {
+      return await prisma.customer.update({ where: { id }, data });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+        throw new HttpError(409, "Customer phone or code already exists in this business.");
+      }
+      throw error;
+    }
+  }
+
+  /// Cong no theo tung don: tong don - tong phieu thu. Moc ngay van theo UTC+7.
+  async getCustomerDebts(businessId: string, value: string, query: Record<string, unknown>) {
+    const id = uuid(value, "customerId");
+    const customer = await prisma.customer.findFirst({ where: { id, businessId }, select: { id: true } });
+    if (!customer) throw new HttpError(404, "Customer not found.");
+    const from = date(query.from, "from");
+    const to = date(query.to, "to");
+    const createdAt = from || to
+      ? {
+          ...(from ? { gte: new Date(from.getTime() - 7 * 3600_000) } : {}),
+          ...(to ? { lt: new Date(to.getTime() + 24 * 3600_000 - 7 * 3600_000) } : {}),
+        }
+      : undefined;
+    const orders = await prisma.order.findMany({
+      where: { businessId, customerId: id, status: "COMPLETED", createdAt },
+      include: { orderPayments: { select: { amount: true } } },
+      orderBy: [{ createdAt: "desc" }, { orderCode: "desc" }],
+      take: 500,
+    });
+    const items = orders.map((order) => {
+      const paid = order.orderPayments.reduce((sum, payment) => sum.plus(payment.amount), zero());
+      const remaining = order.totalNetAmount.minus(paid);
+      return {
+        id: order.id,
+        code: order.orderCode,
+        createdAt: (order.createdAt ?? new Date(0)).toISOString(),
+        totalAmount: order.totalNetAmount.toFixed(2),
+        paidAmount: paid.toFixed(2),
+        remainingAmount: remaining.greaterThan(zero()) ? remaining.toFixed(2) : "0.00",
+      };
+    }).filter((item) => Number(item.remainingAmount) > 0);
+    return { items };
   }
 
   async create(businessId: string, authUserId: string, value: unknown) {
