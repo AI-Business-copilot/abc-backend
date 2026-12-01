@@ -1,7 +1,7 @@
 import { Router } from "express";
 
 import { requireBusinessScope } from "../../shared/auth/business-scope.middleware";
-import { requirePermission } from "../../shared/auth/require-permission.middleware";
+import { requireAnyPermission, requirePermission } from "../../shared/auth/require-permission.middleware";
 import { requireSupabaseIdentity } from "../../shared/auth/supabase-auth.middleware";
 import { requireMultipart, uploadImages, uploadImagesIfMultipart } from "../../shared/http/upload.middleware";
 import { InventoryController } from "./inventory.controller";
@@ -97,9 +97,11 @@ router.patch("/shelves/cells/:cellId", requirePermission("inventory.shelf.manage
 router.delete("/shelves/cells/:cellId", requirePermission("inventory.shelf.manage"), controller.removeShelfCell.bind(controller));
 
 // F08: put a lot item on a shelf. The cell is created when it does not exist yet.
+// Putting goods on a shelf is a floor job, so the Owner can do it too. It is not part of the
+// scrap order: the owner who files a scrap order does not put the goods on a shelf.
 router.patch(
   "/lots/:lotId/items/:itemId/shelf",
-  requirePermission("inventory.scrap.create"),
+  requireAnyPermission("inventory.shelf.manage", "inventory.scrap.create"),
   controller.assignLotItemShelf.bind(controller),
 );
 
