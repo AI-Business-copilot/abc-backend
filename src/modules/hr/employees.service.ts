@@ -3,15 +3,49 @@ import { Prisma } from "@prisma/client";
 
 import { HttpError } from "../../shared/http/http-error";
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
-import { date, id, isoDate, optionalText, text } from "./hr.input";
+import { date, id, isoDate, oneOf, text } from "./hr.input";
 
 const normalize = (value: string) =>
   value.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").trim();
+
+const PHONE_PREFIXES = new Set([
+  "032", "033", "034", "035", "036", "037", "038", "039", "086", "096", "097", "098",
+  "081", "082", "083", "084", "085", "088", "091", "094",
+  "070", "076", "077", "078", "079", "089", "090", "093",
+  "052", "056", "058", "092", "059", "099",
+]);
+
+/** Ho ten chi chua chu cai va dau cach. */
+function personName(value: unknown): string {
+  const raw = text(value, "Ten nhan vien", 150).replace(/\s+/g, " ");
+  if (!/^[\p{L}]+( [\p{L}]+)*$/u.test(raw)) {
+    throw new HttpError(400, "Ho ten chi duoc chua chu cai va dau cach.");
+  }
+  return raw;
+}
+
+/** So dien thoai 10 chu so, bat dau bang dau so hop le. */
+function vietnamesePhone(value: unknown): string {
+  const digits = text(value, "So dien thoai", 20).replace(/\D/g, "");
+  if (!/^\d{10}$/.test(digits) || !PHONE_PREFIXES.has(digits.slice(0, 3))) {
+    throw new HttpError(400, "So dien thoai phai co 10 chu so va dau so hop le.");
+  }
+  return digits;
+}
+
+/** Email chuan hoa ve chu thuong de chong trung theo case. */
+function emailAddress(value: unknown, required = false): string | null {
+  if (!required && (value === undefined || value === null || value === "")) return null;
+  const raw = text(value, "Email", 320).toLowerCase();
+  if (!/^\S+@\S+\.\S+$/.test(raw)) throw new HttpError(400, "Email khong hop le.");
+  return raw;
+}
 
 const aliases = {
   fullName: ["ten", "ho ten", "hoten", "ten nhan vien", "name", "fullname"],
   phone: ["sdt", "so dien thoai", "dien thoai", "phone", "mobile"],
   email: ["email", "dia chi email", "mail"],
+  status: ["trang thai", "trangthai", "status"],
 };
 
 type EmployeeRow = {
@@ -41,7 +75,7 @@ async function nextCode(businessId: string) {
   return `NV${String(max + 1).padStart(3, "0")}`;
 }
 
-/** Đọc cột theo tiêu đề tiếng Việt hoặc tiếng Anh, chấp nhận cả dạng viết liền. */
+/** Doc cot theo tieu de tieng Viet hoac tieng Anh. */
 function cell(row: ExcelJS.Row, column: number | undefined): string {
   if (!column) return "";
   const value = row.getCell(column).value;
@@ -81,24 +115,34 @@ export class EmployeesService {
   }
 
   async create(businessId: string, body: Record<string, unknown>) {
-    const fullName = text(body.fullName, "Ten nhan vien", 150);
-    const phone = optionalText(body.phone, "So dien thoai", 20);
-    const email = optionalText(body.email, "Email", 320);
-    if (email && !/^\S+@\S+\.\S+$/.test(email)) throw new HttpError(400, "Email khong hop le.");
-    if (phone && !/^[0-9+\s().-]{8,20}$/.test(phone)) throw new HttpError(400, "So dien thoai khong hop le.");
+    const fullName = personName(body.fullName);
+    const phone = vietnamesePhone(body.phone);
+    const email = emailAddress(body.email, true) as string;
+    const status = body.status === undefined
+      ? "ACTIVE"
+      : oneOf(body.status, "Trang thai", ["ACTIVE", "INACTIVE"] as const);
     const code = body.code ? text(body.code, "Ma nhan vien", 30) : await nextCode(businessId);
     const duplicate = await prisma.employee.findFirst({
-      where: { businessId, OR: [{ code }, ...(email ? [{ email }] : []), ...(phone ? [{ phone }] : [])] },
+      where: {
+        businessId,
+        OR: [
+          { code },
+          { email: { equals: email, mode: "insensitive" } },
+          { phone },
+        ],
+      },
       select: { code: true, email: true, phone: true },
     });
     if (duplicate) throw new HttpError(409, "Ma, email hoac so dien thoai nay da ton tai.");
-    // Lien ket tai khoan da co trong cung doanh nghiep de phuc vu lich su ban hang.
-    const membership = email ? await prisma.user.findFirst({
-      where: { email, memberships: { some: { businessId, status: "ACTIVE" } } },
+    const membership = await prisma.user.findFirst({
+      where: {
+        email: { equals: email, mode: "insensitive" },
+        memberships: { some: { businessId, status: "ACTIVE" } },
+      },
       select: { id: true },
-    }) : null;
+    });
     const row = await prisma.employee.create({
-      data: { businessId, code, fullName, phone, email, userId: membership?.id ?? null },
+      data: { businessId, code, fullName, phone, email, status, userId: membership?.id ?? null },
     });
     return { employee: present(row) };
   }
@@ -107,20 +151,34 @@ export class EmployeesService {
     id(employeeId, "employeeId");
     const existing = await prisma.employee.findFirst({ where: { id: employeeId, businessId } });
     if (!existing) throw new HttpError(404, "Khong tim thay nhan vien.");
-    const fullName = body.fullName === undefined ? existing.fullName : text(body.fullName, "Ten nhan vien", 150);
-    const phone = body.phone === undefined ? existing.phone : optionalText(body.phone, "So dien thoai", 20);
-    const email = body.email === undefined ? existing.email : optionalText(body.email, "Email", 320);
-    const status = body.status === undefined ? existing.status : text(body.status, "Trang thai", 20);
-    if (!["ACTIVE", "INACTIVE"].includes(status)) throw new HttpError(400, "Trang thai khong hop le.");
-    if (email && !/^\S+@\S+\.\S+$/.test(email)) throw new HttpError(400, "Email khong hop le.");
+    const fullName = body.fullName === undefined ? existing.fullName : personName(body.fullName);
+    const phone = body.phone === undefined ? existing.phone : vietnamesePhone(body.phone);
+    const email = body.email === undefined ? existing.email : emailAddress(body.email, true);
+    const status = body.status === undefined
+      ? existing.status
+      : oneOf(body.status, "Trang thai", ["ACTIVE", "INACTIVE"] as const);
     const duplicate = await prisma.employee.findFirst({
-      where: { businessId, id: { not: employeeId }, OR: [...(email ? [{ email }] : []), ...(phone ? [{ phone }] : [])] },
+      where: {
+        businessId,
+        id: { not: employeeId },
+        OR: [
+          ...(email ? [{ email: { equals: email, mode: "insensitive" as const } }] : []),
+          ...(phone ? [{ phone }] : []),
+        ],
+      },
       select: { id: true },
     });
     if (duplicate) throw new HttpError(409, "Email hoac so dien thoai nay da ton tai.");
+    const membership = email ? await prisma.user.findFirst({
+      where: {
+        email: { equals: email, mode: "insensitive" },
+        memberships: { some: { businessId, status: "ACTIVE" } },
+      },
+      select: { id: true },
+    }) : null;
     const row = await prisma.employee.update({
       where: { id: employeeId },
-      data: { fullName, phone, email, status },
+      data: { fullName, phone, email, status, userId: membership?.id ?? null },
     });
     return { employee: present(row) };
   }
@@ -132,14 +190,10 @@ export class EmployeesService {
     return { ok: true };
   }
 
-  /** Import danh sach nhan vien tu Excel; bo qua dong trung va tra ve ly do cu the. */
+  /** Import danh sach nhan vien tu Excel. */
   async import(businessId: string, file: Express.Multer.File) {
     const workbook = new ExcelJS.Workbook();
     try {
-      if (/\.csv$/i.test(file.originalname)) {
-        // Chỉ hỗ trợ .xlsx cho luồng này; giao diện tải mẫu .xlsx.
-        throw new Error();
-      }
       await workbook.xlsx.load(file.buffer as unknown as Parameters<typeof workbook.xlsx.load>[0]);
     } catch {
       throw new HttpError(400, "Khong doc duoc file. Hay dung mau Excel .xlsx.");
@@ -152,6 +206,7 @@ export class EmployeesService {
       fullName: headers.findIndex((header) => aliases.fullName.includes(header)) + 1,
       phone: headers.findIndex((header) => aliases.phone.includes(header)) + 1,
       email: headers.findIndex((header) => aliases.email.includes(header)) + 1,
+      status: headers.findIndex((header) => aliases.status.includes(header)) + 1,
     };
     if (!columns.fullName || !columns.phone || !columns.email) {
       throw new HttpError(400, "Thieu cot bat buoc: ten nhan vien, so dien thoai hoac email.");
@@ -165,28 +220,54 @@ export class EmployeesService {
     const seenEmails = new Set<string>();
     const seenPhones = new Set<string>();
     const errors: Array<{ row: number; message: string }> = [];
-    const accepted: Array<{ row: number; fullName: string; phone: string; email: string }> = [];
+    const accepted: Array<{ row: number; fullName: string; phone: string; email: string; status: string }> = [];
 
     sheet.eachRow((row, index) => {
       if (index === 1) return;
-      const fullName = cell(row, columns.fullName);
-      const phone = cell(row, columns.phone);
-      const email = cell(row, columns.email).toLowerCase();
-      if (!fullName && !phone && !email) return;
+      const rawFullName = cell(row, columns.fullName);
+      const rawPhone = cell(row, columns.phone);
+      const rawEmail = cell(row, columns.email);
+      const rawStatus = columns.status ? cell(row, columns.status) : "";
+      if (!rawFullName && !rawPhone && !rawEmail) return;
       let message = "";
-      if (!fullName) message = "Thieu ten nhan vien.";
-      else if (!phone) message = "Thieu so dien thoai.";
-      else if (!email || !/^\S+@\S+\.\S+$/.test(email)) message = "Email khong hop le.";
-      else if (!/^[0-9+\s().-]{8,20}$/.test(phone)) message = "So dien thoai khong hop le.";
-      else if (usedEmails.has(email) || seenEmails.has(email)) message = "Email da ton tai.";
-      else if (usedPhones.has(phone) || seenPhones.has(phone)) message = "So dien thoai da ton tai.";
+      let fullName = "";
+      let phone = "";
+      let email = "";
+      let status = "ACTIVE";
+      try {
+        fullName = personName(rawFullName);
+      } catch {
+        message = "Ho ten chi duoc chua chu cai va dau cach.";
+      }
+      if (!message) {
+        try {
+          phone = vietnamesePhone(rawPhone);
+        } catch {
+          message = "So dien thoai phai co 10 chu so va dau so hop le.";
+        }
+      }
+      if (!message) {
+        try {
+          email = emailAddress(rawEmail, true) as string;
+        } catch {
+          message = "Email khong hop le.";
+        }
+      }
+      if (!message) {
+        const normalizedStatus = normalize(rawStatus);
+        status = ["inactive", "ngung lam viec", "dang ngung lam viec", "0"].includes(normalizedStatus)
+          ? "INACTIVE"
+          : "ACTIVE";
+      }
+      if (!message && (usedEmails.has(email) || seenEmails.has(email))) message = "Email da ton tai.";
+      if (!message && (usedPhones.has(phone) || seenPhones.has(phone))) message = "So dien thoai da ton tai.";
       if (message) {
         errors.push({ row: index, message });
         return;
       }
       seenEmails.add(email);
       seenPhones.add(phone);
-      accepted.push({ row: index, fullName, phone, email });
+      accepted.push({ row: index, fullName, phone, email, status });
     });
 
     if (!accepted.length && !errors.length) throw new HttpError(400, "File khong co nhan vien nao.");
@@ -207,6 +288,7 @@ export class EmployeesService {
             fullName: entry.fullName,
             phone: entry.phone,
             email: entry.email,
+            status: entry.status,
             userId: userByEmail.get(entry.email) ?? null,
           },
         }));
@@ -224,13 +306,15 @@ export class EmployeesService {
   async template() {
     const workbook = new ExcelJS.Workbook();
     const sheet = workbook.addWorksheet("Nhan vien");
-    sheet.addRow(["Ten nhan vien", "So dien thoai", "Email"]);
+    sheet.addRow(["Ten nhan vien", "So dien thoai", "Email", "Trang thai"]);
     sheet.getRow(1).font = { bold: true };
-    sheet.addRow(["Nguyen Van A", "0901234567", "nhanvien@example.com"]);
-    sheet.columns = [{ width: 28 }, { width: 20 }, { width: 34 }];
+    sheet.addRow(["Nguyen Van A", "0901234567", "nhanvien@example.com", "Dang lam viec"]);
+    sheet.columns = [{ width: 28 }, { width: 20 }, { width: 34 }, { width: 20 }];
     const buffer = await workbook.xlsx.writeBuffer();
     return Buffer.from(buffer);
   }
 }
+
+export { emailAddress, personName, vietnamesePhone };
 
 export const employeesService = new EmployeesService();
