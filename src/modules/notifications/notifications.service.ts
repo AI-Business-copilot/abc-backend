@@ -43,7 +43,7 @@ export async function activeNotifications(scope: NotificationScope, now = new Da
       id: `lot:${lot.id}:${lot.expirationDate.toISOString().slice(0, 10)}:${stage}`,
       type: "LOT_EXPIRY",
       title: days < 0 ? "Lô hàng đã hết hạn" : days <= 7 ? "Lô hàng cần xử lý ngay" : "Lô hàng sắp hết hạn",
-      message: `${lot.variant.template.name} (${lot.variant.sku}), lô ${lot.lot.lotNumber}: ${days < 0 ? `đã hết hạn ${-days} ngày` : `còn ${days} ngày đến hạn`}.`,
+      message: `${lot.variant.template?.name ?? lot.variant.sku} (${lot.variant.sku}), lô ${lot.lot.lotNumber}: ${days < 0 ? `đã hết hạn ${-days} ngày` : `còn ${days} ngày đến hạn`}.`,
       href: "/inventory/lots",
       occurredAt: new Date(lot.expirationDate.getTime() - (stage === "warning" ? 60 : stage === "unusable" ? 7 : -1) * 86400000).toISOString(),
     });

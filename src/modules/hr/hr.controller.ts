@@ -1,6 +1,7 @@
 import type { Request, Response } from "express";
 
 import { attendanceService } from "./attendance.service";
+import { attendanceRecordsService } from "./attendance-records.service";
 import { employeesService } from "./employees.service";
 import { payrollConfigService } from "./payroll-config.service";
 import { payrollService } from "./payroll.service";
@@ -73,6 +74,24 @@ export class HrController {
   }
   async removeSchedule(req: Request, res: Response) {
     return res.json(await attendanceService.removeSchedule(business(res), String(req.params.id)));
+  }
+  async attendanceSettings(_req: Request, res: Response) {
+    return res.json(await attendanceRecordsService.getSettings(business(res)));
+  }
+  async saveAttendanceSettings(req: Request, res: Response) {
+    return res.json(await attendanceRecordsService.saveSettings(business(res), body(req)));
+  }
+  async myAttendance(req: Request, res: Response) {
+    return res.json(await attendanceRecordsService.myOccurrences(business(res), actor(req, res), query(req)));
+  }
+  async checkIn(req: Request, res: Response) {
+    return res.status(201).json(await attendanceRecordsService.checkIn(business(res), actor(req, res), body(req), req.file));
+  }
+  async checkOut(req: Request, res: Response) {
+    return res.json(await attendanceRecordsService.checkOut(business(res), actor(req, res), String(req.params.recordId), req.file));
+  }
+  async attendanceRecords(req: Request, res: Response) {
+    return res.json(await attendanceRecordsService.listBusinessOccurrences(business(res), query(req)));
   }
 
   // Cai dat luong

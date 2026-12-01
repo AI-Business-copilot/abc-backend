@@ -5,6 +5,7 @@ import { HttpError } from "../../shared/http/http-error";
 import { requireBusinessScope } from "../../shared/auth/business-scope.middleware";
 import { requirePermission } from "../../shared/auth/require-permission.middleware";
 import { requireSupabaseIdentity } from "../../shared/auth/supabase-auth.middleware";
+import { STORAGE_LIMITS } from "../../shared/infrastructure/storage/supabase-storage";
 import { hrController } from "./hr.controller";
 
 const router = Router();
@@ -12,6 +13,10 @@ const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 2, fieldSize: 4096 },
 }).single("file");
+const attendancePhoto = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: STORAGE_LIMITS.maxBytes, files: 1, fields: 3, fieldSize: 4096 },
+}).single("photo");
 
 function workbook(req: Request, res: Response, next: NextFunction) {
   upload(req, res, (error) => {
@@ -22,6 +27,17 @@ function workbook(req: Request, res: Response, next: NextFunction) {
     }
     if (!req.file || !/\.xlsx$/i.test(req.file.originalname)) {
       return next(new HttpError(400, "Chon file Excel .xlsx."));
+    }
+    next();
+  });
+}
+
+function photo(req: Request, res: Response, next: NextFunction) {
+  attendancePhoto(req, res, (error) => {
+    if (error) {
+      return next(error instanceof multer.MulterError
+        ? new HttpError(400, "Ảnh chấm công không được vượt quá 5 MB.")
+        : error);
     }
     next();
   });
@@ -51,6 +67,12 @@ router.post("/schedules", requirePermission("attendance.manage"), hrController.c
 router.patch("/schedules/:id", requirePermission("attendance.manage"), hrController.updateSchedule.bind(hrController));
 router.post("/schedules/:id/assignments", requirePermission("attendance.manage"), hrController.assignSchedule.bind(hrController));
 router.delete("/schedules/:id", requirePermission("attendance.manage"), hrController.removeSchedule.bind(hrController));
+router.get("/attendance/settings", requirePermission("employees.read"), hrController.attendanceSettings.bind(hrController));
+router.put("/attendance/settings", requirePermission("attendance.manage"), hrController.saveAttendanceSettings.bind(hrController));
+router.get("/attendance/me", requirePermission("employees.read"), hrController.myAttendance.bind(hrController));
+router.post("/attendance/me/check-in", requirePermission("employees.read"), photo, hrController.checkIn.bind(hrController));
+router.post("/attendance/me/:recordId/check-out", requirePermission("employees.read"), photo, hrController.checkOut.bind(hrController));
+router.get("/attendance/records", requirePermission("attendance.manage"), hrController.attendanceRecords.bind(hrController));
 
 // Cai dat va mau luong
 router.get("/payroll-settings", requirePermission("payroll.read"), hrController.getSetting.bind(hrController));

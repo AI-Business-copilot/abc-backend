@@ -13,6 +13,7 @@ const files = readdirSync(join(root, 'tests')).filter(name => {
 if (mode !== 'contracts') {
   files.push('src/tests/business-role-policy.test.ts');
   files.push('src/tests/employee-validation.test.ts');
+  files.push('src/tests/attendance-calculations.test.ts');
 }
 const result = spawnSync(process.execPath, ['--require', 'ts-node/register/transpile-only', '--test', ...files], { cwd: root, stdio: 'inherit' });
 if (result.error) throw result.error;

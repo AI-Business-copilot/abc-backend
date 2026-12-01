@@ -19,70 +19,72 @@ model Business {
   status       String    @default("ACTIVE") @db.VarChar(20)
   createdAt    DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  memberships BusinessMembership[]
+  memberships       BusinessMembership[]
   notificationReads NotificationRead[]
-  invitations BusinessInvitation[]
-  auditLogs   PlatformAuditLog[]
-  roles       Role[]
+  invitations       BusinessInvitation[]
+  auditLogs         PlatformAuditLog[]
+  roles             Role[]
 
-  categories              Category[]                  @relation("categories_business_id")
-  categoryAttributes      CategoryAttribute[]         @relation("category_attributes_business_id")
-  productTemplates        ProductTemplate[]           @relation("product_templates_business_id")
-  attributes              Attribute[]                 @relation("attributes_business_id")
-  attributeValues         AttributeValue[]            @relation("attribute_values_business_id")
-  productVariants         ProductVariant[]            @relation("product_variants_business_id")
-  suppliers               Supplier[]                  @relation("suppliers_business_id")
-  supplierProducts        SupplierProduct[]           @relation("supplier_products_business_id")
-  customers               Customer[]                  @relation("customers_business_id")
-  productLots             ProductLot[]                @relation("product_lots_business_id")
-  productLotItems         ProductLotItem[]            @relation("product_lot_items_business_id")
-  inventoryShelves        InventoryShelf[]            @relation("inventory_shelves_business_id")
-  inventoryShelfCells     InventoryShelfCell[]        @relation("inventory_shelf_cells_business_id")
-  inventoryBalances       InventoryBalance[]          @relation("inventory_balances_business_id")
-  inventoryLedger         InventoryLedger[]           @relation("inventory_ledger_business_id")
-  openingStockSheets      OpeningStockSheet[]         @relation("opening_stock_sheets_business_id")
-  purchaseOrders          PurchaseOrder[]             @relation("purchase_orders_business_id")
-  purchaseReceipts        PurchaseReceipt[]           @relation("purchase_receipts_business_id")
-  vendorReturns           VendorReturn[]              @relation("vendor_returns_business_id")
-  cashShifts              CashShift[]                 @relation("cash_shifts_business_id")
-  cashTransactions        CashTransaction[]           @relation("cash_transactions_business_id")
-  cashShiftHandoffs       CashShiftHandoff[]          @relation("cash_shift_handoffs_business_id")
-  cashShiftHandoffReviews CashShiftHandoffReview[]    @relation("cash_shift_handoff_reviews_business_id")
-  cashShiftCloseReviews   CashShiftCloseReview[]      @relation("cash_shift_close_reviews_business_id")
-  orders                  Order[]                     @relation("orders_business_id")
-  customerReturns         CustomerReturn[]            @relation("customer_returns_business_id")
-  stockAudits             StockAudit[]                @relation("stock_audits_business_id")
-  scrapOrders             ScrapOrder[]                @relation("scrap_orders_business_id")
-  scrapOrderImages        ScrapOrderImage[]           @relation("scrap_order_images_business_id")
-  auditCountImages        StockAuditItemCountImage[]  @relation("stock_audit_item_count_images_business_id")
-  auditItemHistories      StockAuditItemHistory[]     @relation("stock_audit_item_histories_business_id")
-  variantQuarantines      VariantQuarantine[]         @relation("variant_quarantines_business_id")
- 
-  aiInsightSettings       AiInsightSettings?          @relation("ai_insight_settings_business_id")
-  aiInsightRuns           AiInsightRun[]              @relation("ai_insight_runs_business_id")
-  aiInsights              AiInsight[]                 @relation("ai_insights_business_id")
-  aiForecasts             AiForecast[]                @relation("ai_forecasts_business_id")
-  aiForecastHistory       AiForecastHistory[]         @relation("ai_forecast_history_business_id")
-  aiReplenishmentItems    AiReplenishmentItem[]       @relation("ai_replenishment_business_id")
-  promotions              Promotion[]                 @relation("promotions_business_id")
-  promotionTargets        PromotionTarget[]           @relation("promotion_targets_business_id")
-  promotionRedemptions    PromotionRedemption[]       @relation("promotion_redemptions_business_id")
-  channelDailyMetrics     ChannelDailyProductMetric[] @relation("channel_daily_metrics_business_id")
+  categories              Category[]                 @relation("categories_business_id")
+  categoryAttributes      CategoryAttribute[]        @relation("category_attributes_business_id")
+  productTemplates        ProductTemplate[]          @relation("product_templates_business_id")
+  attributes              Attribute[]                @relation("attributes_business_id")
+  attributeValues         AttributeValue[]           @relation("attribute_values_business_id")
+  productVariants         ProductVariant[]           @relation("product_variants_business_id")
+  suppliers               Supplier[]                 @relation("suppliers_business_id")
+  supplierProducts        SupplierProduct[]          @relation("supplier_products_business_id")
+  customers               Customer[]                 @relation("customers_business_id")
+  productLots             ProductLot[]               @relation("product_lots_business_id")
+  productLotItems         ProductLotItem[]           @relation("product_lot_items_business_id")
+  inventoryShelves        InventoryShelf[]           @relation("inventory_shelves_business_id")
+  inventoryShelfCells     InventoryShelfCell[]       @relation("inventory_shelf_cells_business_id")
+  inventoryBalances       InventoryBalance[]         @relation("inventory_balances_business_id")
+  inventoryLedger         InventoryLedger[]          @relation("inventory_ledger_business_id")
+  openingStockSheets      OpeningStockSheet[]        @relation("opening_stock_sheets_business_id")
+  purchaseOrders          PurchaseOrder[]            @relation("purchase_orders_business_id")
+  purchaseReceipts        PurchaseReceipt[]          @relation("purchase_receipts_business_id")
+  vendorReturns           VendorReturn[]             @relation("vendor_returns_business_id")
+  cashShifts              CashShift[]                @relation("cash_shifts_business_id")
+  cashTransactions        CashTransaction[]          @relation("cash_transactions_business_id")
+  cashShiftHandoffs       CashShiftHandoff[]         @relation("cash_shift_handoffs_business_id")
+  cashShiftHandoffReviews CashShiftHandoffReview[]   @relation("cash_shift_handoff_reviews_business_id")
+  cashShiftCloseReviews   CashShiftCloseReview[]     @relation("cash_shift_close_reviews_business_id")
+  orders                  Order[]                    @relation("orders_business_id")
+  customerReturns         CustomerReturn[]           @relation("customer_returns_business_id")
+  stockAudits             StockAudit[]               @relation("stock_audits_business_id")
+  scrapOrders             ScrapOrder[]               @relation("scrap_orders_business_id")
+  scrapOrderImages        ScrapOrderImage[]          @relation("scrap_order_images_business_id")
+  auditCountImages        StockAuditItemCountImage[] @relation("stock_audit_item_count_images_business_id")
+  auditItemHistories      StockAuditItemHistory[]    @relation("stock_audit_item_histories_business_id")
+  variantQuarantines      VariantQuarantine[]        @relation("variant_quarantines_business_id")
+
+  aiInsightSettings    AiInsightSettings?          @relation("ai_insight_settings_business_id")
+  aiInsightRuns        AiInsightRun[]              @relation("ai_insight_runs_business_id")
+  aiInsights           AiInsight[]                 @relation("ai_insights_business_id")
+  aiForecasts          AiForecast[]                @relation("ai_forecasts_business_id")
+  aiForecastHistory    AiForecastHistory[]         @relation("ai_forecast_history_business_id")
+  aiReplenishmentItems AiReplenishmentItem[]       @relation("ai_replenishment_business_id")
+  promotions           Promotion[]                 @relation("promotions_business_id")
+  promotionTargets     PromotionTarget[]           @relation("promotion_targets_business_id")
+  promotionRedemptions PromotionRedemption[]       @relation("promotion_redemptions_business_id")
+  channelDailyMetrics  ChannelDailyProductMetric[] @relation("channel_daily_metrics_business_id")
 
   // Nhan su, cham cong va tinh luong (HR)
-  hrEmployees             Employee[]           @relation("hr_employees_business_id")
-  hrShifts                Shift[]              @relation("hr_shifts_business_id")
-  hrHolidays              Holiday[]            @relation("hr_holidays_business_id")
-  hrWorkSchedules         WorkSchedule[]       @relation("hr_work_schedules_business_id")
-  hrScheduleAssignments   ScheduleAssignment[] @relation("hr_schedule_assignments_business_id")
-  hrPayrollSettings       PayrollSetting[]     @relation("hr_payroll_settings_business_id")
-  hrSalaryTemplates       SalaryTemplate[]     @relation("hr_salary_templates_business_id")
-  hrEmployeeSalaries      EmployeeSalary[]     @relation("hr_employee_salaries_business_id")
-  hrAllowances            Allowance[]          @relation("hr_allowances_business_id")
-  hrDeductions            Deduction[]          @relation("hr_deductions_business_id")
-  hrPayrollPayments       PayrollPayment[]     @relation("hr_payroll_payments_business_id")
-  hrEmployeeDebts         EmployeeDebt[]       @relation("hr_employee_debts_business_id")
-  hrDeductionEvents       DeductionEvent[]     @relation("hr_deduction_events_business_id")
+  hrEmployees           Employee[]           @relation("hr_employees_business_id")
+  hrShifts              Shift[]              @relation("hr_shifts_business_id")
+  hrHolidays            Holiday[]            @relation("hr_holidays_business_id")
+  hrWorkSchedules       WorkSchedule[]       @relation("hr_work_schedules_business_id")
+  hrScheduleAssignments ScheduleAssignment[] @relation("hr_schedule_assignments_business_id")
+  hrAttendanceSettings  AttendanceSettings?  @relation("hr_attendance_settings_business_id")
+  hrAttendanceRecords   AttendanceRecord[]   @relation("hr_attendance_records_business_id")
+  hrPayrollSettings     PayrollSetting[]     @relation("hr_payroll_settings_business_id")
+  hrSalaryTemplates     SalaryTemplate[]     @relation("hr_salary_templates_business_id")
+  hrEmployeeSalaries    EmployeeSalary[]     @relation("hr_employee_salaries_business_id")
+  hrAllowances          Allowance[]          @relation("hr_allowances_business_id")
+  hrDeductions          Deduction[]          @relation("hr_deductions_business_id")
+  hrPayrollPayments     PayrollPayment[]     @relation("hr_payroll_payments_business_id")
+  hrEmployeeDebts       EmployeeDebt[]       @relation("hr_employee_debts_business_id")
+  hrDeductionEvents     DeductionEvent[]     @relation("hr_deduction_events_business_id")
 
   @@map("businesses")
 }
@@ -95,66 +97,66 @@ model User {
   status     String    @default("ACTIVE") @db.VarChar(20)
   createdAt  DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  memberships     BusinessMembership[]
+  memberships       BusinessMembership[]
   notificationReads NotificationRead[]
-  platformRoles   PlatformUserRole[]
-  sentInvitations BusinessInvitation[] @relation("business_invitations_invited_by")
-  auditLogs       PlatformAuditLog[]   @relation("platform_audit_actor")
+  platformRoles     PlatformUserRole[]
+  sentInvitations   BusinessInvitation[] @relation("business_invitations_invited_by")
+  auditLogs         PlatformAuditLog[]   @relation("platform_audit_actor")
 
-  inventoryLedger                  InventoryLedger[]         @relation("inventory_ledger_created_by")
-  openingStockSheets               OpeningStockSheet[]       @relation("opening_stock_sheets_created_by")
-  purchaseOrders                   PurchaseOrder[]           @relation("purchase_orders_created_by")
-  purchaseReceipts                 PurchaseReceipt[]         @relation("purchase_receipts_created_by")
-  vendorReturns                    VendorReturn[]            @relation("vendor_returns_created_by")
-  cashShifts                       CashShift[]               @relation("cash_shifts_user_id")
-  cashTransactions                 CashTransaction[]         @relation("cash_transactions_created_by")
-  cashShiftHandoffsRecorded        CashShiftHandoff[]        @relation("cash_shift_handoffs_recorded_by")
-  cashShiftHandoffsReviewed        CashShiftHandoff[]        @relation("cash_shift_handoffs_reviewed_by")
-  cashShiftHandoffReviewsSubmitted CashShiftHandoffReview[]  @relation("cash_shift_handoff_reviews_submitted_by")
-  cashShiftHandoffReviewsReviewed  CashShiftHandoffReview[]  @relation("cash_shift_handoff_reviews_reviewed_by")
-  cashShiftReviewsSubmitted        CashShiftCloseReview[]    @relation("cash_shift_close_reviews_submitted_by")
-  cashShiftReviewsReviewed         CashShiftCloseReview[]    @relation("cash_shift_close_reviews_reviewed_by")
-  orders                           Order[]                   @relation("orders_cashier_id")
-  customerReturns                  CustomerReturn[]          @relation("customer_returns_cashier_id")
-  stockAudits                      StockAudit[]              @relation("stock_audits_approved_by")
-  stockAuditsCreated               StockAudit[]              @relation("stock_audits_created_by")
-  stockAuditItemsCreatedBy         StockAuditItem[]          @relation("stock_audit_items_created_by_user_id")
-  stockAuditItemsAssignedTo        StockAuditItem[]          @relation("stock_audit_items_assigned_to_user_id")
-  stockAuditItemsSecondCounter     StockAuditItem[]          @relation("stock_audit_items_second_counter_user_id")
-  stockAuditItemCounts             StockAuditItemCount[]     @relation("stock_audit_item_counts_counter_user_id")
-  stockAuditItemsSubmittedBy       StockAuditItem[]          @relation("stock_audit_items_submitted_by_user_id")
-  stockAuditItemsApprovedBy        StockAuditItem[]          @relation("stock_audit_items_approved_by_user_id")
-  stockAuditItemsRejectedBy        StockAuditItem[]          @relation("stock_audit_items_rejected_by_user_id")
-  scrapOrders                      ScrapOrder[]              @relation("scrap_orders_created_by")
-  scrapOrdersApproved              ScrapOrder[]              @relation("scrap_orders_approved_by")
-  scrapOrdersRejected              ScrapOrder[]              @relation("scrap_orders_rejected_by")
-  scrapOrdersCancelled             ScrapOrder[]              @relation("scrap_orders_cancelled_by")
-  scrapImagesUploaded              ScrapOrderImage[]         @relation("scrap_order_images_uploaded_by")
-  scrapImagesDeleted               ScrapOrderImage[]         @relation("scrap_order_images_deleted_by")
-  auditCountImagesUploaded         StockAuditItemCountImage[] @relation("stock_audit_item_count_images_uploaded_by")
-  auditCountImagesDeleted          StockAuditItemCountImage[] @relation("stock_audit_item_count_images_deleted_by")
-  auditItemHistoriesRecorded       StockAuditItemHistory[]    @relation("stock_audit_item_histories_actor_id")
+  inventoryLedger                  InventoryLedger[]            @relation("inventory_ledger_created_by")
+  openingStockSheets               OpeningStockSheet[]          @relation("opening_stock_sheets_created_by")
+  purchaseOrders                   PurchaseOrder[]              @relation("purchase_orders_created_by")
+  purchaseReceipts                 PurchaseReceipt[]            @relation("purchase_receipts_created_by")
+  vendorReturns                    VendorReturn[]               @relation("vendor_returns_created_by")
+  cashShifts                       CashShift[]                  @relation("cash_shifts_user_id")
+  cashTransactions                 CashTransaction[]            @relation("cash_transactions_created_by")
+  cashShiftHandoffsRecorded        CashShiftHandoff[]           @relation("cash_shift_handoffs_recorded_by")
+  cashShiftHandoffsReviewed        CashShiftHandoff[]           @relation("cash_shift_handoffs_reviewed_by")
+  cashShiftHandoffReviewsSubmitted CashShiftHandoffReview[]     @relation("cash_shift_handoff_reviews_submitted_by")
+  cashShiftHandoffReviewsReviewed  CashShiftHandoffReview[]     @relation("cash_shift_handoff_reviews_reviewed_by")
+  cashShiftReviewsSubmitted        CashShiftCloseReview[]       @relation("cash_shift_close_reviews_submitted_by")
+  cashShiftReviewsReviewed         CashShiftCloseReview[]       @relation("cash_shift_close_reviews_reviewed_by")
+  orders                           Order[]                      @relation("orders_cashier_id")
+  customerReturns                  CustomerReturn[]             @relation("customer_returns_cashier_id")
+  stockAudits                      StockAudit[]                 @relation("stock_audits_approved_by")
+  stockAuditsCreated               StockAudit[]                 @relation("stock_audits_created_by")
+  stockAuditItemsCreatedBy         StockAuditItem[]             @relation("stock_audit_items_created_by_user_id")
+  stockAuditItemsAssignedTo        StockAuditItem[]             @relation("stock_audit_items_assigned_to_user_id")
+  stockAuditItemsSecondCounter     StockAuditItem[]             @relation("stock_audit_items_second_counter_user_id")
+  stockAuditItemCounts             StockAuditItemCount[]        @relation("stock_audit_item_counts_counter_user_id")
+  stockAuditItemsSubmittedBy       StockAuditItem[]             @relation("stock_audit_items_submitted_by_user_id")
+  stockAuditItemsApprovedBy        StockAuditItem[]             @relation("stock_audit_items_approved_by_user_id")
+  stockAuditItemsRejectedBy        StockAuditItem[]             @relation("stock_audit_items_rejected_by_user_id")
+  scrapOrders                      ScrapOrder[]                 @relation("scrap_orders_created_by")
+  scrapOrdersApproved              ScrapOrder[]                 @relation("scrap_orders_approved_by")
+  scrapOrdersRejected              ScrapOrder[]                 @relation("scrap_orders_rejected_by")
+  scrapOrdersCancelled             ScrapOrder[]                 @relation("scrap_orders_cancelled_by")
+  scrapImagesUploaded              ScrapOrderImage[]            @relation("scrap_order_images_uploaded_by")
+  scrapImagesDeleted               ScrapOrderImage[]            @relation("scrap_order_images_deleted_by")
+  auditCountImagesUploaded         StockAuditItemCountImage[]   @relation("stock_audit_item_count_images_uploaded_by")
+  auditCountImagesDeleted          StockAuditItemCountImage[]   @relation("stock_audit_item_count_images_deleted_by")
+  auditItemHistoriesRecorded       StockAuditItemHistory[]      @relation("stock_audit_item_histories_actor_id")
   auditItemHistoryCounts           StockAuditItemHistoryCount[] @relation("stock_audit_item_history_counts_counter_user_id")
-  lotItemsQuarantined              ProductLotItem[]          @relation("product_lot_items_quarantined_by")
-  variantQuarantinesCreated        VariantQuarantine[]       @relation("variant_quarantines_quarantined_by")
-  promotionsCreated                Promotion[]               @relation("promotions_created_by")
+  lotItemsQuarantined              ProductLotItem[]             @relation("product_lot_items_quarantined_by")
+  variantQuarantinesCreated        VariantQuarantine[]          @relation("variant_quarantines_quarantined_by")
+  promotionsCreated                Promotion[]                  @relation("promotions_created_by")
 
-  hrEmployees                     Employee[]                @relation("hr_employees_user_id")
-  hrPayrollPaymentsCreated        PayrollPayment[]           @relation("hr_payroll_payments_creator")
-  hrDeductionEventsCreated        DeductionEvent[]           @relation("hr_deduction_events_creator")
-  hrEmployeeDebtsCreated          EmployeeDebt[]             @relation("hr_employee_debts_creator")
+  hrEmployees              Employee[]       @relation("hr_employees_user_id")
+  hrPayrollPaymentsCreated PayrollPayment[] @relation("hr_payroll_payments_creator")
+  hrDeductionEventsCreated DeductionEvent[] @relation("hr_deduction_events_creator")
+  hrEmployeeDebtsCreated   EmployeeDebt[]   @relation("hr_employee_debts_creator")
 
   @@map("users")
 }
 
 /// Read receipts for live operational notifications, scoped to each member and store.
 model NotificationRead {
-  businessId String @map("business_id") @db.Uuid
-  userId String @map("user_id") @db.Uuid
-  notificationId String @map("notification_id") @db.VarChar(200)
-  readAt DateTime @default(now()) @map("read_at") @db.Timestamptz(6)
-  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  businessId     String   @map("business_id") @db.Uuid
+  userId         String   @map("user_id") @db.Uuid
+  notificationId String   @map("notification_id") @db.VarChar(200)
+  readAt         DateTime @default(now()) @map("read_at") @db.Timestamptz(6)
+  business       Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@id([businessId, userId, notificationId])
   @@map("notification_reads")
@@ -295,7 +297,7 @@ model Category {
   categoryAttributes CategoryAttribute[] @relation("category_attributes_category_id")
   productTemplates   ProductTemplate[]   @relation("product_templates_category_id")
   promotionTargets   PromotionTarget[]   @relation("promotion_targets_category_id")
-  stockAudits        StockAudit[]         @relation("stock_audits_category_id")
+  stockAudits        StockAudit[]        @relation("stock_audits_category_id")
 
   @@unique([businessId, name], map: "uq_category_tenant_name")
   @@unique([businessId, code], map: "uq_category_tenant_code")
@@ -397,27 +399,27 @@ model ProductVariant {
   createdAt        DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt        DateTime? @default(now()) @map("updated_at") @db.Timestamptz(6)
 
-  business               Business                    @relation("product_variants_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  template               ProductTemplate             @relation("product_variants_template_id", fields: [templateId], references: [id], onDelete: Cascade, onUpdate: NoAction)
-  variantAttributeValues VariantAttributeValue[]     @relation("variant_attribute_values_variant_id")
-  productLotItems        ProductLotItem[]            @relation("product_lot_items_variant_id")
-  inventoryBalances      InventoryBalance[]          @relation("inventory_balances_variant_id")
-  inventoryLedger        InventoryLedger[]           @relation("inventory_ledger_variant_id")
-  openingStockItems      OpeningStockItem[]          @relation("opening_stock_items_variant_id")
-  purchaseOrderItems     PurchaseOrderItem[]         @relation("purchase_order_items_variant_id")
-  purchaseReceiptItems   PurchaseReceiptItem[]       @relation("purchase_receipt_items_variant_id")
-  vendorReturnItems      VendorReturnItem[]          @relation("vendor_return_items_variant_id")
-  orderItems             OrderItem[]                 @relation("order_items_variant_id")
-  customerReturnItems    CustomerReturnItem[]        @relation("customer_return_items_variant_id")
-  stockAuditItems        StockAuditItem[]            @relation("stock_audit_items_variant_id")
-  scrapOrders            ScrapOrder[]                @relation("scrap_orders_variant_id")
-  variantQuarantines     VariantQuarantine[]         @relation("variant_quarantines_variant_id")
- 
-  channelDailyMetrics    ChannelDailyProductMetric[] @relation("channel_daily_metrics_variant_id")
-  aiInsights             AiInsight[]                 @relation("ai_insights_variant_id")
-  aiForecast             AiForecast?                 @relation("ai_forecasts_variant_id")
-  aiForecastHistory      AiForecastHistory[]         @relation("ai_forecast_history_variant_id")
-  aiReplenishmentItem    AiReplenishmentItem?        @relation("ai_replenishment_variant_id")
+  business               Business                @relation("product_variants_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  template               ProductTemplate         @relation("product_variants_template_id", fields: [templateId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  variantAttributeValues VariantAttributeValue[] @relation("variant_attribute_values_variant_id")
+  productLotItems        ProductLotItem[]        @relation("product_lot_items_variant_id")
+  inventoryBalances      InventoryBalance[]      @relation("inventory_balances_variant_id")
+  inventoryLedger        InventoryLedger[]       @relation("inventory_ledger_variant_id")
+  openingStockItems      OpeningStockItem[]      @relation("opening_stock_items_variant_id")
+  purchaseOrderItems     PurchaseOrderItem[]     @relation("purchase_order_items_variant_id")
+  purchaseReceiptItems   PurchaseReceiptItem[]   @relation("purchase_receipt_items_variant_id")
+  vendorReturnItems      VendorReturnItem[]      @relation("vendor_return_items_variant_id")
+  orderItems             OrderItem[]             @relation("order_items_variant_id")
+  customerReturnItems    CustomerReturnItem[]    @relation("customer_return_items_variant_id")
+  stockAuditItems        StockAuditItem[]        @relation("stock_audit_items_variant_id")
+  scrapOrders            ScrapOrder[]            @relation("scrap_orders_variant_id")
+  variantQuarantines     VariantQuarantine[]     @relation("variant_quarantines_variant_id")
+
+  channelDailyMetrics ChannelDailyProductMetric[] @relation("channel_daily_metrics_variant_id")
+  aiInsights          AiInsight[]                 @relation("ai_insights_variant_id")
+  aiForecast          AiForecast?                 @relation("ai_forecasts_variant_id")
+  aiForecastHistory   AiForecastHistory[]         @relation("ai_forecast_history_variant_id")
+  aiReplenishmentItem AiReplenishmentItem?        @relation("ai_replenishment_variant_id")
 
   supplierProducts SupplierProduct[] @relation("supplier_products_variant_id")
 
@@ -1180,12 +1182,12 @@ model StockAudit {
   /// Danh muc ma dot kiem ke nay phu sang. Chi dung khi scope_type la CATEGORY.
   categoryId       String?   @map("category_id") @db.Uuid
 
-  business        Business         @relation("stock_audits_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  approvedByUser  User?            @relation("stock_audits_approved_by", fields: [approvedBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  createdByUser   User?            @relation("stock_audits_created_by", fields: [createdBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  stockAuditItems StockAuditItem[] @relation("stock_audit_items_audit_id")
+  business        Business            @relation("stock_audits_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  approvedByUser  User?               @relation("stock_audits_approved_by", fields: [approvedBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  createdByUser   User?               @relation("stock_audits_created_by", fields: [createdBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  stockAuditItems StockAuditItem[]    @relation("stock_audit_items_audit_id")
   shelfCell       InventoryShelfCell? @relation("stock_audits_shelf_cell_id", fields: [shelfCellId], references: [id], onDelete: SetNull, onUpdate: NoAction)
-  category        Category?        @relation("stock_audits_category_id", fields: [categoryId], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  category        Category?           @relation("stock_audits_category_id", fields: [categoryId], references: [id], onDelete: SetNull, onUpdate: NoAction)
 
   @@unique([businessId, auditCode], map: "uq_audit_tenant_code")
   @@map("stock_audits")
@@ -1224,17 +1226,17 @@ model StockAuditItem {
   newLotExpirationDate    DateTime? @map("new_lot_expiration_date") @db.Date
   newLotManufacturingDate DateTime? @map("new_lot_manufacturing_date") @db.Date
 
-  audit           StockAudit      @relation("stock_audit_items_audit_id", fields: [auditId], references: [id], onDelete: Cascade, onUpdate: NoAction)
-  variant         ProductVariant  @relation("stock_audit_items_variant_id", fields: [variantId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  lotItem         ProductLotItem? @relation("stock_audit_items_lot_item_id", fields: [lotItemId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  assignedToUser  User?           @relation("stock_audit_items_assigned_to_user_id", fields: [assignedToUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  secondCounterUser User?         @relation("stock_audit_items_second_counter_user_id", fields: [secondCounterUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  submittedByUser User?           @relation("stock_audit_items_submitted_by_user_id", fields: [submittedBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  approvedByUser  User?           @relation("stock_audit_items_approved_by_user_id", fields: [approvedBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  rejectedByUser  User?           @relation("stock_audit_items_rejected_by_user_id", fields: [rejectedBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  createdByUser   User?           @relation("stock_audit_items_created_by_user_id", fields: [createdBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  counts          StockAuditItemCount[] @relation("stock_audit_item_counts_item_id")
-  histories       StockAuditItemHistory[] @relation("stock_audit_item_histories_item_id")
+  audit             StockAudit              @relation("stock_audit_items_audit_id", fields: [auditId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  variant           ProductVariant          @relation("stock_audit_items_variant_id", fields: [variantId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  lotItem           ProductLotItem?         @relation("stock_audit_items_lot_item_id", fields: [lotItemId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  assignedToUser    User?                   @relation("stock_audit_items_assigned_to_user_id", fields: [assignedToUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  secondCounterUser User?                   @relation("stock_audit_items_second_counter_user_id", fields: [secondCounterUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  submittedByUser   User?                   @relation("stock_audit_items_submitted_by_user_id", fields: [submittedBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  approvedByUser    User?                   @relation("stock_audit_items_approved_by_user_id", fields: [approvedBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  rejectedByUser    User?                   @relation("stock_audit_items_rejected_by_user_id", fields: [rejectedBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  createdByUser     User?                   @relation("stock_audit_items_created_by_user_id", fields: [createdBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  counts            StockAuditItemCount[]   @relation("stock_audit_item_counts_item_id")
+  histories         StockAuditItemHistory[] @relation("stock_audit_item_histories_item_id")
 
   @@map("stock_audit_items")
 }
@@ -1262,11 +1264,11 @@ model StockAuditItemHistory {
   discrepancyReason String?  @map("discrepancy_reason") @db.Text
   createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  business Business              @relation("stock_audit_item_histories_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  item     StockAuditItem        @relation("stock_audit_item_histories_item_id", fields: [itemId], references: [id], onDelete: Cascade, onUpdate: NoAction)
-  actor    User                  @relation("stock_audit_item_histories_actor_id", fields: [actorId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  business Business                     @relation("stock_audit_item_histories_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  item     StockAuditItem               @relation("stock_audit_item_histories_item_id", fields: [itemId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  actor    User                         @relation("stock_audit_item_histories_actor_id", fields: [actorId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   counts   StockAuditItemHistoryCount[] @relation("stock_audit_item_history_counts_history_id")
-  images   StockAuditItemCountImage[] @relation("stock_audit_item_count_images_history_id")
+  images   StockAuditItemCountImage[]   @relation("stock_audit_item_count_images_history_id")
 
   @@unique([itemId, revision], map: "uq_stock_audit_item_histories_item_revision")
   @@index([businessId, itemId], map: "idx_stock_audit_item_histories_business_item")
@@ -1276,16 +1278,16 @@ model StockAuditItemHistory {
 /// What each counter had counted at the moment of the record. Without this the history would only
 /// say that the row was sent back, not what the two people had found.
 model StockAuditItemHistoryCount {
-  id                String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  historyId         String   @map("history_id") @db.Uuid
-  counterUserId     String   @map("counter_user_id") @db.Uuid
-  countedQty        Int      @map("counted_qty")
-  countedDamagedQty Int      @map("counted_damaged_qty")
-  discrepancyReason String?  @map("discrepancy_reason") @db.Text
+  id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  historyId         String    @map("history_id") @db.Uuid
+  counterUserId     String    @map("counter_user_id") @db.Uuid
+  countedQty        Int       @map("counted_qty")
+  countedDamagedQty Int       @map("counted_damaged_qty")
+  discrepancyReason String?   @map("discrepancy_reason") @db.Text
   submittedAt       DateTime? @map("submitted_at") @db.Timestamptz(6)
 
-  history    StockAuditItemHistory @relation("stock_audit_item_history_counts_history_id", fields: [historyId], references: [id], onDelete: Cascade, onUpdate: NoAction)
-  counterUser User                 @relation("stock_audit_item_history_counts_counter_user_id", fields: [counterUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  history     StockAuditItemHistory @relation("stock_audit_item_history_counts_history_id", fields: [historyId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  counterUser User                  @relation("stock_audit_item_history_counts_counter_user_id", fields: [counterUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
 
   @@index([historyId], map: "idx_stock_audit_item_history_counts_history")
   @@map("stock_audit_item_history_counts")
@@ -1294,21 +1296,21 @@ model StockAuditItemHistoryCount {
 /// One employee's own count of a row. Kept apart from the item so the two counters never see
 /// each other's number: a row is only comparable once both employees have submitted.
 model StockAuditItemCount {
-  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  itemId         String   @map("item_id") @db.Uuid
-  counterUserId  String   @map("counter_user_id") @db.Uuid
-  countedQty     Int      @default(0) @map("counted_qty")
-  countedDamagedQty Int    @default(0) @map("counted_damaged_qty")
-  discrepancyReason String? @map("discrepancy_reason") @db.Text
+  id                      String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  itemId                  String    @map("item_id") @db.Uuid
+  counterUserId           String    @map("counter_user_id") @db.Uuid
+  countedQty              Int       @default(0) @map("counted_qty")
+  countedDamagedQty       Int       @default(0) @map("counted_damaged_qty")
+  discrepancyReason       String?   @map("discrepancy_reason") @db.Text
   /// Correction of the lot's expiry / manufacturing date, written to the lot item when the audit is applied.
   newLotExpirationDate    DateTime? @map("new_lot_expiration_date") @db.Date
   newLotManufacturingDate DateTime? @map("new_lot_manufacturing_date") @db.Date
-  submittedAt    DateTime? @map("submitted_at") @db.Timestamptz(6)
-  createdAt      DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt      DateTime? @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  submittedAt             DateTime? @map("submitted_at") @db.Timestamptz(6)
+  createdAt               DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt               DateTime? @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  item        StockAuditItem @relation("stock_audit_item_counts_item_id", fields: [itemId], references: [id], onDelete: Cascade, onUpdate: NoAction)
-  counterUser User           @relation("stock_audit_item_counts_counter_user_id", fields: [counterUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  item        StockAuditItem             @relation("stock_audit_item_counts_item_id", fields: [itemId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  counterUser User                       @relation("stock_audit_item_counts_counter_user_id", fields: [counterUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   images      StockAuditItemCountImage[] @relation("stock_audit_item_count_images_count_id")
 
   @@unique([itemId, counterUserId], map: "uq_stock_audit_item_counts_item_counter")
@@ -1320,30 +1322,30 @@ model StockAuditItemCount {
 /// each of the two counters documents their own numbers and must not see the other's photos.
 /// Rows are soft-deleted (deleted_at) so removals stay auditable.
 model StockAuditItemCountImage {
-  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  businessId   String    @map("business_id") @db.Uuid
-  countId      String    @map("count_id") @db.Uuid
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId  String    @map("business_id") @db.Uuid
+  countId     String    @map("count_id") @db.Uuid
   /// The history entry this photo was filed under. Set when the row is approved, rejected or sent
   /// back for another count; the photo then belongs to that moment instead of the live row.
-  historyId    String?   @map("history_id") @db.Uuid
-  storagePath  String    @map("storage_path") @db.VarChar(500)
-  mimeType     String    @map("mime_type") @db.VarChar(50)
-  sizeBytes    Int       @map("size_bytes")
-  note         String?   @db.VarChar(500)
-  uploadedBy   String    @map("uploaded_by") @db.Uuid
-  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt    DateTime  @default(now()) @map("updated_at") @db.Timestamptz(6)
-  deletedAt    DateTime? @map("deleted_at") @db.Timestamptz(6)
-  deletedBy    String?   @map("deleted_by") @db.Uuid
+  historyId   String?   @map("history_id") @db.Uuid
+  storagePath String    @map("storage_path") @db.VarChar(500)
+  mimeType    String    @map("mime_type") @db.VarChar(50)
+  sizeBytes   Int       @map("size_bytes")
+  note        String?   @db.VarChar(500)
+  uploadedBy  String    @map("uploaded_by") @db.Uuid
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime  @default(now()) @map("updated_at") @db.Timestamptz(6)
+  deletedAt   DateTime? @map("deleted_at") @db.Timestamptz(6)
+  deletedBy   String?   @map("deleted_by") @db.Uuid
   /// Set when the photo was filed under a history entry. A filed photo is no longer shown in the
   /// live gallery, so old evidence never sits next to fresh numbers.
-  archivedAt   DateTime? @map("archived_at") @db.Timestamptz(6)
+  archivedAt  DateTime? @map("archived_at") @db.Timestamptz(6)
 
-  business       Business             @relation("stock_audit_item_count_images_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  count          StockAuditItemCount  @relation("stock_audit_item_count_images_count_id", fields: [countId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  business       Business               @relation("stock_audit_item_count_images_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  count          StockAuditItemCount    @relation("stock_audit_item_count_images_count_id", fields: [countId], references: [id], onDelete: Cascade, onUpdate: NoAction)
   history        StockAuditItemHistory? @relation("stock_audit_item_count_images_history_id", fields: [historyId], references: [id], onDelete: Cascade, onUpdate: NoAction)
-  uploadedByUser User                 @relation("stock_audit_item_count_images_uploaded_by", fields: [uploadedBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  deletedByUser  User?                @relation("stock_audit_item_count_images_deleted_by", fields: [deletedBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  uploadedByUser User                   @relation("stock_audit_item_count_images_uploaded_by", fields: [uploadedBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  deletedByUser  User?                  @relation("stock_audit_item_count_images_deleted_by", fields: [deletedBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
 
   @@index([businessId, countId], map: "idx_stock_audit_item_count_images_count")
   @@index([historyId], map: "idx_stock_audit_item_count_images_history")
@@ -1698,28 +1700,28 @@ model ChannelDailyProductMetric {
   @@map("channel_daily_product_metrics")
 }
 
-
 // === NHAN SU / CHAM CONG / LUONG ===
 // Tien te luu dang chuoi thap phan trong API; DB dung DECIMAL de tranh sai so dong tien.
 model Employee {
-  id        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   businessId String   @map("business_id") @db.Uuid
-  userId    String?   @map("user_id") @db.Uuid
-  code      String    @db.VarChar(30)
-  fullName  String    @map("full_name") @db.VarChar(150)
-  phone     String?   @db.VarChar(20)
-  email     String?   @db.VarChar(320)
-  status    String    @default("ACTIVE") @db.VarChar(20)
-  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  userId     String?  @map("user_id") @db.Uuid
+  code       String   @db.VarChar(30)
+  fullName   String   @map("full_name") @db.VarChar(150)
+  phone      String?  @db.VarChar(20)
+  email      String?  @db.VarChar(320)
+  status     String   @default("ACTIVE") @db.VarChar(20)
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  business   Business           @relation("hr_employees_business_id", fields: [businessId], references: [id], onDelete: Cascade)
-  user       User?              @relation("hr_employees_user_id", fields: [userId], references: [id], onDelete: SetNull)
-  salary     EmployeeSalary?
-  schedules  ScheduleAssignment[]
-  payments   PayrollPayment[]
-  debts      EmployeeDebt[]
-  deductions DeductionEvent[]
+  business          Business             @relation("hr_employees_business_id", fields: [businessId], references: [id], onDelete: Cascade)
+  user              User?                @relation("hr_employees_user_id", fields: [userId], references: [id], onDelete: SetNull)
+  salary            EmployeeSalary?
+  schedules         ScheduleAssignment[]
+  attendanceRecords AttendanceRecord[]
+  payments          PayrollPayment[]
+  debts             EmployeeDebt[]
+  deductions        DeductionEvent[]
 
   @@unique([businessId, code], map: "uq_hr_employees_tenant_code")
   @@unique([businessId, email], map: "uq_hr_employees_tenant_email")
@@ -1738,7 +1740,7 @@ model Shift {
   createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt  DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  business  Business      @relation("hr_shifts_business_id", fields: [businessId], references: [id], onDelete: Cascade)
+  business  Business       @relation("hr_shifts_business_id", fields: [businessId], references: [id], onDelete: Cascade)
   schedules WorkSchedule[]
 
   @@unique([businessId, name], map: "uq_hr_shifts_tenant_name")
@@ -1777,9 +1779,10 @@ model WorkSchedule {
   createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  business    Business             @relation("hr_work_schedules_business_id", fields: [businessId], references: [id], onDelete: Cascade)
-  shift       Shift                @relation(fields: [shiftId], references: [id], onDelete: Restrict)
-  assignments ScheduleAssignment[]
+  business          Business             @relation("hr_work_schedules_business_id", fields: [businessId], references: [id], onDelete: Cascade)
+  shift             Shift                @relation(fields: [shiftId], references: [id], onDelete: Restrict)
+  assignments       ScheduleAssignment[]
+  attendanceRecords AttendanceRecord[]
 
   @@index([businessId, startDate], map: "idx_hr_work_schedules_tenant_start")
   @@map("hr_work_schedules")
@@ -1792,13 +1795,53 @@ model ScheduleAssignment {
   employeeId String   @map("employee_id") @db.Uuid
   createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  business  Business     @relation("hr_schedule_assignments_business_id", fields: [businessId], references: [id], onDelete: Cascade)
-  schedule  WorkSchedule @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
-  employee  Employee     @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  business Business     @relation("hr_schedule_assignments_business_id", fields: [businessId], references: [id], onDelete: Cascade)
+  schedule WorkSchedule @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
+  employee Employee     @relation(fields: [employeeId], references: [id], onDelete: Cascade)
 
   @@unique([scheduleId, employeeId], map: "uq_hr_schedule_assignments_pair")
   @@index([businessId, employeeId], map: "idx_hr_schedule_assignments_tenant_employee")
   @@map("hr_schedule_assignments")
+}
+
+model AttendanceSettings {
+  id                         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId                 String   @unique(map: "uq_hr_attendance_settings_business") @map("business_id") @db.Uuid
+  checkInOpensBeforeMinutes  Int      @default(120) @map("check_in_opens_before_minutes")
+  checkInClosesAfterMinutes  Int      @default(180) @map("check_in_closes_after_minutes")
+  checkOutOpensBeforeMinutes Int      @default(240) @map("check_out_opens_before_minutes")
+  checkOutClosesAfterMinutes Int      @default(480) @map("check_out_closes_after_minutes")
+  updatedAt                  DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  business Business @relation("hr_attendance_settings_business_id", fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@map("hr_attendance_settings")
+}
+
+model AttendanceRecord {
+  id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId        String    @map("business_id") @db.Uuid
+  employeeId        String    @map("employee_id") @db.Uuid
+  scheduleId        String?   @map("schedule_id") @db.Uuid
+  workDate          DateTime  @map("work_date") @db.Date
+  shiftName         String    @map("shift_name") @db.VarChar(100)
+  scheduledStartAt  DateTime  @map("scheduled_start_at") @db.Timestamptz(6)
+  scheduledEndAt    DateTime  @map("scheduled_end_at") @db.Timestamptz(6)
+  plannedMinutes    Int       @map("planned_minutes")
+  checkInAt         DateTime  @map("check_in_at") @db.Timestamptz(6)
+  checkInImagePath  String    @map("check_in_image_path") @db.VarChar(1024)
+  checkOutAt        DateTime? @map("check_out_at") @db.Timestamptz(6)
+  checkOutImagePath String?   @map("check_out_image_path") @db.VarChar(1024)
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  business Business      @relation("hr_attendance_records_business_id", fields: [businessId], references: [id], onDelete: Cascade)
+  employee Employee      @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  schedule WorkSchedule? @relation(fields: [scheduleId], references: [id], onDelete: SetNull)
+
+  @@unique([businessId, employeeId, scheduleId, workDate], map: "uq_hr_attendance_records_occurrence")
+  @@index([businessId, workDate], map: "idx_hr_attendance_records_tenant_date")
+  @@index([businessId, employeeId, workDate], map: "idx_hr_attendance_records_tenant_employee_date")
+  @@map("hr_attendance_records")
 }
 
 model PayrollSetting {
@@ -1820,24 +1863,24 @@ model PayrollSetting {
 }
 
 model SalaryTemplate {
-  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  businessId       String   @map("business_id") @db.Uuid
-  name             String   @db.VarChar(150)
-  periodType       String   @default("MONTH") @map("period_type")
-  periodStartDay   Int?     @map("period_start_day")
-  periodEndDay     Int?     @map("period_end_day")
-  customFrom       DateTime? @map("custom_from") @db.Date
-  customTo         DateTime? @map("custom_to") @db.Date
-  commissionEnabled Boolean  @default(false) @map("commission_enabled")
-  commissionType   String?  @map("commission_type")
-  revenueMode      String?  @map("revenue_mode")
-  minRevenue       Decimal? @map("min_revenue") @db.Decimal(14, 2)
-  commissionTiers  Json     @default("[]") @map("commission_tiers")
-  note             String?  @db.Text
-  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt        DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId        String    @map("business_id") @db.Uuid
+  name              String    @db.VarChar(150)
+  periodType        String    @default("MONTH") @map("period_type")
+  periodStartDay    Int?      @map("period_start_day")
+  periodEndDay      Int?      @map("period_end_day")
+  customFrom        DateTime? @map("custom_from") @db.Date
+  customTo          DateTime? @map("custom_to") @db.Date
+  commissionEnabled Boolean   @default(false) @map("commission_enabled")
+  commissionType    String?   @map("commission_type")
+  revenueMode       String?   @map("revenue_mode")
+  minRevenue        Decimal?  @map("min_revenue") @db.Decimal(14, 2)
+  commissionTiers   Json      @default("[]") @map("commission_tiers")
+  note              String?   @db.Text
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  business  Business         @relation("hr_salary_templates_business_id", fields: [businessId], references: [id], onDelete: Cascade)
+  business Business         @relation("hr_salary_templates_business_id", fields: [businessId], references: [id], onDelete: Cascade)
   salaries EmployeeSalary[]
 
   @@unique([businessId, name], map: "uq_hr_salary_templates_tenant_name")
@@ -1845,21 +1888,21 @@ model SalaryTemplate {
 }
 
 model EmployeeSalary {
-  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  businessId    String    @map("business_id") @db.Uuid
-  employeeId    String    @unique(map: "uq_hr_employee_salaries_employee") @map("employee_id") @db.Uuid
-  templateId    String?   @map("template_id") @db.Uuid
-  paymentType   String    @map("payment_type") @db.VarChar(20)
-  rate          Decimal   @db.Decimal(14, 2)
-  allowanceIds  Json      @default("[]") @map("allowance_ids")
-  deductionIds  Json      @default("[]") @map("deduction_ids")
-  effectiveFrom DateTime  @map("effective_from") @db.Date
-  note          String?   @db.Text
-  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId    String   @map("business_id") @db.Uuid
+  employeeId    String   @unique(map: "uq_hr_employee_salaries_employee") @map("employee_id") @db.Uuid
+  templateId    String?  @map("template_id") @db.Uuid
+  paymentType   String   @map("payment_type") @db.VarChar(20)
+  rate          Decimal  @db.Decimal(14, 2)
+  allowanceIds  Json     @default("[]") @map("allowance_ids")
+  deductionIds  Json     @default("[]") @map("deduction_ids")
+  effectiveFrom DateTime @map("effective_from") @db.Date
+  note          String?  @db.Text
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  business  Business        @relation("hr_employee_salaries_business_id", fields: [businessId], references: [id], onDelete: Cascade)
-  employee  Employee        @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  business Business        @relation("hr_employee_salaries_business_id", fields: [businessId], references: [id], onDelete: Cascade)
+  employee Employee        @relation(fields: [employeeId], references: [id], onDelete: Cascade)
   template SalaryTemplate? @relation(fields: [templateId], references: [id], onDelete: SetNull)
 
   @@unique([businessId, employeeId], map: "uq_hr_employee_salaries_tenant_employee")
@@ -1883,16 +1926,16 @@ model Allowance {
 }
 
 model Deduction {
-  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  businessId     String   @map("business_id") @db.Uuid
-  name           String   @db.VarChar(150)
-  amountType     String   @default("AMOUNT") @map("amount_type") @db.VarChar(10)
-  amount         Decimal  @db.Decimal(14, 2)
-  reasonType     String   @default("FIXED") @map("reason_type") @db.VarChar(10)
-  conditionType  String   @default("ONCE") @map("condition_type") @db.VarChar(15)
-  intervalMinutes Int?    @map("interval_minutes")
-  isActive       Boolean  @default(true) @map("is_active")
-  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId      String   @map("business_id") @db.Uuid
+  name            String   @db.VarChar(150)
+  amountType      String   @default("AMOUNT") @map("amount_type") @db.VarChar(10)
+  amount          Decimal  @db.Decimal(14, 2)
+  reasonType      String   @default("FIXED") @map("reason_type") @db.VarChar(10)
+  conditionType   String   @default("ONCE") @map("condition_type") @db.VarChar(15)
+  intervalMinutes Int?     @map("interval_minutes")
+  isActive        Boolean  @default(true) @map("is_active")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   business Business @relation("hr_deductions_business_id", fields: [businessId], references: [id], onDelete: Cascade)
 
@@ -1938,21 +1981,21 @@ model EmployeeDebt {
 }
 
 model DeductionEvent {
-  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  businessId String   @map("business_id") @db.Uuid
-  employeeId String   @map("employee_id") @db.Uuid
-  deductionId String? @map("deduction_id") @db.Uuid
-  reasonType String   @map("reason_type") @db.VarChar(10)
-  amount     Decimal  @db.Decimal(14, 2)
-  minutes    Int?     @map("minutes")
-  happenedAt DateTime @map("happened_at") @db.Date
-  note       String?  @db.Text
-  createdBy  String   @map("created_by") @db.Uuid
-  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId  String   @map("business_id") @db.Uuid
+  employeeId  String   @map("employee_id") @db.Uuid
+  deductionId String?  @map("deduction_id") @db.Uuid
+  reasonType  String   @map("reason_type") @db.VarChar(10)
+  amount      Decimal  @db.Decimal(14, 2)
+  minutes     Int?     @map("minutes")
+  happenedAt  DateTime @map("happened_at") @db.Date
+  note        String?  @db.Text
+  createdBy   String   @map("created_by") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  business  Business  @relation("hr_deduction_events_business_id", fields: [businessId], references: [id], onDelete: Cascade)
-  employee  Employee  @relation(fields: [employeeId], references: [id], onDelete: Cascade)
-  creator   User      @relation("hr_deduction_events_creator", fields: [createdBy], references: [id], onDelete: Restrict)
+  business Business @relation("hr_deduction_events_business_id", fields: [businessId], references: [id], onDelete: Cascade)
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  creator  User     @relation("hr_deduction_events_creator", fields: [createdBy], references: [id], onDelete: Restrict)
 
   @@index([businessId, employeeId, happenedAt], map: "idx_hr_deduction_events_tenant_employee")
   @@map("hr_deduction_events")

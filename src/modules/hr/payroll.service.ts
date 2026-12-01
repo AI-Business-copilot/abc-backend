@@ -3,8 +3,11 @@ import { Prisma } from "@prisma/client";
 import { HttpError } from "../../shared/http/http-error";
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import { date, decimal, id, isoDate, money, oneOf, optionalText, text } from "./hr.input";
-
-type DayInfo = { day: Date; holidayId: string; isPaid: boolean };
+import {
+  earlyLeaveMinutes,
+  lateMinutes,
+  summarizeAttendance,
+} from "./attendance-calculations";
 
 /** Decimal.js khong co phuong thuc max tren instance; dung ham rieng de tranh luong am. */
 function nonNegative(value: Prisma.Decimal) {
@@ -17,14 +20,6 @@ function addDays(value: Date, days: number) {
   return result;
 }
 
-function diffDays(from: Date, to: Date) {
-  return Math.round((to.getTime() - from.getTime()) / 86_400_000);
-}
-
-function dayKey(value: Date) {
-  return value.toISOString().slice(0, 10);
-}
-
 function dec(value: Prisma.Decimal | number | string) {
   return value instanceof Prisma.Decimal ? value : new Prisma.Decimal(String(value));
 }
@@ -33,33 +28,19 @@ function sum(values: Prisma.Decimal[]) {
   return values.reduce((acc, value) => acc.add(value), new Prisma.Decimal(0));
 }
 
-type ScheduleRow = Prisma.WorkScheduleGetPayload<{ include: { shift: true } }>;
-
-/** Dem so ngay lam va so gio tu lich lap lai, co tinh ngay le duoc chon lam viec. */
-function workUnits(schedules: ScheduleRow[], holidays: DayInfo[], from: Date, to: Date) {
-  let days = 0;
-  let hours = new Prisma.Decimal(0);
-  const holidayIds = new Set<string>();
-  for (const schedule of schedules) {
-    if (schedule.status !== "ACTIVE") continue;
-    const workingHolidays = Array.isArray(schedule.workingHolidayIds) ? schedule.workingHolidayIds as string[] : [];
-    const step = schedule.repeatUnit === "WEEK" ? 7 * schedule.repeatCount : schedule.repeatCount;
-    const first = schedule.startDate > from ? schedule.startDate : from;
-    const last = schedule.endDate && schedule.endDate < to ? schedule.endDate : to;
-    for (let cursor = new Date(first.getTime()); cursor <= last; cursor = addDays(cursor, 1)) {
-      if (diffDays(schedule.startDate, cursor) % step !== 0) continue;
-      const holiday = holidays.find((entry) => dayKey(entry.day) === dayKey(cursor));
-      const isWorkingHoliday = holiday ? workingHolidays.includes(holiday.holidayId) : false;
-      if (holiday && !isWorkingHoliday) continue;
-      if (schedule.repeatUnit === "WEEK") {
-        if (!schedule.weekdays.includes(cursor.getUTCDay())) continue;
-      } else if (!schedule.monthDays.includes(cursor.getUTCDate())) continue;
-      days += 1;
-      hours = hours.add(dec(schedule.shift.totalHours));
-      if (holiday) holidayIds.add(holiday.holidayId);
-    }
-  }
-  return { days, hours, holidayIds };
+function violationDeduction(
+  minutes: number,
+  deduction: Prisma.DeductionGetPayload<Record<string, never>>,
+  base: Prisma.Decimal,
+) {
+  if (minutes <= 0) return new Prisma.Decimal(0);
+  const multiplier = deduction.conditionType === "PER_MINUTES" && deduction.intervalMinutes
+    ? Math.max(1, Math.ceil(minutes / deduction.intervalMinutes))
+    : 1;
+  const amount = deduction.amountType === "PERCENT"
+    ? base.mul(deduction.amount).div(100)
+    : deduction.amount;
+  return amount.mul(multiplier);
 }
 
 function commissionFor(
@@ -112,13 +93,9 @@ export class PayrollService {
 
   async summary(businessId: string, query: Record<string, unknown>) {
     const { from, to } = await this.resolvePeriod(businessId, query);
-    const [employees, setting, schedules, holidays, orders, payments, debts, events, allowances, deductions, templates] = await Promise.all([
+    const [employees, setting, holidays, orders, payments, debts, events, allowances, deductions, templates, attendanceRecords] = await Promise.all([
       prisma.employee.findMany({ where: { businessId, status: "ACTIVE" }, orderBy: { code: "asc" } }),
       prisma.payrollSetting.findUnique({ where: { businessId } }),
-      prisma.workSchedule.findMany({
-        where: { businessId },
-        include: { shift: true, assignments: true },
-      }),
       prisma.holiday.findMany({ where: { businessId } }),
       prisma.order.findMany({
         where: { businessId, status: "COMPLETED", createdAt: { gte: from, lt: addDays(to, 1) } },
@@ -131,28 +108,38 @@ export class PayrollService {
       prisma.allowance.findMany({ where: { businessId } }),
       prisma.deduction.findMany({ where: { businessId } }),
       prisma.salaryTemplate.findMany({ where: { businessId } }),
+      prisma.attendanceRecord.findMany({
+        where: { businessId, workDate: { gte: from, lte: to } },
+      }),
     ]);
     const salaries = await prisma.employeeSalary.findMany({ where: { businessId } });
     const salariesByEmployee = new Map(salaries.map((row) => [row.employeeId, row]));
     const templatesById = new Map(templates.map((row) => [row.id, row]));
     const allowancesById = new Map(allowances.map((row) => [row.id, row]));
     const deductionsById = new Map(deductions.map((row) => [row.id, row]));
-    const holidayInfo = holidays.map((row) => ({ day: row.date, holidayId: row.id, isPaid: row.isPaid }));
     const paidHolidayIds = new Set((setting?.paidHolidayIds as string[] | undefined) ?? []);
     const storeRevenue = sum(orders.map((order) => dec(order.totalNetAmount)));
     const storeProfit = sum(orders.map((order) => dec(order.grossProfit)));
 
     const items = employees.map((employee) => {
       const salary = salariesByEmployee.get(employee.id);
-      const employeeSchedules = schedules.filter((schedule) => schedule.assignments.some((item) => item.employeeId === employee.id));
-      const units = workUnits(employeeSchedules, holidayInfo, from, to);
+      const employeeAttendance = attendanceRecords.filter((record) => record.employeeId === employee.id);
+      const attendance = summarizeAttendance(employeeAttendance);
       const inSettingScope = setting?.applyToAll === true
         || ((setting?.employeeIds as string[] | undefined) ?? []).includes(employee.id);
-      const paidDays = inSettingScope
-        ? holidays.filter((holiday) => paidHolidayIds.has(holiday.id) && holiday.date >= from && holiday.date <= to).length
-        : 0;
-      const effectiveDays = units.days + paidDays;
-      const effectiveHours = units.hours.add(new Prisma.Decimal(paidDays).mul(8));
+      const applicablePaidHolidays = inSettingScope
+        ? holidays.filter((holiday) =>
+          paidHolidayIds.has(holiday.id)
+          && holiday.date >= from
+          && holiday.date <= to
+          && employeeAttendance.some((record) =>
+            record.checkOutAt !== null && isoDate(record.workDate) === isoDate(holiday.date),
+          ),
+        )
+        : [];
+      const paidDays = applicablePaidHolidays.length;
+      const effectiveDays = attendance.workedDays;
+      const effectiveHours = new Prisma.Decimal(attendance.workedMinutes).div(60);
       const base = !salary ? new Prisma.Decimal(0)
         : salary.paymentType === "FIXED" ? dec(salary.rate)
         : salary.paymentType === "HOURLY" ? effectiveHours.mul(dec(salary.rate))
@@ -188,7 +175,47 @@ export class PayrollService {
       const fixedAmount = sum(fixedDeductions.map((item) =>
         item.amountType === "PERCENT" ? base.mul(dec(item.amount)).div(100) : dec(item.amount),
       ));
-      const deductionAmount = eventAmount.add(fixedAmount);
+      const attendanceDeductions = ((salary?.deductionIds as string[] | undefined) ?? [])
+        .map((itemId) => deductionsById.get(itemId))
+        .filter((item): item is NonNullable<typeof item> => Boolean(item))
+        .filter((item) => item.reasonType === "LATE" || item.reasonType === "EARLY")
+        .flatMap((deduction) => employeeAttendance
+          .filter((record) => record.checkOutAt !== null)
+          .filter((record) => {
+            const reason = deduction.reasonType;
+            const minutes = reason === "LATE"
+              ? lateMinutes({
+                scheduledStartAt: record.scheduledStartAt,
+                scheduledEndAt: record.scheduledEndAt,
+                checkInAt: record.checkInAt,
+                checkOutAt: record.checkOutAt,
+              })
+              : earlyLeaveMinutes({
+                scheduledStartAt: record.scheduledStartAt,
+                scheduledEndAt: record.scheduledEndAt,
+                checkInAt: record.checkInAt,
+                checkOutAt: record.checkOutAt,
+              });
+            const manualEventExists = employeeEvents.some((event) =>
+              event.reasonType === reason
+              && isoDate(event.happenedAt) === isoDate(record.workDate)
+              && (!event.deductionId || event.deductionId === deduction.id),
+            );
+            return minutes > 0 && !manualEventExists;
+          })
+          .map((record) => {
+            const timing = {
+              scheduledStartAt: record.scheduledStartAt,
+              scheduledEndAt: record.scheduledEndAt,
+              checkInAt: record.checkInAt,
+              checkOutAt: record.checkOutAt,
+            };
+            const minutes = deduction.reasonType === "LATE"
+              ? lateMinutes(timing)
+              : earlyLeaveMinutes(timing);
+            return violationDeduction(minutes, deduction, base);
+          }));
+      const deductionAmount = eventAmount.add(fixedAmount).add(sum(attendanceDeductions));
       const gross = base.add(allowanceAmount).add(commission).sub(deductionAmount);
       const paid = sum(payments.filter((payment) => payment.employeeId === employee.id).map((payment) => dec(payment.amount)));
       const debtEntries = debts.filter((entry) => entry.employeeId === employee.id);
@@ -200,8 +227,10 @@ export class PayrollService {
         configured: Boolean(salary),
         paymentType: salary?.paymentType ?? null,
         rate: salary ? money(salary.rate) : null,
-        workDays: units.days,
-        workHours: money(units.hours),
+        workDays: attendance.workedDays,
+        workHours: money(effectiveHours),
+        lateMinutes: attendance.lateMinutes,
+        earlyLeaveMinutes: attendance.earlyLeaveMinutes,
         paidDays,
         baseSalary: money(base),
         allowance: money(allowanceAmount),

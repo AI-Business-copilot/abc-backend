@@ -236,6 +236,257 @@ export class AttendanceService {
     if (!result.count) throw new HttpError(404, "Khong tim thay lich lam viec.");
     return { ok: true };
   }
+
+  // === Import Excel ===
+  private async readImportSheet(file: Express.Multer.File) {
+    const workbook = new ExcelJS.Workbook();
+    try {
+      await workbook.xlsx.load(file.buffer as unknown as Parameters<typeof workbook.xlsx.load>[0]);
+    } catch {
+      throw new HttpError(400, "Khong doc duoc file. Hay dung mau Excel .xlsx.");
+    }
+    const sheet = workbook.worksheets[0];
+    if (!sheet || sheet.rowCount < 2) throw new HttpError(400, "File can co tieu de o dong dau va it nhat mot dong du lieu.");
+    if (sheet.rowCount > 1001) throw new HttpError(400, "Moi file toi da 1000 dong du lieu.");
+    const headers = Array.from(
+      { length: Math.max(sheet.columnCount, 8) },
+      (_, index) => normalize(cellText(sheet.getRow(1), index + 1)),
+    );
+    const column = (aliases: string[]) => headers.findIndex((header) => aliases.includes(header)) + 1;
+    return { sheet, column };
+  }
+
+  async importShifts(businessId: string, file: Express.Multer.File) {
+    const { sheet, column } = await this.readImportSheet(file);
+    const columns = {
+      name: column(["ten ca", "ten", "name"]),
+      start: column(["gio bat dau", "bat dau", "start", "starttime"]),
+      end: column(["gio ket thuc", "ket thuc", "end", "endtime"]),
+      active: column(["trang thai", "status"]),
+    };
+    if (!columns.name || !columns.start || !columns.end) {
+      throw new HttpError(400, "Thieu cot bat buoc: Ten ca, Gio bat dau hoac Gio ket thuc.");
+    }
+    const existing = await prisma.shift.findMany({ where: { businessId }, select: { name: true } });
+    const used = new Set(existing.map((row) => normalize(row.name)));
+    const errors: ImportError[] = [];
+    const accepted: Array<{
+      row: number; name: string; startTime: string; endTime: string; totalHours: Prisma.Decimal; isActive: boolean;
+    }> = [];
+
+    sheet.eachRow((row, index) => {
+      if (index === 1) return;
+      const rawName = cellText(row, columns.name);
+      const rawStart = cellText(row, columns.start);
+      const rawEnd = cellText(row, columns.end);
+      const rawActive = columns.active ? cellText(row, columns.active) : "";
+      if (!rawName && !rawStart && !rawEnd) return;
+      try {
+        const name = text(rawName, "Ten ca", 100);
+        const startTime = time(rawStart, "Gio bat dau");
+        const endTime = time(rawEnd, "Gio ket thuc");
+        const totalHours = shiftHours(startTime, endTime);
+        const key = normalize(name);
+        if (used.has(key)) throw new HttpError(400, "Ten ca da ton tai.");
+        const activeText = normalize(rawActive);
+        const isActive = !activeText || !["0", "false", "khong", "ngung", "inactive"].includes(activeText);
+        used.add(key);
+        accepted.push({ row: index, name, startTime, endTime, totalHours, isActive });
+      } catch (error) {
+        errors.push({ row: index, message: error instanceof Error ? error.message : "Dong khong hop le." });
+      }
+    });
+    if (!accepted.length && !errors.length) throw new HttpError(400, "File khong co ca lam viec nao.");
+
+    const created: Prisma.ShiftGetPayload<Record<string, never>>[] = [];
+    for (const entry of accepted) {
+      const duplicate = await prisma.shift.findFirst({ where: { businessId, name: entry.name }, select: { id: true } });
+      if (duplicate) {
+        errors.push({ row: entry.row, message: `Ca "${entry.name}" da ton tai.` });
+        continue;
+      }
+      created.push(await prisma.shift.create({
+        data: {
+          businessId, name: entry.name, startTime: entry.startTime, endTime: entry.endTime,
+          totalHours: entry.totalHours, isActive: entry.isActive,
+        },
+      }));
+    }
+    return { created: created.length, skipped: errors.length, errors, shifts: created.map(presentShift) };
+  }
+
+  async importHolidays(businessId: string, file: Express.Multer.File) {
+    const { sheet, column } = await this.readImportSheet(file, "holidays");
+    const columns = {
+      name: column(["ten ngay le", "ten", "name"]),
+      date: column(["ngay", "ngay le", "date"]),
+      paid: column(["tinh luong", "co luong", "paid", "isPaid"]),
+    };
+    if (!columns.name || !columns.date) throw new HttpError(400, "Thieu cot bat buoc: Ten ngay le hoac Ngay.");
+    const existing = await prisma.holiday.findMany({ where: { businessId }, select: { date: true } });
+    const used = new Set(existing.map((row) => isoDate(row.date)));
+    const errors: ImportError[] = [];
+    const accepted: Array<{ row: number; name: string; date: Date; isPaid: boolean }> = [];
+
+    sheet.eachRow((row, index) => {
+      if (index === 1) return;
+      const rawName = cellText(row, columns.name);
+      const rawDate = cellText(row, columns.date);
+      const rawPaid = columns.paid ? cellText(row, columns.paid) : "";
+      if (!rawName && !rawDate) return;
+      try {
+        const name = text(rawName, "Ten ngay le", 150);
+        const holidayDate = date(rawDate, "Ngay le")!;
+        const key = isoDate(holidayDate);
+        if (used.has(key)) throw new HttpError(400, "Ngay le nay da ton tai.");
+        const paidText = normalize(rawPaid);
+        const isPaid = !paidText || !["0", "false", "khong", "ngung", "unpaid"].includes(paidText);
+        used.add(key);
+        accepted.push({ row: index, name, date: holidayDate, isPaid });
+      } catch (error) {
+        errors.push({ row: index, message: error instanceof Error ? error.message : "Dong khong hop le." });
+      }
+    });
+    if (!accepted.length && !errors.length) throw new HttpError(400, "File khong co ngay le nao.");
+
+    const created: Array<{ id: string; name: string; date: Date; isPaid: boolean }> = [];
+    for (const entry of accepted) {
+      const duplicate = await prisma.holiday.findFirst({ where: { businessId, date: entry.date }, select: { id: true } });
+      if (duplicate) {
+        errors.push({ row: entry.row, message: "Ngay le nay da ton tai." });
+        continue;
+      }
+      created.push(await prisma.holiday.create({
+        data: { businessId, name: entry.name, date: entry.date, isPaid: entry.isPaid },
+      }));
+    }
+    return { created: created.length, skipped: errors.length, errors, holidays: created.map(presentHoliday) };
+  }
+
+  async importSchedules(businessId: string, file: Express.Multer.File) {
+    const { sheet, column } = await this.readImportSheet(file, "schedules");
+    const columns = {
+      name: column(["ten lich", "ten lich lam viec", "ten", "name"]),
+      start: column(["ngay bat dau", "bat dau", "start", "startdate"]),
+      end: column(["ngay ket thuc", "ket thuc", "end", "enddate"]),
+      unit: column(["lap theo", "don vi lap", "repeat", "repeatunit"]),
+      count: column(["so lan lap", "lan lap", "count", "repeatcount"]),
+      weekdays: column(["thu", "thu trong tuan", "weekdays"]),
+      monthDays: column(["ngay trong thang", "monthdays"]),
+      shift: column(["ca lam viec", "ca", "shift"]),
+      holidays: column(["ngay le lam viec", "working holidays"]),
+      status: column(["trang thai", "status"]),
+    };
+    if (!columns.name || !columns.start || !columns.shift) {
+      throw new HttpError(400, "Thieu cot bat buoc: Ten lich, Ngay bat dau hoac Ca lam viec.");
+    }
+    const [shifts, holidays, existing] = await Promise.all([
+      prisma.shift.findMany({ where: { businessId }, select: { id: true, name: true } }),
+      prisma.holiday.findMany({ where: { businessId }, select: { id: true, name: true } }),
+      prisma.workSchedule.findMany({ where: { businessId }, select: { name: true } }),
+    ]);
+    const shiftIds = new Map(shifts.map((row) => [normalize(row.name), row.id]));
+    const holidayIds = new Map(holidays.map((row) => [normalize(row.name), row.id]));
+    const used = new Set(existing.map((row) => normalize(row.name)));
+    const errors: ImportError[] = [];
+    const accepted: Array<{ row: number; payload: Record<string, unknown> }> = [];
+
+    sheet.eachRow((row, index) => {
+      if (index === 1) return;
+      const rawName = cellText(row, columns.name);
+      const rawStart = cellText(row, columns.start);
+      const rawShift = cellText(row, columns.shift);
+      if (!rawName && !rawStart && !rawShift) return;
+      try {
+        const name = text(rawName, "Ten lich lam viec", 150);
+        const key = normalize(name);
+        if (used.has(key)) throw new HttpError(400, "Ten lich lam viec da ton tai.");
+        const startDate = date(rawStart, "Ngay bat dau")!;
+        const endDate = columns.end ? date(cellText(row, columns.end), "Ngay ket thuc", false) : null;
+        if (endDate && endDate < startDate) throw new HttpError(400, "Ngay ket thuc phai sau ngay bat dau.");
+        const unitText = columns.unit ? normalize(cellText(row, columns.unit)) : "";
+        const repeatUnit: "DAY" | "WEEK" = !unitText || unitText.includes("tuan") || unitText.includes("week")
+          ? "WEEK"
+          : unitText.includes("thang") || unitText.includes("ngay") || unitText.includes("day") || unitText.includes("month")
+            ? "DAY"
+            : oneOf(cellText(row, columns.unit).toUpperCase(), "Don vi lap lai", ["DAY", "WEEK"] as const);
+        const repeatCount = integer(columns.count ? cellText(row, columns.count) || 1 : 1, "So lan lap lai", 1, 31);
+        const weekdays = numberArray(
+          (columns.weekdays ? splitList(cellText(row, columns.weekdays)) : [])
+            .map((item) => weekdayAliases[normalize(item)])
+            .filter((item): item is number => item !== undefined),
+          "Thu trong tuan", 0, 6,
+        );
+        const monthDays = numberArray(
+          (columns.monthDays ? cellText(row, columns.monthDays).split(/[^\d]+/) : [])
+            .map((item) => Number(item))
+            .filter((item) => Number.isFinite(item)),
+          "Ngay trong thang", 1, 31,
+        );
+        if (repeatUnit === "WEEK" && !weekdays.length) throw new HttpError(400, "Chon it nhat mot thu trong tuan.");
+        if (repeatUnit === "DAY" && !monthDays.length) throw new HttpError(400, "Chon it nhat mot ngay trong thang.");
+        const shiftId = shiftIds.get(normalize(rawShift));
+        if (!shiftId) throw new HttpError(400, `Khong tim thay ca lam viec "${rawShift}". Hay import ca truoc.`);
+        const workingHolidayIds = (columns.holidays ? splitList(cellText(row, columns.holidays)) : []).map((item) => {
+          const found = holidayIds.get(normalize(item));
+          if (!found) throw new HttpError(400, `Khong tim thay ngay le "${item}".`);
+          return found;
+        });
+        const statusText = columns.status ? normalize(cellText(row, columns.status)) : "";
+        const status = ["0", "false", "khong", "ngung", "inactive"].includes(statusText) ? "INACTIVE" : "ACTIVE";
+        used.add(key);
+        accepted.push({
+          row: index,
+          payload: {
+            name, startDate: startDate.toISOString().slice(0, 10),
+            endDate: endDate ? endDate.toISOString().slice(0, 10) : null,
+            repeatUnit, repeatCount, weekdays, monthDays,
+            workingHolidayIds: [...new Set(workingHolidayIds)], shiftId, status,
+          },
+        });
+      } catch (error) {
+        errors.push({ row: index, message: error instanceof Error ? error.message : "Dong khong hop le." });
+      }
+    });
+    if (!accepted.length && !errors.length) throw new HttpError(400, "File khong co lich lam viec nao.");
+
+    const created: Array<Awaited<ReturnType<AttendanceService["getSchedule"]>>> = [];
+    for (const entry of accepted) {
+      try {
+        const result = await this.createSchedule(businessId, entry.payload);
+        created.push(result.schedule);
+      } catch (error) {
+        errors.push({ row: entry.row, message: error instanceof Error ? error.message : "Dong khong hop le." });
+      }
+    }
+    return { created: created.length, skipped: errors.length, errors, schedules: created };
+  }
+
+  async importTemplate(kind: ImportKind) {
+    const workbook = new ExcelJS.Workbook();
+    const titles: Record<ImportKind, string> = {
+      shifts: "Ca lam viec", holidays: "Ngay le", schedules: "Lich lam viec",
+    };
+    const sheet = workbook.addWorksheet(titles[kind]);
+    if (kind === "shifts") {
+      sheet.addRow(["Ten ca", "Gio bat dau", "Gio ket thuc", "Trang thai"]);
+      sheet.addRow(["Ca sang", "08:00", "17:00", "Dang su dung"]);
+      sheet.columns = [{ width: 24 }, { width: 16 }, { width: 16 }, { width: 18 }];
+    } else if (kind === "holidays") {
+      sheet.addRow(["Ten ngay le", "Ngay", "Tinh luong"]);
+      sheet.addRow(["Ngay quoc te lao dong", "2026-05-01", "Co"]);
+      sheet.columns = [{ width: 32 }, { width: 16 }, { width: 16 }];
+    } else {
+      sheet.addRow(["Ten lich", "Ngay bat dau", "Ngay ket thuc", "Lap theo", "So lan lap", "Thu", "Ngay trong thang", "Ca lam viec", "Ngay le lam viec", "Trang thai"]);
+      sheet.addRow(["Lich ca sang", "2026-05-01", "", "Tuan", "4", "T2, T3, T4, T5, T6", "", "Ca sang", "", "Dang ap dung"]);
+      sheet.columns = [
+        { width: 24 }, { width: 16 }, { width: 16 }, { width: 12 }, { width: 14 },
+        { width: 24 }, { width: 20 }, { width: 20 }, { width: 28 }, { width: 18 },
+      ];
+    }
+    sheet.getRow(1).font = { bold: true };
+    return Buffer.from(await workbook.xlsx.writeBuffer());
+  }
 }
 
 export const attendanceService = new AttendanceService();
