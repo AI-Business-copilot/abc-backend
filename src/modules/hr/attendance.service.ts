@@ -3,8 +3,16 @@ import { Prisma } from "@prisma/client";
 import { HttpError } from "../../shared/http/http-error";
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import {
-  boolean, date, decimal, id, integer, isoDate, money, numberArray, oneOf, stringArray, text, time,
+  boolean, date, id, integer, isoDate, money, numberArray, oneOf, stringArray, text, time,
 } from "./hr.input";
+
+function shiftHours(startTime: string, endTime: string) {
+  const [startHour, startMinute] = startTime.split(":").map(Number);
+  const [endHour, endMinute] = endTime.split(":").map(Number);
+  let durationMinutes = endHour * 60 + endMinute - (startHour * 60 + startMinute);
+  if (durationMinutes <= 0) durationMinutes += 24 * 60;
+  return new Prisma.Decimal(durationMinutes).dividedBy(60).toDecimalPlaces(2);
+}
 
 function presentShift(row: Prisma.ShiftGetPayload<Record<string, never>>) {
   return {
@@ -32,8 +40,7 @@ export class AttendanceService {
     const name = text(body.name, "Ten ca", 100);
     const startTime = time(body.startTime, "Gio bat dau");
     const endTime = time(body.endTime, "Gio ket thuc");
-    if (endTime <= startTime) throw new HttpError(400, "Gio ket thuc phai sau gio bat dau.");
-    const totalHours = decimal(body.totalHours, "Tong gio", 0.25, 24);
+    const totalHours = shiftHours(startTime, endTime);
     const duplicate = await prisma.shift.findFirst({ where: { businessId, name } });
     if (duplicate) throw new HttpError(409, "Ten ca nay da ton tai.");
     const row = await prisma.shift.create({
@@ -49,8 +56,9 @@ export class AttendanceService {
     const name = body.name === undefined ? existing.name : text(body.name, "Ten ca", 100);
     const startTime = body.startTime === undefined ? existing.startTime : time(body.startTime, "Gio bat dau");
     const endTime = body.endTime === undefined ? existing.endTime : time(body.endTime, "Gio ket thuc");
-    if (endTime <= startTime) throw new HttpError(400, "Gio ket thuc phai sau gio bat dau.");
-    const totalHours = body.totalHours === undefined ? existing.totalHours : decimal(body.totalHours, "Tong gio", 0.25, 24);
+    const totalHours = startTime === existing.startTime && endTime === existing.endTime
+      ? existing.totalHours
+      : shiftHours(startTime, endTime);
     const duplicate = await prisma.shift.findFirst({ where: { businessId, name, id: { not: shiftId } } });
     if (duplicate) throw new HttpError(409, "Ten ca nay da ton tai.");
     const row = await prisma.shift.update({
