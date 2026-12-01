@@ -3,6 +3,7 @@ import { Prisma } from "@prisma/client";
 import { HttpError } from "../../shared/http/http-error";
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import { date, decimal, id, isoDate, money, oneOf, optionalText, text } from "./hr.input";
+import { calculateCommission } from "./payroll-calculations";
 import {
   earlyLeaveMinutes,
   lateMinutes,
@@ -41,32 +42,6 @@ function violationDeduction(
     ? base.mul(deduction.amount).div(100)
     : deduction.amount;
   return amount.mul(multiplier);
-}
-
-function commissionFor(
-  template: Prisma.SalaryTemplateGetPayload<Record<string, never>> | null,
-  revenue: Prisma.Decimal,
-) {
-  if (!template || !template.commissionEnabled) return new Prisma.Decimal(0);
-  const tiers = (Array.isArray(template.commissionTiers) ? template.commissionTiers : []) as Array<Record<string, unknown>>;
-  if (!tiers.length) return new Prisma.Decimal(0);
-  const rate = (tier: Record<string, unknown>) => dec((tier.ratePercent as string) ?? 0).div(100);
-  const fixed = (tier: Record<string, unknown>) => dec((tier.amount as string) ?? 0);
-  if (template.commissionType === "PERSONAL_REVENUE" && template.revenueMode === "TIER") {
-    let matched: Record<string, unknown> | null = null;
-    for (const tier of tiers) {
-      if (revenue.gte(dec((tier.fromAmount as string) ?? 0))) matched = tier;
-    }
-    return matched ? revenue.mul(rate(matched)).add(fixed(matched)) : new Prisma.Decimal(0);
-  }
-  if (template.commissionType === "PERSONAL_REVENUE" && template.revenueMode === "ABOVE_MIN") {
-    const minimum = template.minRevenue ?? new Prisma.Decimal(0);
-    const excess = revenue.sub(minimum);
-    if (excess.lte(0)) return new Prisma.Decimal(0);
-    return excess.mul(rate(tiers[0])).add(fixed(tiers[0]));
-  }
-  const tier = tiers[0];
-  return revenue.mul(rate(tier)).add(fixed(tier));
 }
 
 export class PayrollService {
@@ -151,7 +126,9 @@ export class PayrollService {
       const template = salary?.templateId ? templatesById.get(salary.templateId) ?? null : null;
       const commissionBase = template?.commissionType === "STORE_REVENUE" ? storeRevenue
         : template?.commissionType === "GROSS_PROFIT" ? storeProfit : personalRevenue;
-      const commission = setting?.hasCommission === false ? new Prisma.Decimal(0) : commissionFor(template, commissionBase);
+      const commission = setting?.hasCommission === false
+        ? new Prisma.Decimal(0)
+        : calculateCommission(template, commissionBase, base);
 
       const selectedAllowances = ((salary?.allowanceIds as string[] | undefined) ?? [])
         .map((itemId) => allowancesById.get(itemId)).filter((item): item is NonNullable<typeof item> => Boolean(item));

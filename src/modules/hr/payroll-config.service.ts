@@ -23,13 +23,16 @@ function presentSetting(row: {
   };
 }
 
-function presentTemplate(row: Prisma.SalaryTemplateGetPayload<Record<string, never>>) {
+function presentTemplate(
+  row: Prisma.SalaryTemplateGetPayload<Record<string, never>>,
+  monthlyStartDay = row.periodStartDay,
+) {
   return {
     id: row.id,
     name: row.name,
     periodType: row.periodType,
-    periodStartDay: row.periodStartDay,
-    periodEndDay: row.periodEndDay,
+    periodStartDay: row.periodType === "MONTH" ? monthlyStartDay : row.periodStartDay,
+    periodEndDay: row.periodType === "MONTH" ? null : row.periodEndDay,
     customFrom: isoDate(row.customFrom),
     customTo: isoDate(row.customTo),
     commissionEnabled: row.commissionEnabled,
@@ -56,7 +59,10 @@ function presentDeduction(row: {
   };
 }
 
-type CommissionTier = { name: string; fromAmount: string; ratePercent: string; amount: string };
+type CommissionBonusType = "FIXED" | "SALARY_PERCENT" | "EXCESS_REVENUE_PERCENT";
+type CommissionTier = {
+  name: string; fromAmount: string; ratePercent: string; amount: string; bonusType?: CommissionBonusType;
+};
 
 function parseTiers(value: unknown): CommissionTier[] {
   const raw = jsonArray(value, "Bang hoa hong");
@@ -65,11 +71,15 @@ function parseTiers(value: unknown): CommissionTier[] {
       throw new HttpError(400, `Dong hoa hong ${index + 1} khong hop le.`);
     }
     const item = entry as Record<string, unknown>;
+    const bonusType = item.bonusType === undefined
+      ? undefined
+      : oneOf(item.bonusType, "Cach tinh hoa hong vuot muc", ["FIXED", "SALARY_PERCENT", "EXCESS_REVENUE_PERCENT"] as const);
     return {
       name: text(item.name, `Ten muc hoa hong dong ${index + 1}`, 100),
       fromAmount: money(decimal(item.fromAmount ?? 0, "Tu tien", 0)),
       ratePercent: money(decimal(item.ratePercent ?? 0, "Ty le hoa hong", 0, 100)),
       amount: money(decimal(item.amount ?? 0, "Tien hoa hong co dinh", 0)),
+      ...(bonusType ? { bonusType } : {}),
     };
   }).sort((a, b) => Number(a.fromAmount) - Number(b.fromAmount));
 }
@@ -132,8 +142,12 @@ export class PayrollConfigService {
 
   // === Mau luong ===
   async listTemplates(businessId: string) {
-    const rows = await prisma.salaryTemplate.findMany({ where: { businessId }, orderBy: { name: "asc" } });
-    return { templates: rows.map(presentTemplate) };
+    const [rows, setting] = await Promise.all([
+      prisma.salaryTemplate.findMany({ where: { businessId }, orderBy: { name: "asc" } }),
+      prisma.payrollSetting.findUnique({ where: { businessId }, select: { startDayOfMonth: true } }),
+    ]);
+    const monthlyStartDay = setting?.startDayOfMonth ?? 1;
+    return { templates: rows.map((row) => presentTemplate(row, monthlyStartDay)) };
   }
 
   async createTemplate(businessId: string, body: Record<string, unknown>) {
@@ -141,6 +155,9 @@ export class PayrollConfigService {
     const duplicate = await prisma.salaryTemplate.findFirst({ where: { businessId, name } });
     if (duplicate) throw new HttpError(409, "Ten mau luong nay da ton tai.");
     const periodType = oneOf(body.periodType, "Ky han", ["MONTH", "CUSTOM"] as const);
+    const monthlyStartDay = periodType === "MONTH"
+      ? (await prisma.payrollSetting.findUnique({ where: { businessId }, select: { startDayOfMonth: true } }))?.startDayOfMonth ?? 1
+      : null;
     const commissionEnabled = boolean(body.commissionEnabled, "Co hoa hong");
     const commissionType = commissionEnabled
       ? oneOf(body.commissionType, "Loai hoa hong", ["PERSONAL_REVENUE", "GROSS_PROFIT", "STORE_REVENUE"] as const)
@@ -151,8 +168,8 @@ export class PayrollConfigService {
     const row = await prisma.salaryTemplate.create({
       data: {
         businessId, name, periodType,
-        periodStartDay: periodType === "MONTH" ? integer(body.periodStartDay, "Tu ngay cua thang", 1, 28) : null,
-        periodEndDay: periodType === "MONTH" ? integer(body.periodEndDay, "Den ngay cua thang", 1, 28) : null,
+        periodStartDay: monthlyStartDay,
+        periodEndDay: null,
         customFrom: periodType === "CUSTOM" ? date(body.customFrom, "Tu ngay") : null,
         customTo: periodType === "CUSTOM" ? date(body.customTo, "Den ngay") : null,
         commissionEnabled, commissionType, revenueMode,
@@ -161,7 +178,7 @@ export class PayrollConfigService {
         note: optionalText(body.note, "Ghi chu", 1000),
       },
     });
-    return { template: presentTemplate(row) };
+    return { template: presentTemplate(row, monthlyStartDay) };
   }
 
   async updateTemplate(businessId: string, templateId: string, body: Record<string, unknown>) {
@@ -172,6 +189,9 @@ export class PayrollConfigService {
     const duplicate = await prisma.salaryTemplate.findFirst({ where: { businessId, name, id: { not: templateId } } });
     if (duplicate) throw new HttpError(409, "Ten mau luong nay da ton tai.");
     const periodType = body.periodType === undefined ? existing.periodType : oneOf(body.periodType, "Ky han", ["MONTH", "CUSTOM"] as const);
+    const monthlyStartDay = periodType === "MONTH"
+      ? (await prisma.payrollSetting.findUnique({ where: { businessId }, select: { startDayOfMonth: true } }))?.startDayOfMonth ?? 1
+      : null;
     const commissionEnabled = body.commissionEnabled === undefined
       ? existing.commissionEnabled : boolean(body.commissionEnabled, "Co hoa hong");
     const commissionType = commissionEnabled
@@ -184,8 +204,8 @@ export class PayrollConfigService {
       where: { id: templateId },
       data: {
         name, periodType,
-        periodStartDay: periodType === "MONTH" ? integer(body.periodStartDay ?? existing.periodStartDay, "Tu ngay cua thang", 1, 28) : null,
-        periodEndDay: periodType === "MONTH" ? integer(body.periodEndDay ?? existing.periodEndDay, "Den ngay cua thang", 1, 28) : null,
+        periodStartDay: monthlyStartDay,
+        periodEndDay: null,
         customFrom: periodType === "CUSTOM" ? date(body.customFrom ?? isoDate(existing.customFrom), "Tu ngay")! : null,
         customTo: periodType === "CUSTOM" ? date(body.customTo ?? isoDate(existing.customTo), "Den ngay")! : null,
         commissionEnabled, commissionType, revenueMode,
@@ -195,7 +215,7 @@ export class PayrollConfigService {
         note: body.note === undefined ? existing.note : optionalText(body.note, "Ghi chu", 1000),
       },
     });
-    return { template: presentTemplate(row) };
+    return { template: presentTemplate(row, monthlyStartDay) };
   }
 
   async removeTemplate(businessId: string, templateId: string) {

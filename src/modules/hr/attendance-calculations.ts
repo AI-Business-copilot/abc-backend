@@ -7,6 +7,7 @@ export interface ScheduleOccurrenceSource {
   endDate: Date | null;
   repeatUnit: string;
   repeatCount: number;
+  repeatCycles?: number | null;
   weekdays: number[];
   monthDays: number[];
   workingHolidayIds: unknown;
@@ -47,6 +48,22 @@ export function scheduleOccursOnDate(
   return schedule.repeatUnit === "WEEK"
     ? schedule.weekdays.includes(dateOnly.getUTCDay())
     : schedule.monthDays.includes(dateOnly.getUTCDate());
+}
+
+export function scheduleEndDate(
+  startDate: Date,
+  repeatUnit: "DAY" | "WEEK",
+  repeatCount: number,
+  repeatCycles: number,
+) {
+  const endOffsetDays = repeatUnit === "WEEK"
+    ? ((repeatCycles - 1) * repeatCount + 1) * 7 - 1
+    : (repeatCycles - 1) * repeatCount;
+  return new Date(Date.UTC(
+    startDate.getUTCFullYear(),
+    startDate.getUTCMonth(),
+    startDate.getUTCDate() + endOffsetDays,
+  ));
 }
 
 export function localShiftTimes(workDate: Date, startTime: string, endTime: string) {

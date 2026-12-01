@@ -16,6 +16,9 @@ export class HrController {
   async listEmployees(req: Request, res: Response) {
     return res.json(await employeesService.list(business(res), query(req)));
   }
+  async myEmployee(_req: Request, res: Response) {
+    return res.json(await employeesService.myProfile(business(res), String(res.locals.userId)));
+  }
   async createEmployee(req: Request, res: Response) {
     return res.status(201).json(await employeesService.create(business(res), body(req)));
   }

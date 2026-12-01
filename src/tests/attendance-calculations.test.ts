@@ -6,6 +6,7 @@ import {
   earlyLeaveMinutes,
   lateMinutes,
   localShiftTimes,
+  scheduleEndDate,
   scheduleOccursOnDate,
   shiftHours,
   summarizeAttendance,
@@ -28,6 +29,26 @@ describe("attendance calculations", () => {
     assert.equal(scheduleOccursOnDate(mondaySchedule, new Date("2026-12-02T00:00:00.000Z")), false);
     assert.equal(scheduleOccursOnDate(mondaySchedule, new Date("2026-12-01T00:00:00.000Z"), "holiday-off"), false);
     assert.equal(scheduleOccursOnDate(mondaySchedule, new Date("2026-12-01T00:00:00.000Z"), "holiday-worked"), true);
+  });
+
+  it("calculates schedule end dates from interval and cycle count", () => {
+    assert.equal(
+      scheduleEndDate(new Date("2026-11-30T00:00:00.000Z"), "WEEK", 2, 3).toISOString(),
+      "2027-01-03T00:00:00.000Z",
+    );
+    assert.equal(
+      scheduleEndDate(new Date("2026-11-30T00:00:00.000Z"), "DAY", 3, 4).toISOString(),
+      "2026-12-09T00:00:00.000Z",
+    );
+  });
+
+  it("does not schedule occurrences beyond the calculated end date", () => {
+    const boundedSchedule = {
+      ...mondaySchedule,
+      endDate: new Date("2026-12-01T00:00:00.000Z"),
+    };
+    assert.equal(scheduleOccursOnDate(boundedSchedule, new Date("2026-12-01T00:00:00.000Z")), true);
+    assert.equal(scheduleOccursOnDate(boundedSchedule, new Date("2026-12-08T00:00:00.000Z")), false);
   });
 
   it("builds Vietnam-local shift timestamps and handles shifts crossing midnight", () => {

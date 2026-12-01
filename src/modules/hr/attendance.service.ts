@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 
 import { HttpError } from "../../shared/http/http-error";
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
+import { scheduleEndDate } from "./attendance-calculations";
 import {
   boolean, date, id, integer, isoDate, money, numberArray, oneOf, stringArray, text, time,
 } from "./hr.input";
@@ -118,6 +119,7 @@ export class AttendanceService {
       endDate: isoDate(row.endDate),
       repeatUnit: row.repeatUnit,
       repeatCount: row.repeatCount,
+      repeatCycles: row.repeatCycles,
       weekdays: row.weekdays,
       monthDays: row.monthDays,
       workingHolidayIds: row.workingHolidayIds,
@@ -145,10 +147,20 @@ export class AttendanceService {
   async createSchedule(businessId: string, body: Record<string, unknown>) {
     const name = text(body.name, "Ten lich lam viec", 150);
     const startDate = date(body.startDate, "Ngay bat dau")!;
-    const endDate = date(body.endDate, "Ngay ket thuc", false);
-    if (endDate && endDate < startDate) throw new HttpError(400, "Ngay ket thuc phai sau ngay bat dau.");
     const repeatUnit = oneOf(body.repeatUnit, "Don vi lap lai", ["DAY", "WEEK"] as const);
-    const repeatCount = integer(body.repeatCount, "So luong lap lai", 1, 31);
+    const repeatCount = body.repeatCount === undefined || body.repeatCount === null || body.repeatCount === ""
+      ? 1
+      : integer(body.repeatCount, "Chu ky lap", 1, 31);
+    const repeatCycles = body.repeatCycles === undefined || body.repeatCycles === null || body.repeatCycles === ""
+      ? null
+      : integer(body.repeatCycles, "So chu ky", 1, 5200);
+    if (repeatCycles !== null && body.endDate !== undefined && body.endDate !== null && body.endDate !== "") {
+      throw new HttpError(400, "Chi chon ngay ket thuc hoac so chu ky.");
+    }
+    const endDate = repeatCycles === null
+      ? date(body.endDate, "Ngay ket thuc", false)
+      : scheduleEndDate(startDate, repeatUnit, repeatCount, repeatCycles);
+    if (endDate && endDate < startDate) throw new HttpError(400, "Ngay ket thuc phai sau ngay bat dau.");
     const weekdays = numberArray(body.weekdays, "Thu trong tuan", 0, 6);
     const monthDays = numberArray(body.monthDays, "Ngay trong thang", 1, 31);
     if (repeatUnit === "WEEK" && !weekdays.length) throw new HttpError(400, "Chon it nhat mot thu trong tuan.");
@@ -160,7 +172,7 @@ export class AttendanceService {
     if (!shift) throw new HttpError(400, "Ca lam viec khong hop le.");
     const row = await prisma.workSchedule.create({
       data: {
-        businessId, name, startDate, endDate, repeatUnit, repeatCount, weekdays, monthDays,
+        businessId, name, startDate, endDate, repeatUnit, repeatCount, repeatCycles, weekdays, monthDays,
         workingHolidayIds: workingHolidayIds as unknown as Prisma.InputJsonValue,
         shiftId, status: "ACTIVE",
       },
@@ -174,10 +186,28 @@ export class AttendanceService {
     const existing = await prisma.workSchedule.findFirst({ where: { id: scheduleId, businessId } });
     if (!existing) throw new HttpError(404, "Khong tim thay lich lam viec.");
     const startDate = body.startDate === undefined ? existing.startDate : date(body.startDate, "Ngay bat dau")!;
-    const endDate = body.endDate === undefined ? existing.endDate : date(body.endDate, "Ngay ket thuc", false);
+    const repeatUnit = body.repeatUnit === undefined
+      ? oneOf(existing.repeatUnit, "Don vi lap lai", ["DAY", "WEEK"] as const)
+      : oneOf(body.repeatUnit, "Don vi lap lai", ["DAY", "WEEK"] as const);
+    const repeatCount = body.repeatCount === undefined
+      ? existing.repeatCount
+      : body.repeatCount === null || body.repeatCount === ""
+        ? 1
+        : integer(body.repeatCount, "Chu ky lap", 1, 31);
+    const repeatCycles = body.repeatCycles === undefined
+      ? existing.repeatCycles
+      : body.repeatCycles === null || body.repeatCycles === ""
+        ? null
+        : integer(body.repeatCycles, "So chu ky", 1, 5200);
+    if (repeatCycles !== null && body.endDate !== undefined && body.endDate !== null && body.endDate !== "") {
+      throw new HttpError(400, "Chi chon ngay ket thuc hoac so chu ky.");
+    }
+    const endDate = repeatCycles !== null
+      ? scheduleEndDate(startDate, repeatUnit, repeatCount, repeatCycles)
+      : body.endDate === undefined
+        ? existing.endDate
+        : date(body.endDate, "Ngay ket thuc", false);
     if (endDate && endDate < startDate) throw new HttpError(400, "Ngay ket thuc phai sau ngay bat dau.");
-    const repeatUnit = body.repeatUnit === undefined ? existing.repeatUnit : oneOf(body.repeatUnit, "Don vi lap lai", ["DAY", "WEEK"] as const);
-    const repeatCount = body.repeatCount === undefined ? existing.repeatCount : integer(body.repeatCount, "So luong lap lai", 1, 31);
     const weekdays = body.weekdays === undefined ? existing.weekdays : numberArray(body.weekdays, "Thu trong tuan", 0, 6);
     const monthDays = body.monthDays === undefined ? existing.monthDays : numberArray(body.monthDays, "Ngay trong thang", 1, 31);
     if (repeatUnit === "WEEK" && !weekdays.length) throw new HttpError(400, "Chon it nhat mot thu trong tuan.");
@@ -193,7 +223,7 @@ export class AttendanceService {
       where: { id: scheduleId },
       data: {
         name: body.name === undefined ? existing.name : text(body.name, "Ten lich lam viec", 150),
-        startDate, endDate, repeatUnit, repeatCount, weekdays, monthDays,
+        startDate, endDate, repeatUnit, repeatCount, repeatCycles, weekdays, monthDays,
         workingHolidayIds: workingHolidayIds as unknown as Prisma.InputJsonValue,
         shiftId,
         status: body.status === undefined ? existing.status : oneOf(body.status, "Trang thai", ["ACTIVE", "INACTIVE"] as const),
@@ -371,6 +401,7 @@ export class AttendanceService {
       end: column(["ngay ket thuc", "ket thuc", "end", "enddate"]),
       unit: column(["lap theo", "don vi lap", "repeat", "repeatunit"]),
       count: column(["so lan lap", "lan lap", "count", "repeatcount"]),
+      cycles: column(["so chu ky", "so ky lap", "repeatcycles"]),
       weekdays: column(["thu", "thu trong tuan", "weekdays"]),
       monthDays: column(["ngay trong thang", "monthdays"]),
       shift: column(["ca lam viec", "ca", "shift"]),
@@ -410,7 +441,10 @@ export class AttendanceService {
           : unitText.includes("thang") || unitText.includes("ngay") || unitText.includes("day") || unitText.includes("month")
             ? "DAY"
             : oneOf(cellText(row, columns.unit).toUpperCase(), "Don vi lap lai", ["DAY", "WEEK"] as const);
-        const repeatCount = integer(columns.count ? cellText(row, columns.count) || 1 : 1, "So lan lap lai", 1, 31);
+        const repeatCount = integer(columns.count ? cellText(row, columns.count) || 1 : 1, "Chu ky lap", 1, 31);
+        const repeatCycles = columns.cycles && cellText(row, columns.cycles)
+          ? integer(cellText(row, columns.cycles), "So chu ky", 1, 5200)
+          : null;
         const weekdays = numberArray(
           (columns.weekdays ? splitList(cellText(row, columns.weekdays)) : [])
             .map((item) => weekdayAliases[normalize(item)])
@@ -440,7 +474,7 @@ export class AttendanceService {
           payload: {
             name, startDate: startDate.toISOString().slice(0, 10),
             endDate: endDate ? endDate.toISOString().slice(0, 10) : null,
-            repeatUnit, repeatCount, weekdays, monthDays,
+            repeatUnit, repeatCount, repeatCycles, weekdays, monthDays,
             workingHolidayIds: [...new Set(workingHolidayIds)], shiftId, status,
           },
         });
@@ -477,10 +511,10 @@ export class AttendanceService {
       sheet.addRow(["Ngay quoc te lao dong", "2026-05-01", "Co"]);
       sheet.columns = [{ width: 32 }, { width: 16 }, { width: 16 }];
     } else {
-      sheet.addRow(["Ten lich", "Ngay bat dau", "Ngay ket thuc", "Lap theo", "So lan lap", "Thu", "Ngay trong thang", "Ca lam viec", "Ngay le lam viec", "Trang thai"]);
-      sheet.addRow(["Lich ca sang", "2026-05-01", "", "Tuan", "4", "T2, T3, T4, T5, T6", "", "Ca sang", "", "Dang ap dung"]);
+      sheet.addRow(["Ten lich", "Ngay bat dau", "Ngay ket thuc", "Lap theo", "Chu ky lap", "So chu ky", "Thu", "Ngay trong thang", "Ca lam viec", "Ngay le lam viec", "Trang thai"]);
+      sheet.addRow(["Lich ca sang", "2026-05-01", "", "Tuan", "1", "", "T2, T3, T4, T5, T6", "", "Ca sang", "", "Dang ap dung"]);
       sheet.columns = [
-        { width: 24 }, { width: 16 }, { width: 16 }, { width: 12 }, { width: 14 },
+        { width: 24 }, { width: 16 }, { width: 16 }, { width: 12 }, { width: 14 }, { width: 14 },
         { width: 24 }, { width: 20 }, { width: 20 }, { width: 28 }, { width: 18 },
       ];
     }

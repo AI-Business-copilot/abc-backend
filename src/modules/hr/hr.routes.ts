@@ -47,6 +47,7 @@ router.use(requireSupabaseIdentity, requireBusinessScope);
 
 // Nhan vien
 router.get("/employees", requirePermission("employees.read"), hrController.listEmployees.bind(hrController));
+router.get("/employees/me", hrController.myEmployee.bind(hrController));
 router.post("/employees", requirePermission("employees.manage"), hrController.createEmployee.bind(hrController));
 router.patch("/employees/:id", requirePermission("employees.manage"), hrController.updateEmployee.bind(hrController));
 router.delete("/employees/:id", requirePermission("employees.manage"), hrController.removeEmployee.bind(hrController));
@@ -69,9 +70,9 @@ router.post("/schedules/:id/assignments", requirePermission("attendance.manage")
 router.delete("/schedules/:id", requirePermission("attendance.manage"), hrController.removeSchedule.bind(hrController));
 router.get("/attendance/settings", requirePermission("employees.read"), hrController.attendanceSettings.bind(hrController));
 router.put("/attendance/settings", requirePermission("attendance.manage"), hrController.saveAttendanceSettings.bind(hrController));
-router.get("/attendance/me", requirePermission("employees.read"), hrController.myAttendance.bind(hrController));
-router.post("/attendance/me/check-in", requirePermission("employees.read"), photo, hrController.checkIn.bind(hrController));
-router.post("/attendance/me/:recordId/check-out", requirePermission("employees.read"), photo, hrController.checkOut.bind(hrController));
+router.get("/attendance/me", hrController.myAttendance.bind(hrController));
+router.post("/attendance/me/check-in", photo, hrController.checkIn.bind(hrController));
+router.post("/attendance/me/:recordId/check-out", photo, hrController.checkOut.bind(hrController));
 router.get("/attendance/records", requirePermission("attendance.manage"), hrController.attendanceRecords.bind(hrController));
 
 // Cai dat va mau luong

@@ -1771,6 +1771,7 @@ model WorkSchedule {
   endDate           DateTime? @map("end_date") @db.Date
   repeatUnit        String    @map("repeat_unit") @db.VarChar(10)
   repeatCount       Int       @default(1) @map("repeat_count")
+  repeatCycles      Int?      @map("repeat_cycles")
   weekdays          Int[]     @default([])
   monthDays         Int[]     @default([]) @map("month_days")
   workingHolidayIds Json      @default("[]") @map("working_holiday_ids")

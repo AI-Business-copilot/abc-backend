@@ -114,6 +114,17 @@ export class EmployeesService {
     return { employees: rows.map(present) };
   }
 
+  async myProfile(businessId: string, userId: string) {
+    const employee = await prisma.employee.findFirst({
+      where: { businessId, userId, status: "ACTIVE" },
+      select: { id: true, code: true, fullName: true, phone: true, email: true, status: true, createdAt: true },
+    });
+    if (!employee) {
+      throw new HttpError(404, "Tai khoan chua duoc lien ket voi ho so nhan vien dang lam viec.");
+    }
+    return { employee: { ...employee, createdAt: employee.createdAt.toISOString() } };
+  }
+
   async create(businessId: string, body: Record<string, unknown>) {
     const fullName = personName(body.fullName);
     const phone = vietnamesePhone(body.phone);
