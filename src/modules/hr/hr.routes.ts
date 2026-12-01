@@ -36,6 +36,7 @@ router.patch("/employees/:id", requirePermission("employees.manage"), hrControll
 router.delete("/employees/:id", requirePermission("employees.manage"), hrController.removeEmployee.bind(hrController));
 router.get("/employees/import-template", requirePermission("employees.read"), hrController.employeeTemplate.bind(hrController));
 router.post("/employees/import", requirePermission("employees.manage"), workbook, hrController.importEmployees.bind(hrController));
+router.post("/employees/sync-members", requirePermission("employees.manage"), hrController.syncEmployees.bind(hrController));
 
 // Ca lam va lich
 router.get("/shifts", requirePermission("employees.read"), hrController.listShifts.bind(hrController));

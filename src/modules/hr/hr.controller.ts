@@ -27,6 +27,9 @@ export class HrController {
   async importEmployees(req: Request, res: Response) {
     return res.status(201).json(await employeesService.import(business(res), req.file!));
   }
+  async syncEmployees(_req: Request, res: Response) {
+    return res.json(await employeesService.syncMembers(business(res)));
+  }
   async employeeTemplate(_req: Request, res: Response) {
     const buffer = await employeesService.template();
     res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");

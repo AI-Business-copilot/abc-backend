@@ -183,6 +183,57 @@ export class EmployeesService {
     return { employee: present(row) };
   }
 
+  /** Dong bo thanh vien dang hoat dong thanh ho so nhan vien; khong tao lai ho so da co. */
+  async syncMembers(businessId: string) {
+    const memberships = await prisma.businessMembership.findMany({
+      where: { businessId, status: "ACTIVE", user: { status: "ACTIVE" } },
+      select: { user: { select: { id: true, email: true, fullName: true } } },
+      orderBy: { createdAt: "asc" },
+    });
+    const candidates = memberships
+      .map((row) => row.user)
+      .filter((user) => /^\S+@\S+\.\S+$/.test(user.email));
+    if (!candidates.length) return { created: 0, employees: [] as EmployeeRow[] };
+
+    const existing = await prisma.employee.findMany({
+      where: { businessId },
+      select: { userId: true, email: true },
+    });
+    const linkedUsers = new Set(existing.map((row) => row.userId).filter(Boolean));
+    const linkedEmails = new Set(existing.map((row) => row.email?.toLowerCase()).filter(Boolean));
+    const missing = candidates.filter(
+      (user) => !linkedUsers.has(user.id) && !linkedEmails.has(user.email.toLowerCase()),
+    );
+    if (!missing.length) return { created: 0, employees: [] as EmployeeRow[] };
+
+    let next = Number((await nextCode(businessId)).replace(/^NV/, ""));
+    const created = await prisma.$transaction(async (tx) => {
+      const rows: EmployeeRow[] = [];
+      for (const user of missing) {
+        const duplicate = await tx.employee.findFirst({
+          where: {
+            businessId,
+            OR: [{ userId: user.id }, { email: { equals: user.email, mode: "insensitive" } }],
+          },
+          select: { id: true },
+        });
+        if (duplicate) continue;
+        rows.push(await tx.employee.create({
+          data: {
+            businessId,
+            code: `NV${String(next++).padStart(3, "0")}`,
+            fullName: user.fullName.trim().slice(0, 150) || "Thanh vien",
+            email: user.email.toLowerCase(),
+            userId: user.id,
+            status: "ACTIVE",
+          },
+        }));
+      }
+      return rows;
+    });
+    return { created: created.length, employees: created.map(present) };
+  }
+
   async remove(businessId: string, employeeId: string) {
     id(employeeId, "employeeId");
     const result = await prisma.employee.deleteMany({ where: { id: employeeId, businessId } });
