@@ -44,6 +44,17 @@ export class CustomerReturnsController {
     }
   }
 
+  async searchOrders(req: Request, res: Response) {
+    try {
+      const businessId = String(res.locals.businessId || "");
+      const q = req.query.q ? String(req.query.q) : "";
+      const result = await customerReturnsService.searchOrdersForReturn(businessId, q);
+      return res.json(result);
+    } catch (err: any) {
+      return fail(res, err);
+    }
+  }
+
   async lookupOrder(req: Request, res: Response) {
     try {
       const businessId = String(res.locals.businessId || "");
