@@ -10,6 +10,7 @@ dotenv.config();
 import { PrismaClient, Prisma } from "@prisma/client";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { buildDemoLedgerPlan } from "./ai-demo-ledger-plan";
+import { resolveSettings } from "../src/modules/ai-insights/settings";
 
 function buildConnectionString(raw?: string) {
   if (!raw) return raw;
@@ -57,6 +58,8 @@ type VariantSeed = {
   safety?: number;
   // units sold on each day offset (1 = yesterday ... 60)
   sales: (daysAgo: number) => number;
+  // average discount rate (0..1) given on each past day; the demand uplift is part of `sales`
+  discount?: (daysAgo: number) => number;
   lots?: Lot[];
   expect: string;
 };
@@ -73,7 +76,22 @@ const pseudo = (d: number, salt: number) => ((d * 31 + salt * 17) % 7) / 7;
 const daily = (avg: number, salt: number) => (d: number) =>
   Math.max(0, Math.round(avg + (pseudo(d, salt) - 0.5) * avg * 1.2));
 
+const PROMO_PAST = { from: 24, to: 19, rate: 0.25 }; // days ago, inclusive
+const promoRate = (d: number) => (d <= PROMO_PAST.from && d >= PROMO_PAST.to ? PROMO_PAST.rate : 0);
+// Demand roughly doubles on promotion days, which is what the forecast has to learn to expect again.
+const promoSales = (avg: number, salt: number) => (d: number) => Math.max(0, Math.round(daily(avg, salt)(d) * (promoRate(d) > 0 ? 2 : 1)));
+
 const products: ProductSeed[] = [
+  {
+    code: "AK-NHE",
+    name: "Áo khoác gió nhẹ",
+    category: "Áo",
+    unit: "Cái",
+    variants: [
+      { sku: "AK-XAM-M", size: "M", color: "Xám", price: 359000, cost: 180000, stock: 48, leadTime: 5, safety: 0, sales: promoSales(2, 9), discount: promoRate, expect: "Từng khuyến mãi 25% cách đây 3 tuần; sắp có khuyến mãi mới - dự báo tăng" },
+      { sku: "AK-XAM-L", size: "L", color: "Xám", price: 359000, cost: 180000, stock: 30, leadTime: 5, safety: 0, sales: promoSales(3, 10), discount: promoRate, expect: "Như trên, tồn thấp hơn - gợi ý nhập sớm" },
+    ],
+  },
   {
     code: "AO-THUN",
     name: "Áo thun cotton cổ tròn",
@@ -177,12 +195,41 @@ const products: ProductSeed[] = [
   },
 ];
 
+const PROMO_PREFIX = () => `[${PREFIX}]`;
+
+/** One promotion that already ended (the sales history above matches it) and one that starts tomorrow, plus a closed range. */
+async function seedPromotionsAndCalendar(businessId: string, userId: string, apparelCategoryId: string, jacketTemplateId: string) {
+  const at = (offset: number) => new Date(`${dateOnly(offset).toISOString().slice(0, 10)}T00:00:00+07:00`);
+  await prisma.promotion.create({
+    data: {
+      businessId, name: `${PROMO_PREFIX()} Áo khoác giảm 25% (đã kết thúc)`, discountType: "PERCENTAGE", discountValue: new Prisma.Decimal(25),
+      scope: "PRODUCT", startsAt: at(-PROMO_PAST.from), endsAt: at(-PROMO_PAST.to + 1), status: "ACTIVE", createdBy: userId,
+      targets: { create: [{ targetType: "PRODUCT", productTemplateId: jacketTemplateId }] },
+    },
+  });
+  await prisma.promotion.create({
+    data: {
+      businessId, name: `${PROMO_PREFIX()} Sale cuối năm - nhóm Áo giảm 20%`, discountType: "PERCENTAGE", discountValue: new Prisma.Decimal(20),
+      scope: "CATEGORY", startsAt: at(1), endsAt: at(8), status: "ACTIVE", createdBy: userId,
+      targets: { create: [{ targetType: "CATEGORY", categoryId: apparelCategoryId }] },
+    },
+  });
+  const settings = resolveSettings({ forecast: { closedRanges: [{ from: dateOnly(13).toISOString().slice(0, 10), to: dateOnly(14).toISOString().slice(0, 10), note: "Nghỉ kiểm kê kho" }] } });
+  await prisma.aiInsightSettings.upsert({
+    where: { businessId },
+    create: { businessId, settings: settings as unknown as Prisma.InputJsonValue, updatedBy: userId },
+    update: { settings: settings as unknown as Prisma.InputJsonValue, updatedBy: userId, updatedAt: new Date() },
+  });
+  console.log("+ 2 khuyến mãi (1 đã kết thúc, 1 bắt đầu ngày mai) và đợt nghỉ kiểm kê.");
+}
+
 async function cleanup(businessId: string) {
   await prisma.$transaction((tx) => cleanupInTransaction(tx, businessId), { timeout: 60_000 });
   console.log("Đã xóa dữ liệu demo cũ.");
 }
 
 async function cleanupInTransaction(db: Prisma.TransactionClient, businessId: string) {
+  await db.promotion.deleteMany({ where: { businessId, name: { startsWith: PROMO_PREFIX() } } });
   const variants = await db.productVariant.findMany({
     where: { businessId, sku: { startsWith: PREFIX } },
     select: { id: true, templateId: true },
@@ -518,6 +565,7 @@ async function main() {
   const createdAt = daysAgoDate(60);
   let orderSeq = 0;
   const seeded: Array<{ id: string; sku: string; cost: number; cosmetic: boolean }> = [];
+  const templateIds = new Map<string, string>();
 
   for (const p of products) {
     const hasLots = p.variants.some((v) => v.lots);
@@ -533,6 +581,7 @@ async function main() {
         createdAt,
       },
     });
+    templateIds.set(p.code, template.id);
 
     for (const v of p.variants) {
       const sku = `${PREFIX}${v.sku}`;
@@ -630,6 +679,8 @@ async function main() {
         }
         const gross = v.price * qty;
         const cogs = v.cost * qty;
+        const discount = Math.round(gross * (v.discount?.(d) ?? 0));
+        const net = gross - discount;
         const order = await prisma.order.create({
           data: {
             businessId,
@@ -638,9 +689,10 @@ async function main() {
             orderCode: `${PREFIX}${String(++orderSeq).padStart(5, "0")}`,
             status: "COMPLETED",
             totalGrossAmount: new Prisma.Decimal(gross),
-            totalNetAmount: new Prisma.Decimal(gross),
+            discountAmount: new Prisma.Decimal(discount),
+            totalNetAmount: new Prisma.Decimal(net),
             totalCogsAmount: new Prisma.Decimal(cogs),
-            grossProfit: new Prisma.Decimal(gross - cogs),
+            grossProfit: new Prisma.Decimal(net - cogs),
             createdAt: daysAgoDate(d),
             orderItems: {
               create: [
@@ -650,6 +702,7 @@ async function main() {
                   quantity: qty,
                   unitPrice: new Prisma.Decimal(v.price),
                   unitCost: new Prisma.Decimal(v.cost),
+                  discountAmount: new Prisma.Decimal(discount),
                   subtotal: new Prisma.Decimal(gross),
                 },
               ],
@@ -661,7 +714,7 @@ async function main() {
             orderId: order.id,
             shiftId: shift.id,
             paymentMethod: d % 3 === 0 ? "BANK_TRANSFER" : "CASH",
-            amount: new Prisma.Decimal(gross),
+            amount: new Prisma.Decimal(net),
             createdAt: daysAgoDate(d),
           },
         });
@@ -686,6 +739,7 @@ async function main() {
     }
   }
 
+  await seedPromotionsAndCalendar(businessId, shift.userId, categories.get("Áo")!, templateIds.get("AK-NHE")!);
   await prisma.$transaction((tx) => seedSuppliers(tx, businessId, shift.userId, seeded), { timeout: 60_000 });
   console.log("+ 2 nhà cung cấp demo và 1 đơn đặt mua đang về.");
   await seedMovements(businessId);

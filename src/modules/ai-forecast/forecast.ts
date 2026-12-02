@@ -1,4 +1,4 @@
-export type ForecastModelName = "MEAN_28" | "SES" | "CROSTON_SBA" | "LIGHTGBM";
+export type ForecastModelName = "MEAN_28" | "SES" | "CROSTON_SBA" | "LIGHTGBM" | "LIGHTGBM_V2";
 export type Confidence = "HIGH" | "MEDIUM" | "LOW";
 
 export interface ForecastTotals {
@@ -20,6 +20,52 @@ export type NextDayForecast =
   | { status: "OK"; policy: "next-day-v1"; totals: ForecastTotals }
   | { status: "UNAVAILABLE"; reason: "MODEL_NOT_CONFIGURED" | "SERVICE_NOT_SUPPORTED" };
 
+export interface QuantileBand {
+  p05: number;
+  p10: number;
+  p25: number;
+  p50: number;
+  p75: number;
+  p90: number;
+  p95: number;
+}
+
+export type ForecastQuantiles = Record<"d7" | "d14" | "d28", QuantileBand>;
+
+export type SelectionReason = "MODEL" | "FEW_CLEAN_DAYS" | "LOW_VOLUME" | "CALENDAR_UNSUPPORTED" | "BACKTEST_WORSE";
+
+export interface ForecastDriver {
+  /** "promotion" or a calendar group such as "calendar", "weekday", "closure". */
+  key: string;
+  /** Relative change of the forecast caused by the factor (0.2 = +20%). */
+  effect: number;
+  maxDiscount?: number;
+  daysIn14?: number;
+}
+
+export interface ForecastEvent {
+  id: string;
+  date: string;
+  daysFromOrigin: number;
+}
+
+export interface BacktestScore {
+  count: number;
+  model: { mae: number; wape: number | null; bias: number | null } | null;
+  mean28: { mae: number; wape: number | null; bias: number | null } | null;
+}
+
+/** Fields only produced by the v2 service. */
+export interface ForecastDetails {
+  quantiles: ForecastQuantiles | null;
+  drivers: ForecastDriver[];
+  events: ForecastEvent[];
+  selectionReason: SelectionReason;
+  backtest: BacktestScore | null;
+  warnings: string[];
+  calibrationScale: number;
+}
+
 export interface ForecastResult {
   status: "OK" | "INSUFFICIENT_DATA";
   seriesDays: number;
@@ -39,4 +85,6 @@ export interface ForecastResult {
   activeShare: number;
   stockoutShare: number;
   comparison: ForecastComparison[];
+  /** Present when the v2 service produced the forecast. */
+  details?: ForecastDetails;
 }
