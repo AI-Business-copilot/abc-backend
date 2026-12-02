@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "../../../shared/infrastructure/database/prisma.client";
 import { resolveSupply, type LeadTimeHistory, type SupplierOption } from "../../ai-forecast/supply";
+import { MAX_FORECAST_DISCOUNT } from "../../ai-forecast/forecast-context";
 import {
   SALES_WINDOW_DAYS,
   type IncomingSupply,
@@ -109,6 +110,8 @@ export async function buildSnapshot(businessId: string, today: string): Promise<
         sku: string;
         name: string;
         category: string | null;
+        templateId: string;
+        categoryId: string | null;
         costPrice: number;
         basePrice: number;
         leadTimeDays: number;
@@ -119,7 +122,7 @@ export async function buildSnapshot(businessId: string, today: string): Promise<
         ageDays: number | null;
       }>
     >`
-      SELECT pv."id", pv."sku", pt."name", c."name" AS "category",
+      SELECT pv."id", pv."sku", pt."name", c."name" AS "category", pt."id" AS "templateId", pt."category_id" AS "categoryId",
              pv."cost_price"::float8 AS "costPrice",
              pv."base_price"::float8 AS "basePrice",
              pv."lead_time_days" AS "leadTimeDays",
@@ -167,10 +170,11 @@ export async function buildSnapshot(businessId: string, today: string): Promise<
       GROUP BY ib."variant_id", li."id", pl."lot_number", li."expiration_date", li."alert_days_before", li."status"
       HAVING SUM(GREATEST(ib."quantity_on_hand" - ib."damaged_quantity", 0)) > 0
     `,
-    prisma.$queryRaw<Array<{ variantId: string; day: string; units: number; grossUnits: number }>>`
+    prisma.$queryRaw<Array<{ variantId: string; day: string; units: number; grossUnits: number; grossAmount: number; discountAmount: number }>>`
       SELECT "variant_id" AS "variantId", ("metric_date")::text AS "day",
              GREATEST("units_sold" - "units_returned", 0)::int AS "units",
-             "units_sold"::int AS "grossUnits"
+             "units_sold"::int AS "grossUnits",
+             "gross_sales"::float8 AS "grossAmount", "discount_amount"::float8 AS "discountAmount"
       FROM "channel_daily_product_metrics"
       WHERE "business_id" = ${businessId}::uuid AND "channel" = 'POS'
         AND "metric_date" BETWEEN ${from}::date AND ${asOf}::date
@@ -296,16 +300,20 @@ export async function buildSnapshot(businessId: string, today: string): Promise<
 
   const salesById = new Map<string, number[]>();
   const grossSalesById = new Map<string, number[]>();
+  const discountById = new Map<string, number[]>();
   for (const row of sales) {
     const series = salesById.get(row.variantId) ?? new Array<number>(SALES_WINDOW_DAYS).fill(0);
     const gross = grossSalesById.get(row.variantId) ?? new Array<number>(SALES_WINDOW_DAYS).fill(0);
+    const discount = discountById.get(row.variantId) ?? new Array<number>(SALES_WINDOW_DAYS).fill(0);
     const index = daysBetween(from, row.day);
     if (index >= 0 && index < SALES_WINDOW_DAYS) {
       series[index] += row.units;
       gross[index] += row.grossUnits;
+      discount[index] = row.grossAmount > 0 ? Math.min(MAX_FORECAST_DISCOUNT, Math.max(0, row.discountAmount / row.grossAmount)) : 0;
     }
     salesById.set(row.variantId, series);
     grossSalesById.set(row.variantId, gross);
+    discountById.set(row.variantId, discount);
   }
 
   return {
@@ -351,6 +359,9 @@ export async function buildSnapshot(businessId: string, today: string): Promise<
         possibleStockoutBias: recentStockout || (stock?.recentStockout ?? false),
         lots: (lotsById.get(row.id) ?? []).sort((a, b) => a.expirationDate.localeCompare(b.expirationDate)),
         basePrice: row.basePrice,
+        productTemplateId: row.templateId,
+        categoryId: row.categoryId,
+        historyDiscount: discountById.get(row.id) ?? new Array<number>(SALES_WINDOW_DAYS).fill(0),
         incoming: (incomingByVariant.get(row.id) ?? []).sort((a, b) => a.arrivalDate.localeCompare(b.arrivalDate)),
         supply: resolveSupply(
           row,

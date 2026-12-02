@@ -4,6 +4,7 @@ import { HttpError } from "../../shared/http/http-error";
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import { businessDataService } from "../business-data/business-data.service";
 import { attachForecasts } from "../ai-forecast/forecast-client";
+import { loadPromotionContext } from "../ai-forecast/forecast-context";
 import { persistForecasts, persistReplenishment } from "../ai-forecast/replenishment.service";
 import { analyze, nextStatus } from "./engine";
 import { DEFAULT_SETTINGS, resolveSettings } from "./settings";
@@ -244,7 +245,8 @@ export class AiInsightsService {
       let snapshot = await buildSnapshot(businessId, today);
       let forecastAvailable = true;
       try {
-        snapshot = await attachForecasts(snapshot, settings);
+        const promotions = await loadPromotionContext(businessId, asOf);
+        snapshot = await attachForecasts(snapshot, settings, { promotions });
       } catch (error) {
         if (!(error instanceof HttpError) || (error.statusCode !== 502 && error.statusCode !== 503)) throw error;
         console.error(`Forecast unavailable for business ${businessId}.`, error);

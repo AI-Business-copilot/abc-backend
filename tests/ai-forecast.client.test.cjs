@@ -76,9 +76,12 @@ test("short and censored histories remain explicitly unavailable", () => {
 test("requests Python in batches and sends gross POS history only", async (t) => {
   const oldUrl = process.env.FORECAST_RESEARCH_URL;
   const oldToken = process.env.FORECAST_RESEARCH_TOKEN;
+  const oldApi = process.env.FORECAST_SERVICE_API;
   process.env.FORECAST_RESEARCH_URL = "http://127.0.0.1:8001";
   process.env.FORECAST_RESEARCH_TOKEN = "test-token";
+  process.env.FORECAST_SERVICE_API = "v1";
   t.after(() => {
+    if (oldApi === undefined) delete process.env.FORECAST_SERVICE_API; else process.env.FORECAST_SERVICE_API = oldApi;
     if (oldUrl === undefined) delete process.env.FORECAST_RESEARCH_URL; else process.env.FORECAST_RESEARCH_URL = oldUrl;
     if (oldToken === undefined) delete process.env.FORECAST_RESEARCH_TOKEN; else process.env.FORECAST_RESEARCH_TOKEN = oldToken;
   });
