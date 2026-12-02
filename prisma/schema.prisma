@@ -16,36 +16,81 @@ model Business {
   phone        String    @db.VarChar(20)
   address      String?   @db.Text
   industryType String    @map("industry_type") @db.VarChar(50)
+  /// The tax code of the business, as it is printed on the disposal dossier for the tax file.
+  taxCode       String?   @map("tax_code") @db.VarChar(30)
+  status       String    @default("ACTIVE") @db.VarChar(20)
   createdAt    DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
+  assistantOpenaiEnabled Boolean @default(false) @map("assistant_openai_enabled")
 
-  memberships BusinessMembership[]
-  invitations BusinessInvitation[]
+  memberships       BusinessMembership[]
+  notificationReads NotificationRead[]
+  invitations       BusinessInvitation[]
+  auditLogs         PlatformAuditLog[]
+  roles             Role[]
 
-  categories          Category[]           @relation("categories_business_id")
-  categoryAttributes  CategoryAttribute[]  @relation("category_attributes_business_id")
-  productTemplates    ProductTemplate[]    @relation("product_templates_business_id")
-  attributes          Attribute[]          @relation("attributes_business_id")
-  attributeValues     AttributeValue[]     @relation("attribute_values_business_id")
-  productVariants     ProductVariant[]     @relation("product_variants_business_id")
-  suppliers           Supplier[]           @relation("suppliers_business_id")
-  customers           Customer[]           @relation("customers_business_id")
-  productLots         ProductLot[]         @relation("product_lots_business_id")
-  inventoryBalances   InventoryBalance[]   @relation("inventory_balances_business_id")
-  inventoryLedger     InventoryLedger[]    @relation("inventory_ledger_business_id")
-  openingStockSheets  OpeningStockSheet[]  @relation("opening_stock_sheets_business_id")
-  purchaseOrders      PurchaseOrder[]      @relation("purchase_orders_business_id")
-  purchaseReceipts    PurchaseReceipt[]    @relation("purchase_receipts_business_id")
-  vendorReturns       VendorReturn[]       @relation("vendor_returns_business_id")
-  cashShifts          CashShift[]          @relation("cash_shifts_business_id")
-  cashTransactions    CashTransaction[]    @relation("cash_transactions_business_id")
-  orders              Order[]              @relation("orders_business_id")
-  customerReturns     CustomerReturn[]     @relation("customer_returns_business_id")
-  stockAudits         StockAudit[]         @relation("stock_audits_business_id")
-  scrapOrders         ScrapOrder[]         @relation("scrap_orders_business_id")
-  dailyProductMetrics DailyProductMetric[] @relation("daily_product_metrics_business_id")
-  forecastRuns        ForecastRun[]        @relation("forecast_runs_business_id")
+  categories              Category[]                 @relation("categories_business_id")
+  categoryAttributes      CategoryAttribute[]        @relation("category_attributes_business_id")
+  productTemplates        ProductTemplate[]          @relation("product_templates_business_id")
+  attributes              Attribute[]                @relation("attributes_business_id")
+  attributeValues         AttributeValue[]           @relation("attribute_values_business_id")
+  productVariants         ProductVariant[]           @relation("product_variants_business_id")
+  suppliers               Supplier[]                 @relation("suppliers_business_id")
+  supplierProducts        SupplierProduct[]          @relation("supplier_products_business_id")
+  customers               Customer[]                 @relation("customers_business_id")
+  productLots             ProductLot[]               @relation("product_lots_business_id")
+  productLotItems         ProductLotItem[]           @relation("product_lot_items_business_id")
+  inventoryShelves        InventoryShelf[]           @relation("inventory_shelves_business_id")
+  inventoryShelfCells     InventoryShelfCell[]       @relation("inventory_shelf_cells_business_id")
+  inventoryBalances       InventoryBalance[]         @relation("inventory_balances_business_id")
+  inventoryLedger         InventoryLedger[]          @relation("inventory_ledger_business_id")
+  openingStockSheets      OpeningStockSheet[]        @relation("opening_stock_sheets_business_id")
+  purchaseOrders          PurchaseOrder[]            @relation("purchase_orders_business_id")
+  purchaseReceipts        PurchaseReceipt[]          @relation("purchase_receipts_business_id")
+  vendorReturns           VendorReturn[]             @relation("vendor_returns_business_id")
+  cashShifts              CashShift[]                @relation("cash_shifts_business_id")
+  cashTransactions        CashTransaction[]          @relation("cash_transactions_business_id")
+  cashShiftHandoffs       CashShiftHandoff[]         @relation("cash_shift_handoffs_business_id")
+  cashShiftHandoffReviews CashShiftHandoffReview[]   @relation("cash_shift_handoff_reviews_business_id")
+  cashShiftCloseReviews   CashShiftCloseReview[]     @relation("cash_shift_close_reviews_business_id")
+  orders                  Order[]                    @relation("orders_business_id")
+  customerReturns         CustomerReturn[]           @relation("customer_returns_business_id")
+  stockAudits             StockAudit[]               @relation("stock_audits_business_id")
+  scrapOrders             ScrapOrder[]               @relation("scrap_orders_business_id")
+  scrapOrderImages        ScrapOrderImage[]          @relation("scrap_order_images_business_id")
+  auditCountImages        StockAuditItemCountImage[] @relation("stock_audit_item_count_images_business_id")
+  auditItemHistories      StockAuditItemHistory[]    @relation("stock_audit_item_histories_business_id")
+  variantQuarantines      VariantQuarantine[]        @relation("variant_quarantines_business_id")
 
-@@map("businesses")
+  aiInsightSettings    AiInsightSettings?          @relation("ai_insight_settings_business_id")
+  aiInsightRuns        AiInsightRun[]              @relation("ai_insight_runs_business_id")
+  aiInsights           AiInsight[]                 @relation("ai_insights_business_id")
+  aiForecasts          AiForecast[]                @relation("ai_forecasts_business_id")
+  aiForecastHistory    AiForecastHistory[]         @relation("ai_forecast_history_business_id")
+  aiReplenishmentItems AiReplenishmentItem[]       @relation("ai_replenishment_business_id")
+  promotions           Promotion[]                 @relation("promotions_business_id")
+  promotionTargets     PromotionTarget[]           @relation("promotion_targets_business_id")
+  promotionRedemptions PromotionRedemption[]       @relation("promotion_redemptions_business_id")
+  channelDailyMetrics  ChannelDailyProductMetric[] @relation("channel_daily_metrics_business_id")
+  assistantConversations  AssistantConversation[]
+
+  // Nhan su, cham cong va tinh luong (HR)
+  hrEmployees           Employee[]           @relation("hr_employees_business_id")
+  hrShifts              Shift[]              @relation("hr_shifts_business_id")
+  hrHolidays            Holiday[]            @relation("hr_holidays_business_id")
+  hrWorkSchedules       WorkSchedule[]       @relation("hr_work_schedules_business_id")
+  hrScheduleAssignments ScheduleAssignment[] @relation("hr_schedule_assignments_business_id")
+  hrAttendanceSettings  AttendanceSettings?  @relation("hr_attendance_settings_business_id")
+  hrAttendanceRecords   AttendanceRecord[]   @relation("hr_attendance_records_business_id")
+  hrPayrollSettings     PayrollSetting[]     @relation("hr_payroll_settings_business_id")
+  hrSalaryTemplates     SalaryTemplate[]     @relation("hr_salary_templates_business_id")
+  hrEmployeeSalaries    EmployeeSalary[]     @relation("hr_employee_salaries_business_id")
+  hrAllowances          Allowance[]          @relation("hr_allowances_business_id")
+  hrDeductions          Deduction[]          @relation("hr_deductions_business_id")
+  hrPayrollPayments     PayrollPayment[]     @relation("hr_payroll_payments_business_id")
+  hrEmployeeDebts       EmployeeDebt[]       @relation("hr_employee_debts_business_id")
+  hrDeductionEvents     DeductionEvent[]     @relation("hr_deduction_events_business_id")
+
+  @@map("businesses")
 }
 
 model User {
@@ -53,27 +98,101 @@ model User {
   authUserId String    @unique(map: "uq_users_auth_user_id") @map("auth_user_id") @db.Uuid
   email      String    @unique(map: "uq_users_email") @db.VarChar(320)
   fullName   String    @map("full_name") @db.VarChar(150)
-  isActive   Boolean   @default(true) @map("is_active")
+  status     String    @default("ACTIVE") @db.VarChar(20)
   createdAt  DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  memberships     BusinessMembership[]
-  platformRoles   PlatformUserRole[]
-  sentInvitations BusinessInvitation[] @relation("business_invitations_invited_by")
+  memberships       BusinessMembership[]
+  notificationReads NotificationRead[]
+  platformRoles     PlatformUserRole[]
+  sentInvitations   BusinessInvitation[] @relation("business_invitations_invited_by")
+  auditLogs         PlatformAuditLog[]   @relation("platform_audit_actor")
 
-  inventoryLedger    InventoryLedger[]   @relation("inventory_ledger_created_by")
-  openingStockSheets OpeningStockSheet[] @relation("opening_stock_sheets_created_by")
-  purchaseOrders     PurchaseOrder[]     @relation("purchase_orders_created_by")
-  purchaseReceipts   PurchaseReceipt[]   @relation("purchase_receipts_created_by")
-  vendorReturns      VendorReturn[]      @relation("vendor_returns_created_by")
-  cashShifts         CashShift[]         @relation("cash_shifts_user_id")
-  cashTransactions   CashTransaction[]   @relation("cash_transactions_created_by")
-  orders             Order[]             @relation("orders_cashier_id")
-  customerReturns    CustomerReturn[]    @relation("customer_returns_cashier_id")
-  stockAudits        StockAudit[]        @relation("stock_audits_approved_by")
-  scrapOrders        ScrapOrder[]        @relation("scrap_orders_created_by")
-  forecastRuns       ForecastRun[]       @relation("forecast_runs_executed_by")
+  inventoryLedger                  InventoryLedger[]            @relation("inventory_ledger_created_by")
+  openingStockSheets               OpeningStockSheet[]          @relation("opening_stock_sheets_created_by")
+  purchaseOrders                   PurchaseOrder[]              @relation("purchase_orders_created_by")
+  purchaseReceipts                 PurchaseReceipt[]            @relation("purchase_receipts_created_by")
+  vendorReturns                    VendorReturn[]               @relation("vendor_returns_created_by")
+  cashShifts                       CashShift[]                  @relation("cash_shifts_user_id")
+  cashTransactions                 CashTransaction[]            @relation("cash_transactions_created_by")
+  cashShiftHandoffsRecorded        CashShiftHandoff[]           @relation("cash_shift_handoffs_recorded_by")
+  cashShiftHandoffsReviewed        CashShiftHandoff[]           @relation("cash_shift_handoffs_reviewed_by")
+  cashShiftHandoffReviewsSubmitted CashShiftHandoffReview[]     @relation("cash_shift_handoff_reviews_submitted_by")
+  cashShiftHandoffReviewsReviewed  CashShiftHandoffReview[]     @relation("cash_shift_handoff_reviews_reviewed_by")
+  cashShiftReviewsSubmitted        CashShiftCloseReview[]       @relation("cash_shift_close_reviews_submitted_by")
+  cashShiftReviewsReviewed         CashShiftCloseReview[]       @relation("cash_shift_close_reviews_reviewed_by")
+  orders                           Order[]                      @relation("orders_cashier_id")
+  customerReturns                  CustomerReturn[]             @relation("customer_returns_cashier_id")
+  stockAudits                      StockAudit[]                 @relation("stock_audits_approved_by")
+  stockAuditsCreated               StockAudit[]                 @relation("stock_audits_created_by")
+  stockAuditItemsCreatedBy         StockAuditItem[]             @relation("stock_audit_items_created_by_user_id")
+  stockAuditItemsAssignedTo        StockAuditItem[]             @relation("stock_audit_items_assigned_to_user_id")
+  stockAuditItemsSecondCounter     StockAuditItem[]             @relation("stock_audit_items_second_counter_user_id")
+  stockAuditItemCounts             StockAuditItemCount[]        @relation("stock_audit_item_counts_counter_user_id")
+  stockAuditItemsSubmittedBy       StockAuditItem[]             @relation("stock_audit_items_submitted_by_user_id")
+  stockAuditItemsApprovedBy        StockAuditItem[]             @relation("stock_audit_items_approved_by_user_id")
+  stockAuditItemsRejectedBy        StockAuditItem[]             @relation("stock_audit_items_rejected_by_user_id")
+  scrapOrders                      ScrapOrder[]                 @relation("scrap_orders_created_by")
+  scrapOrdersApproved              ScrapOrder[]                 @relation("scrap_orders_approved_by")
+  scrapOrdersRejected              ScrapOrder[]                 @relation("scrap_orders_rejected_by")
+  scrapOrdersCancelled             ScrapOrder[]                 @relation("scrap_orders_cancelled_by")
+  scrapImagesUploaded              ScrapOrderImage[]            @relation("scrap_order_images_uploaded_by")
+  scrapImagesDeleted               ScrapOrderImage[]            @relation("scrap_order_images_deleted_by")
+  auditCountImagesUploaded         StockAuditItemCountImage[]   @relation("stock_audit_item_count_images_uploaded_by")
+  auditCountImagesDeleted          StockAuditItemCountImage[]   @relation("stock_audit_item_count_images_deleted_by")
+  auditItemHistoriesRecorded       StockAuditItemHistory[]      @relation("stock_audit_item_histories_actor_id")
+  auditItemHistoryCounts           StockAuditItemHistoryCount[] @relation("stock_audit_item_history_counts_counter_user_id")
+  lotItemsQuarantined              ProductLotItem[]             @relation("product_lot_items_quarantined_by")
+  variantQuarantinesCreated        VariantQuarantine[]          @relation("variant_quarantines_quarantined_by")
+  promotionsCreated                Promotion[]                  @relation("promotions_created_by")
+  assistantConversations            AssistantConversation[]
 
-@@map("users")
+  hrEmployees              Employee[]       @relation("hr_employees_user_id")
+  hrPayrollPaymentsCreated PayrollPayment[] @relation("hr_payroll_payments_creator")
+  hrDeductionEventsCreated DeductionEvent[] @relation("hr_deduction_events_creator")
+  hrEmployeeDebtsCreated   EmployeeDebt[]   @relation("hr_employee_debts_creator")
+
+  @@map("users")
+}
+
+model AssistantConversation {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId String   @map("business_id") @db.Uuid
+  userId     String   @map("user_id") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+  business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  messages   AssistantMessage[]
+
+  @@index([businessId, userId, updatedAt(sort: Desc)])
+  @@map("assistant_conversations")
+}
+
+model AssistantMessage {
+  id                  String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  conversationId      String                @map("conversation_id") @db.Uuid
+  role                String                @db.VarChar(20)
+  content             String                @db.Text
+  requiredPermissions String[]              @map("required_permissions")
+  evidence            Json?
+  createdAt           DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  conversation        AssistantConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@index([conversationId, createdAt, id])
+  @@map("assistant_messages")
+}
+
+/// Read receipts for live operational notifications, scoped to each member and store.
+model NotificationRead {
+  businessId     String   @map("business_id") @db.Uuid
+  userId         String   @map("user_id") @db.Uuid
+  notificationId String   @map("notification_id") @db.VarChar(200)
+  readAt         DateTime @default(now()) @map("read_at") @db.Timestamptz(6)
+  business       Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([businessId, userId, notificationId])
+  @@map("notification_reads")
 }
 
 model Role {
@@ -82,13 +201,19 @@ model Role {
   scope       String   @db.VarChar(20)
   displayName String   @map("display_name") @db.VarChar(100)
   description String?  @db.Text
+  businessId  String?  @map("business_id") @db.Uuid
+  isDefault   Boolean  @default(false) @map("is_default")
+  isArchived  Boolean  @default(false) @map("is_archived")
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
+  business      Business?            @relation(fields: [businessId], references: [id], onDelete: Cascade, onUpdate: NoAction)
   permissions   RolePermission[]
   memberships   BusinessMembership[]
   platformUsers PlatformUserRole[]
   invitations   BusinessInvitation[]
 
+  @@unique([businessId, displayName], map: "uq_roles_business_display_name")
+  @@index([businessId, scope, isArchived], map: "idx_roles_business_scope_archived")
   @@map("roles")
 }
 
@@ -118,7 +243,7 @@ model RolePermission {
 model BusinessMembership {
   id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   businessId String   @map("business_id") @db.Uuid
-  userId     String   @unique(map: "uq_business_memberships_user") @map("user_id") @db.Uuid
+  userId     String   @map("user_id") @db.Uuid
   roleId     String   @map("role_id") @db.Uuid
   status     String   @default("ACTIVE") @db.VarChar(20)
   createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
@@ -129,6 +254,7 @@ model BusinessMembership {
   role     Role     @relation(fields: [roleId], references: [id], onDelete: Restrict, onUpdate: NoAction)
 
   @@unique([businessId, userId], map: "uq_business_memberships_business_user")
+  @@unique([userId], where: raw("(status IN ('ACTIVE', 'SUSPENDED'))"), map: "uq_business_memberships_current_user")
   @@index([businessId, status], map: "idx_business_memberships_business_status")
   @@map("business_memberships")
 }
@@ -168,6 +294,25 @@ model BusinessInvitation {
   @@map("business_invitations")
 }
 
+model PlatformAuditLog {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  actorUserId String   @map("actor_user_id") @db.Uuid
+  businessId  String?  @map("business_id") @db.Uuid
+  action      String   @db.VarChar(100)
+  targetType  String   @map("target_type") @db.VarChar(50)
+  targetId    String   @map("target_id") @db.Uuid
+  changes     Json?    @db.JsonB
+  reason      String?  @db.Text
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  actor    User      @relation("platform_audit_actor", fields: [actorUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  business Business? @relation(fields: [businessId], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([createdAt(sort: Desc)], map: "idx_platform_audit_logs_created_at")
+  @@index([businessId, createdAt(sort: Desc)], map: "idx_platform_audit_logs_business_created_at")
+  @@map("platform_audit_logs")
+}
+
 model Category {
   id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   businessId  String    @map("business_id") @db.Uuid
@@ -179,14 +324,17 @@ model Category {
   createdAt   DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt   DateTime? @default(now()) @map("updated_at") @db.Timestamptz(6)
 
-  business         Business          @relation("categories_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  parent           Category?         @relation("categories_parent_id", fields: [parentId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  children         Category[]        @relation("categories_parent_id")
+  business           Business            @relation("categories_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  parent             Category?           @relation("categories_parent_id", fields: [parentId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  children           Category[]          @relation("categories_parent_id")
   categoryAttributes CategoryAttribute[] @relation("category_attributes_category_id")
-  productTemplates ProductTemplate[] @relation("product_templates_category_id")
+  productTemplates   ProductTemplate[]   @relation("product_templates_category_id")
+  promotionTargets   PromotionTarget[]   @relation("promotion_targets_category_id")
+  stockAudits        StockAudit[]        @relation("stock_audits_category_id")
 
   @@unique([businessId, name], map: "uq_category_tenant_name")
   @@unique([businessId, code], map: "uq_category_tenant_code")
+  @@unique([businessId, id], map: "uq_category_tenant_id")
   @@map("categories")
 }
 
@@ -219,11 +367,13 @@ model ProductTemplate {
   createdAt      DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt      DateTime? @default(now()) @map("updated_at") @db.Timestamptz(6)
 
-  business        Business         @relation("product_templates_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  category        Category?        @relation("product_templates_category_id", fields: [categoryId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  productVariants ProductVariant[] @relation("product_variants_template_id")
+  business         Business          @relation("product_templates_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  category         Category?         @relation("product_templates_category_id", fields: [categoryId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  productVariants  ProductVariant[]  @relation("product_variants_template_id")
+  promotionTargets PromotionTarget[] @relation("promotion_targets_product_template_id")
 
   @@unique([businessId, name], map: "uq_template_tenant_name")
+  @@unique([businessId, id], map: "uq_template_tenant_id")
   @@map("product_templates")
 }
 
@@ -285,7 +435,7 @@ model ProductVariant {
   business               Business                @relation("product_variants_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   template               ProductTemplate         @relation("product_variants_template_id", fields: [templateId], references: [id], onDelete: Cascade, onUpdate: NoAction)
   variantAttributeValues VariantAttributeValue[] @relation("variant_attribute_values_variant_id")
-  productLots            ProductLot[]            @relation("product_lots_variant_id")
+  productLotItems        ProductLotItem[]        @relation("product_lot_items_variant_id")
   inventoryBalances      InventoryBalance[]      @relation("inventory_balances_variant_id")
   inventoryLedger        InventoryLedger[]       @relation("inventory_ledger_variant_id")
   openingStockItems      OpeningStockItem[]      @relation("opening_stock_items_variant_id")
@@ -296,10 +446,18 @@ model ProductVariant {
   customerReturnItems    CustomerReturnItem[]    @relation("customer_return_items_variant_id")
   stockAuditItems        StockAuditItem[]        @relation("stock_audit_items_variant_id")
   scrapOrders            ScrapOrder[]            @relation("scrap_orders_variant_id")
-  dailyProductMetrics    DailyProductMetric[]    @relation("daily_product_metrics_variant_id")
-  forecastResults        ForecastResult[]        @relation("forecast_results_variant_id")
+  variantQuarantines     VariantQuarantine[]     @relation("variant_quarantines_variant_id")
+
+  channelDailyMetrics ChannelDailyProductMetric[] @relation("channel_daily_metrics_variant_id")
+  aiInsights          AiInsight[]                 @relation("ai_insights_variant_id")
+  aiForecast          AiForecast?                 @relation("ai_forecasts_variant_id")
+  aiForecastHistory   AiForecastHistory[]         @relation("ai_forecast_history_variant_id")
+  aiReplenishmentItem AiReplenishmentItem?        @relation("ai_replenishment_variant_id")
+
+  supplierProducts SupplierProduct[] @relation("supplier_products_variant_id")
 
   @@unique([businessId, sku], map: "uq_variant_tenant_sku")
+  @@unique([businessId, id], map: "uq_variant_tenant_id")
   @@unique([businessId, barcode], map: "uq_variant_tenant_barcode")
   @@map("product_variants")
 }
@@ -324,16 +482,60 @@ model Supplier {
   name          String    @db.VarChar(255)
   phone         String?   @db.VarChar(20)
   contactPerson String?   @map("contact_person") @db.VarChar(100)
+  supplierCode  String?   @map("supplier_code") @db.VarChar(50)
+  email         String?   @db.VarChar(255)
+  address       String?   @db.Text
+  taxCode       String?   @map("tax_code") @db.VarChar(30)
+  note          String?   @db.Text
+  isActive      Boolean   @default(true) @map("is_active")
+  updatedAt     DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
   debtAmount    Decimal?  @default(0) @map("debt_amount") @db.Decimal(12, 2)
   createdAt     DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  business         Business          @relation("suppliers_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  purchaseOrders   PurchaseOrder[]   @relation("purchase_orders_supplier_id")
-  purchaseReceipts PurchaseReceipt[] @relation("purchase_receipts_supplier_id")
-  vendorReturns    VendorReturn[]    @relation("vendor_returns_supplier_id")
+  business             Business              @relation("suppliers_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  purchaseOrders       PurchaseOrder[]       @relation("purchase_orders_supplier_id")
+  purchaseReceipts     PurchaseReceipt[]     @relation("purchase_receipts_supplier_id")
+  vendorReturns        VendorReturn[]        @relation("vendor_returns_supplier_id")
+  supplierProducts     SupplierProduct[]     @relation("supplier_products_supplier_id")
+  aiReplenishmentItems AiReplenishmentItem[] @relation("ai_replenishment_supplier_id")
 
+  @@unique([businessId, id], map: "uq_supplier_tenant_id")
+  @@unique([businessId, supplierCode], map: "uq_supplier_tenant_code")
   @@unique([businessId, phone], map: "uq_supplier_tenant_phone")
   @@map("suppliers")
+}
+
+/// Prices and order quantities use the SKU inventory unit. CHECK constraints live in the SQL migration.
+model SupplierProduct {
+  id                  String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId          String   @map("business_id") @db.Uuid
+  supplierId          String   @map("supplier_id") @db.Uuid
+  variantId           String   @map("variant_id") @db.Uuid
+  supplierSku         String?  @map("supplier_sku") @db.VarChar(100)
+  supplierProductName String?  @map("supplier_product_name") @db.VarChar(255)
+  supplyPrice         Decimal  @map("supply_price") @db.Decimal(12, 2)
+  purchaseUnit        String?  @map("purchase_unit") @db.VarChar(50)
+  unitsPerPurchase    Int?     @map("units_per_purchase")
+  purchasePrice       Decimal? @map("purchase_price") @db.Decimal(12, 2)
+  minOrderQty         Int      @default(1) @map("min_order_qty")
+  orderMultiple       Int      @default(1) @map("order_multiple")
+  leadTimeDays        Int?     @map("lead_time_days")
+  isPreferred         Boolean  @default(false) @map("is_preferred")
+  isActive            Boolean  @default(true) @map("is_active")
+  priceUpdatedAt      DateTime @default(now()) @map("price_updated_at") @db.Timestamptz(6)
+  note                String?  @db.Text
+  createdAt           DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  business Business       @relation("supplier_products_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  supplier Supplier       @relation("supplier_products_supplier_id", fields: [businessId, supplierId], references: [businessId, id], onDelete: Restrict, onUpdate: NoAction)
+  variant  ProductVariant @relation("supplier_products_variant_id", fields: [businessId, variantId], references: [businessId, id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([businessId, supplierId, variantId], map: "uq_supplier_product_tenant_supplier_variant")
+  @@unique([businessId, variantId], where: raw("(is_preferred = true AND is_active = true)"), map: "uq_supplier_product_preferred")
+  @@index([businessId, supplierId, isActive], map: "idx_supplier_products_supplier_active")
+  @@index([businessId, variantId, isActive], map: "idx_supplier_products_variant_active")
+  @@map("supplier_products")
 }
 
 model Customer {
@@ -341,7 +543,13 @@ model Customer {
   businessId String    @map("business_id") @db.Uuid
   name       String    @db.VarChar(150)
   phone      String    @db.VarChar(20)
+  /// Ma khach hang do cua hang tu gan; de trong thi mobile hien ma suy tu id.
+  code       String?   @db.VarChar(50)
+  address    String?   @db.VarChar(255)
+  note       String?   @db.Text
+  avatarUrl  String?   @map("avatar_url") @db.Text
   createdAt  DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime? @default(now()) @map("updated_at") @db.Timestamptz(6)
 
   business Business @relation("customers_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   orders   Order[]  @relation("orders_customer_id")
@@ -350,38 +558,116 @@ model Customer {
   @@map("customers")
 }
 
+/// Mot ke trong kho cua cua hang. Ma ke la ngan va duy nhat trong mot cua hang.
+model InventoryShelf {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId String    @map("business_id") @db.Uuid
+  /// Ma ke ngan, vi du "A2".
+  code       String    @db.VarChar(50)
+  /// Ten ke khi can phan biet, vi du "Ke quay ben trai".
+  name       String?   @db.VarChar(255)
+  isActive   Boolean   @default(true) @map("is_active")
+  createdAt  DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime? @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  business Business             @relation("inventory_shelves_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  cells    InventoryShelfCell[] @relation("inventory_shelf_cells_shelf_id")
+
+  @@unique([businessId, code], map: "uq_inventory_shelf_tenant_code")
+  @@map("inventory_shelves")
+}
+
+/// Mot o tren ke: vi tri cu the cua mot SKU trong kho.
+model InventoryShelfCell {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId String    @map("business_id") @db.Uuid
+  shelfId    String    @map("shelf_id") @db.Uuid
+  /// Tang cua o ke, vd 3.
+  level      Int       @map("level")
+  /// So o tren tang, vd 4.
+  slot       Int       @map("slot")
+  isActive   Boolean   @default(true) @map("is_active")
+  createdAt  DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  business Business         @relation("inventory_shelf_cells_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  shelf    InventoryShelf   @relation("inventory_shelf_cells_shelf_id", fields: [shelfId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  items    ProductLotItem[] @relation("product_lot_items_shelf_cell_id")
+  audits   StockAudit[]     @relation("stock_audits_shelf_cell_id")
+
+  @@unique([shelfId, level, slot], map: "uq_inventory_shelf_cell_position")
+  @@index([businessId], map: "idx_inventory_shelf_cells_business")
+  @@map("inventory_shelf_cells")
+}
+
+/// Batch header. The batch code only; dates, status and quarantine live on ProductLotItem, one row per variant.
 model ProductLot {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId String    @map("business_id") @db.Uuid
+  lotNumber  String    @map("lot_number") @db.VarChar(100)
+  createdAt  DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  business Business         @relation("product_lots_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  items    ProductLotItem[] @relation("product_lot_items_lot_id")
+
+  @@unique([businessId, lotNumber], map: "uq_lot_tenant_number")
+  @@map("product_lots")
+}
+
+/// One variant inside a batch. Expiry, status and quarantine live here because they differ per variant.
+model ProductLotItem {
   id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   businessId        String    @map("business_id") @db.Uuid
+  lotId             String    @map("lot_id") @db.Uuid
   variantId         String    @map("variant_id") @db.Uuid
-  lotNumber         String    @map("lot_number") @db.VarChar(100)
+  /// The scannable code printed on the label of this lot item. Unique per business.
+  barcode           String?   @map("barcode") @db.VarChar(100)
   manufacturingDate DateTime? @map("manufacturing_date") @db.Date
   expirationDate    DateTime  @map("expiration_date") @db.Date
   /// SQL CHECK (alert_days_before >= 0); can ap dung bang SQL rieng.
   alertDaysBefore   Int?      @default(30) @map("alert_days_before")
+  /// Status: HEALTHY / WARNING / UNUSABLE (calculated from expiration date), QUARANTINED, SCRAPPED
+  status            String    @default("HEALTHY") @map("status") @db.VarChar(30)
+  isLockedForAudit  Boolean   @default(false) @map("is_locked_for_audit")
+  /// Quantity staff pulled off the shelf when quarantining this item. SQL CHECK (quarantine_qty > 0).
+  quarantineQty     Int?      @map("quarantine_qty")
+  quarantinedAt     DateTime? @map("quarantined_at") @db.Timestamptz(6)
+  quarantinedBy     String?   @map("quarantined_by") @db.Uuid
+  quarantineNote    String?   @map("quarantine_note") @db.VarChar(500)
+  /// O ke dang chua lo hang nay. Khi gan vi tri, o ke duoc tao tu dong neu chua co.
+  shelfCellId       String?   @map("shelf_cell_id") @db.Uuid
   createdAt         DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  business             Business              @relation("product_lots_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  variant              ProductVariant        @relation("product_lots_variant_id", fields: [variantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
-  inventoryBalances    InventoryBalance[]    @relation("inventory_balances_lot_id")
-  inventoryLedger      InventoryLedger[]     @relation("inventory_ledger_lot_id")
-  openingStockItems    OpeningStockItem[]    @relation("opening_stock_items_lot_id")
-  purchaseReceiptItems PurchaseReceiptItem[] @relation("purchase_receipt_items_lot_id")
-  vendorReturnItems    VendorReturnItem[]    @relation("vendor_return_items_lot_id")
-  orderItems           OrderItem[]           @relation("order_items_lot_id")
-  customerReturnItems  CustomerReturnItem[]  @relation("customer_return_items_lot_id")
-  stockAuditItems      StockAuditItem[]      @relation("stock_audit_items_lot_id")
-  scrapOrders          ScrapOrder[]          @relation("scrap_orders_lot_id")
+  quarantinedByUser    User?                 @relation("product_lot_items_quarantined_by", fields: [quarantinedBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  business             Business              @relation("product_lot_items_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  lot                  ProductLot            @relation("product_lot_items_lot_id", fields: [lotId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  variant              ProductVariant        @relation("product_lot_items_variant_id", fields: [variantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  shelfCell            InventoryShelfCell?   @relation("product_lot_items_shelf_cell_id", fields: [shelfCellId], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  inventoryBalances    InventoryBalance[]    @relation("inventory_balances_lot_item_id")
+  inventoryLedger      InventoryLedger[]     @relation("inventory_ledger_lot_item_id")
+  openingStockItems    OpeningStockItem[]    @relation("opening_stock_items_lot_item_id")
+  purchaseReceiptItems PurchaseReceiptItem[] @relation("purchase_receipt_items_lot_item_id")
+  vendorReturnItems    VendorReturnItem[]    @relation("vendor_return_items_lot_item_id")
+  orderItems           OrderItem[]           @relation("order_items_lot_item_id")
+  customerReturnItems  CustomerReturnItem[]  @relation("customer_return_items_lot_item_id")
+  stockAuditItems      StockAuditItem[]      @relation("stock_audit_items_lot_item_id")
+  scrapOrders          ScrapOrder[]          @relation("scrap_orders_lot_item_id")
+  aiInsights           AiInsight[]           @relation("ai_insights_lot_item_id")
 
-  @@unique([businessId, variantId, lotNumber], map: "uq_lot_tenant_variant_number")
-  @@map("product_lots")
+  @@unique([businessId, lotId, variantId], map: "uq_product_lot_item")
+  @@index([businessId, status], map: "idx_product_lot_items_business_status")
+  @@index([businessId, expirationDate], map: "idx_product_lot_items_expiration_date")
+  @@index([businessId, variantId], map: "idx_product_lot_items_business_variant")
+  @@index([lotId], map: "idx_product_lot_items_lot")
+  @@index([businessId, shelfCellId], map: "idx_product_lot_items_business_shelf_cell")
+  @@unique([businessId, barcode], map: "uq_product_lot_item_barcode")
+  @@map("product_lot_items")
 }
 
 model InventoryBalance {
   id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   businessId      String    @map("business_id") @db.Uuid
   variantId       String    @map("variant_id") @db.Uuid
-  lotId           String?   @map("lot_id") @db.Uuid
+  lotItemId       String?   @map("lot_item_id") @db.Uuid
   quantityOnHand  Int       @default(0) @map("quantity_on_hand")
   /// SQL CHECK (damaged_quantity >= 0); can ap dung bang SQL rieng.
   damagedQuantity Int       @default(0) @map("damaged_quantity")
@@ -389,12 +675,12 @@ model InventoryBalance {
   outOfStockSince DateTime? @map("out_of_stock_since") @db.Timestamptz(6)
   updatedAt       DateTime? @default(now()) @map("updated_at") @db.Timestamptz(6)
 
-  business Business       @relation("inventory_balances_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  variant  ProductVariant @relation("inventory_balances_variant_id", fields: [variantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
-  lot      ProductLot?    @relation("inventory_balances_lot_id", fields: [lotId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  business Business        @relation("inventory_balances_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  variant  ProductVariant  @relation("inventory_balances_variant_id", fields: [variantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  lotItem  ProductLotItem? @relation("inventory_balances_lot_item_id", fields: [lotItemId], references: [id], onDelete: Cascade, onUpdate: NoAction)
 
-  @@unique([businessId, variantId], map: "uq_inventory_balance_no_lot", where: raw("(lot_id IS NULL)"))
-  @@unique([businessId, variantId, lotId], map: "uq_inventory_balance_with_lot", where: raw("(lot_id IS NOT NULL)"))
+  @@unique([businessId, variantId], map: "uq_inventory_balance_no_lot", where: raw("(lot_item_id IS NULL)"))
+  @@unique([businessId, variantId, lotItemId], map: "uq_inventory_balance_with_lot", where: raw("(lot_item_id IS NOT NULL)"))
   @@map("inventory_balances")
 }
 
@@ -402,7 +688,7 @@ model InventoryLedger {
   id               String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   businessId       String               @map("business_id") @db.Uuid
   variantId        String               @map("variant_id") @db.Uuid
-  lotId            String?              @map("lot_id") @db.Uuid
+  lotItemId        String?              @map("lot_item_id") @db.Uuid
   transactionType  StockTransactionType @map("transaction_type")
   quantityChanged  Int                  @map("quantity_changed")
   balanceAfter     Int                  @map("balance_after")
@@ -414,10 +700,10 @@ model InventoryLedger {
   createdBy        String?              @map("created_by") @db.Uuid
   createdAt        DateTime?            @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  business      Business       @relation("inventory_ledger_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  variant       ProductVariant @relation("inventory_ledger_variant_id", fields: [variantId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  lot           ProductLot?    @relation("inventory_ledger_lot_id", fields: [lotId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  createdByUser User?          @relation("inventory_ledger_created_by", fields: [createdBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  business      Business        @relation("inventory_ledger_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  variant       ProductVariant  @relation("inventory_ledger_variant_id", fields: [variantId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  lotItem       ProductLotItem? @relation("inventory_ledger_lot_item_id", fields: [lotItemId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  createdByUser User?           @relation("inventory_ledger_created_by", fields: [createdBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
 
   @@map("inventory_ledger")
 }
@@ -449,7 +735,7 @@ model OpeningStockItem {
   id        String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   sheetId   String  @map("sheet_id") @db.Uuid
   variantId String  @map("variant_id") @db.Uuid
-  lotId     String? @map("lot_id") @db.Uuid
+  lotItemId String? @map("lot_item_id") @db.Uuid
   /// SQL CHECK (quantity > 0); can ap dung bang SQL rieng.
   quantity  Int
   /// SQL CHECK (unit_cost >= 0); can ap dung bang SQL rieng.
@@ -457,7 +743,7 @@ model OpeningStockItem {
 
   sheet   OpeningStockSheet @relation("opening_stock_items_sheet_id", fields: [sheetId], references: [id], onDelete: Cascade, onUpdate: NoAction)
   variant ProductVariant    @relation("opening_stock_items_variant_id", fields: [variantId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  lot     ProductLot?       @relation("opening_stock_items_lot_id", fields: [lotId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  lotItem ProductLotItem?   @relation("opening_stock_items_lot_item_id", fields: [lotItemId], references: [id], onDelete: Restrict, onUpdate: NoAction)
 
   @@map("opening_stock_items")
 }
@@ -474,11 +760,12 @@ model PurchaseOrder {
   createdBy            String    @map("created_by") @db.Uuid
   createdAt            DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  business           Business            @relation("purchase_orders_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  supplier           Supplier            @relation("purchase_orders_supplier_id", fields: [supplierId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  createdByUser      User                @relation("purchase_orders_created_by", fields: [createdBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  purchaseOrderItems PurchaseOrderItem[] @relation("purchase_order_items_po_id")
-  purchaseReceipts   PurchaseReceipt[]   @relation("purchase_receipts_po_id")
+  business             Business              @relation("purchase_orders_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  supplier             Supplier              @relation("purchase_orders_supplier_id", fields: [supplierId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  createdByUser        User                  @relation("purchase_orders_created_by", fields: [createdBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  purchaseOrderItems   PurchaseOrderItem[]   @relation("purchase_order_items_po_id")
+  purchaseReceipts     PurchaseReceipt[]     @relation("purchase_receipts_po_id")
+  aiReplenishmentItems AiReplenishmentItem[] @relation("ai_replenishment_po_id")
 
   @@unique([businessId, poCode], map: "uq_po_tenant_code")
   @@map("purchase_orders")
@@ -494,7 +781,15 @@ model PurchaseOrderItem {
   receivedQty Int      @default(0) @map("received_qty")
   /// SQL CHECK (unit_price >= 0); can ap dung bang SQL rieng.
   unitPrice   Decimal  @map("unit_price") @db.Decimal(12, 2)
-  /// SQL GENERATED ALWAYS AS (ordered_qty * unit_price) STORED; dbgenerated() chi danh dau gia tri do DB sinh.
+  /// Optional purchase-unit snapshot. Quantities above always remain SKU base units.
+  purchaseUnit     String?  @map("purchase_unit") @db.VarChar(50)
+  purchaseQty      Int?     @map("purchase_qty")
+  unitsPerPurchase Int?     @map("units_per_purchase")
+  purchasePrice    Decimal? @map("purchase_price") @db.Decimal(12, 2)
+  purchaseGroup    String?  @map("purchase_group") @db.VarChar(100)
+  extraQty         Int?     @map("extra_qty")
+  extraPrice       Decimal? @map("extra_price") @db.Decimal(12, 2)
+  /// SQL GENERATED from package value plus extra loose value, otherwise ordered_qty * unit_price.
   subtotal    Decimal? @default(dbgenerated()) @db.Decimal(14, 2)
 
   po                   PurchaseOrder         @relation("purchase_order_items_po_id", fields: [poId], references: [id], onDelete: Cascade, onUpdate: NoAction)
@@ -521,6 +816,8 @@ model PurchaseReceipt {
   /// SQL CHECK (status IN ('RECEIVED', 'CANCELLED')); can ap dung bang SQL rieng.
   status      String    @default("RECEIVED") @db.VarChar(30)
   createdBy   String    @map("created_by") @db.Uuid
+  /// Printable identities captured when receiving; quantities/payments follow the receipt.
+  documentSnapshot Json? @map("document_snapshot") @db.JsonB
 
   business             Business              @relation("purchase_receipts_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   po                   PurchaseOrder?        @relation("purchase_receipts_po_id", fields: [poId], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -538,18 +835,24 @@ model PurchaseReceiptItem {
   receiptId   String   @map("receipt_id") @db.Uuid
   poItemId    String?  @map("po_item_id") @db.Uuid
   variantId   String   @map("variant_id") @db.Uuid
-  lotId       String?  @map("lot_id") @db.Uuid
+  lotItemId   String?  @map("lot_item_id") @db.Uuid
   /// SQL CHECK (received_qty > 0); can ap dung bang SQL rieng.
   receivedQty Int      @map("received_qty")
   /// SQL CHECK (actual_cost >= 0); can ap dung bang SQL rieng.
   actualCost  Decimal  @map("actual_cost") @db.Decimal(12, 2)
-  /// SQL GENERATED ALWAYS AS (received_qty * actual_cost) STORED; dbgenerated() chi danh dau gia tri do DB sinh.
+  /// Actual received packaging, independent of the production lot and of the PO packaging.
+  purchaseUnit     String?  @map("purchase_unit") @db.VarChar(50)
+  purchaseQty      Int?     @map("purchase_qty")
+  unitsPerPurchase Int?     @map("units_per_purchase")
+  purchasePrice    Decimal? @map("purchase_price") @db.Decimal(12, 2)
+  purchaseGroup    String?  @map("purchase_group") @db.VarChar(100)
+  /// SQL GENERATED from purchase quantity/price when present, otherwise received_qty * actual_cost.
   subtotal    Decimal? @default(dbgenerated()) @db.Decimal(14, 2)
 
   receipt PurchaseReceipt    @relation("purchase_receipt_items_receipt_id", fields: [receiptId], references: [id], onDelete: Cascade, onUpdate: NoAction)
   poItem  PurchaseOrderItem? @relation("purchase_receipt_items_po_item_id", fields: [poItemId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   variant ProductVariant     @relation("purchase_receipt_items_variant_id", fields: [variantId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  lot     ProductLot?        @relation("purchase_receipt_items_lot_id", fields: [lotId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  lotItem ProductLotItem?    @relation("purchase_receipt_items_lot_item_id", fields: [lotItemId], references: [id], onDelete: Restrict, onUpdate: NoAction)
 
   @@map("purchase_receipt_items")
 }
@@ -581,41 +884,46 @@ model VendorReturnItem {
   id              String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   returnId        String  @map("return_id") @db.Uuid
   variantId       String  @map("variant_id") @db.Uuid
-  lotId           String? @map("lot_id") @db.Uuid
+  lotItemId       String? @map("lot_item_id") @db.Uuid
   /// SQL CHECK (return_qty > 0); can ap dung bang SQL rieng.
   returnQty       Int     @map("return_qty")
   /// SQL CHECK (return_unit_price >= 0); can ap dung bang SQL rieng.
   returnUnitPrice Decimal @map("return_unit_price") @db.Decimal(12, 2)
 
-  return  VendorReturn   @relation("vendor_return_items_return_id", fields: [returnId], references: [id], onDelete: Cascade, onUpdate: NoAction)
-  variant ProductVariant @relation("vendor_return_items_variant_id", fields: [variantId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  lot     ProductLot?    @relation("vendor_return_items_lot_id", fields: [lotId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  return  VendorReturn    @relation("vendor_return_items_return_id", fields: [returnId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  variant ProductVariant  @relation("vendor_return_items_variant_id", fields: [variantId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  lotItem ProductLotItem? @relation("vendor_return_items_lot_item_id", fields: [lotItemId], references: [id], onDelete: Restrict, onUpdate: NoAction)
 
   @@map("vendor_return_items")
 }
 
 model CashShift {
-  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  businessId     String    @map("business_id") @db.Uuid
-  userId         String    @map("user_id") @db.Uuid
-  openedAt       DateTime? @default(now()) @map("opened_at") @db.Timestamptz(6)
-  closedAt       DateTime? @map("closed_at") @db.Timestamptz(6)
+  id                   String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId           String    @map("business_id") @db.Uuid
+  userId               String    @map("user_id") @db.Uuid
+  openedAt             DateTime? @default(now()) @map("opened_at") @db.Timestamptz(6)
+  closedAt             DateTime? @map("closed_at") @db.Timestamptz(6)
   /// SQL CHECK (opening_cash >= 0); can ap dung bang SQL rieng.
-  openingCash    Decimal   @default(0) @map("opening_cash") @db.Decimal(12, 2)
-  expectedCash   Decimal?  @map("expected_cash") @db.Decimal(12, 2)
-  actualCash     Decimal?  @map("actual_cash") @db.Decimal(12, 2)
-  differenceCash Decimal?  @map("difference_cash") @db.Decimal(12, 2)
-  shiftNotes     String?   @map("shift_notes") @db.Text
+  openingCash          Decimal   @default(0) @map("opening_cash") @db.Decimal(12, 2)
+  expectedCash         Decimal?  @map("expected_cash") @db.Decimal(12, 2)
+  actualCash           Decimal?  @map("actual_cash") @db.Decimal(12, 2)
+  differenceCash       Decimal?  @map("difference_cash") @db.Decimal(12, 2)
+  reconciliationStatus String    @default("INCOMPLETE_DATA") @map("reconciliation_status") @db.VarChar(30)
+  shiftNotes           String?   @map("shift_notes") @db.Text
   /// SQL CHECK (status IN ('OPEN', 'CLOSED')); can ap dung bang SQL rieng.
-  status         String    @default("OPEN") @db.VarChar(20)
+  status               String    @default("OPEN") @db.VarChar(20)
 
-  business         Business          @relation("cash_shifts_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  user             User              @relation("cash_shifts_user_id", fields: [userId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  cashTransactions CashTransaction[] @relation("cash_transactions_shift_id")
-  orders           Order[]           @relation("orders_shift_id")
-  orderPayments    OrderPayment[]    @relation("order_payments_shift_id")
-  customerReturns  CustomerReturn[]  @relation("customer_returns_shift_id")
+  business         Business               @relation("cash_shifts_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  user             User                   @relation("cash_shifts_user_id", fields: [userId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  cashTransactions CashTransaction[]      @relation("cash_transactions_shift_id")
+  orders           Order[]                @relation("orders_shift_id")
+  orderPayments    OrderPayment[]         @relation("order_payments_shift_id")
+  customerReturns  CustomerReturn[]       @relation("customer_returns_shift_id")
+  outgoingHandoff  CashShiftHandoff?      @relation("cash_shift_handoffs_previous_shift_id")
+  incomingHandoff  CashShiftHandoff?      @relation("cash_shift_handoffs_next_shift_id")
+  closeReviews     CashShiftCloseReview[] @relation("cash_shift_close_reviews_shift_id")
 
+  @@unique([businessId], where: raw("(status = 'OPEN')"), map: "uq_cash_shifts_one_open_per_business")
   @@map("cash_shifts")
 }
 
@@ -642,6 +950,134 @@ model CashTransaction {
   @@map("cash_transactions")
 }
 
+/// Phieu thu/chi cua sổ quỹ, tach rieng voi ca kiem ke tien mat de khong lam sai expected cash.
+model CashVoucher {
+  id                  String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId          String    @map("business_id") @db.Uuid
+  /// CASH hoac BANK. Phieu ngan hang khong nam trong ca tien mat.
+  fundType            String    @default("CASH") @map("fund_type") @db.VarChar(10)
+  /// IN hoac OUT.
+  direction           String    @db.VarChar(3)
+  code                String    @db.VarChar(50)
+  category            String    @db.VarChar(100)
+  categoryDescription String?   @map("category_description") @db.VarChar(255)
+  recipientOrPayer    String?   @map("recipient_or_payer") @db.VarChar(255)
+  phone               String?   @db.VarChar(20)
+  amount              Decimal   @db.Decimal(12, 2)
+  notes               String?   @db.Text
+  status              String    @default("COMPLETED") @db.VarChar(20)
+  createdBy           String    @map("created_by") @db.Uuid
+  createdAt           DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@unique([businessId, code], map: "uq_cash_vouchers_tenant_code")
+  @@index([businessId, fundType, createdAt], map: "idx_cash_vouchers_tenant_fund_date")
+  @@map("cash_vouchers")
+}
+
+/// Loai thu/chi do cua hang tu them; mac dinh duoc tra ve boi service khi chua co ban ghi.
+model CashVoucherCategory {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId  String    @map("business_id") @db.Uuid
+  direction   String    @db.VarChar(3)
+  code        String    @db.VarChar(100)
+  name        String    @db.VarChar(100)
+  description String?   @db.VarChar(255)
+  isSystem    Boolean   @default(false) @map("is_system")
+  createdAt   DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@unique([businessId, direction, name], map: "uq_cash_voucher_categories_tenant_direction_name")
+  @@map("cash_voucher_categories")
+}
+
+/// Danh sach nguoi nop/nguoi nhan dung chung cho phieu thu va phieu chi.
+model CashVoucherRecipient {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId String    @map("business_id") @db.Uuid
+  name       String    @db.VarChar(150)
+  phone      String?   @db.VarChar(20)
+  createdAt  DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@unique([businessId, name], map: "uq_cash_voucher_recipients_tenant_name")
+  @@map("cash_voucher_recipients")
+}
+
+model CashShiftHandoff {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId      String    @map("business_id") @db.Uuid
+  previousShiftId String    @unique(map: "uq_cash_shift_handoffs_previous_shift") @map("previous_shift_id") @db.Uuid
+  nextShiftId     String    @unique(map: "uq_cash_shift_handoffs_next_shift") @map("next_shift_id") @db.Uuid
+  handedOverCash  Decimal   @map("handed_over_cash") @db.Decimal(12, 2)
+  receivedCash    Decimal   @map("received_cash") @db.Decimal(12, 2)
+  differenceCash  Decimal   @map("difference_cash") @db.Decimal(12, 2)
+  recordedBy      String    @map("recorded_by") @db.Uuid
+  notes           String?   @db.Text
+  status          String    @default("APPROVED") @db.VarChar(30)
+  explanation     String?   @db.Text
+  reviewedBy      String?   @map("reviewed_by") @db.Uuid
+  reviewedAt      DateTime? @map("reviewed_at") @db.Timestamptz(6)
+  reviewerNote    String?   @map("reviewer_note") @db.Text
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  business       Business                 @relation("cash_shift_handoffs_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  previousShift  CashShift                @relation("cash_shift_handoffs_previous_shift_id", fields: [previousShiftId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  nextShift      CashShift                @relation("cash_shift_handoffs_next_shift_id", fields: [nextShiftId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  recordedByUser User                     @relation("cash_shift_handoffs_recorded_by", fields: [recordedBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  reviewedByUser User?                    @relation("cash_shift_handoffs_reviewed_by", fields: [reviewedBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  reviewRecords  CashShiftHandoffReview[] @relation("cash_shift_handoff_reviews_handoff_id")
+
+  @@map("cash_shift_handoffs")
+}
+
+model CashShiftHandoffReview {
+  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId   String    @map("business_id") @db.Uuid
+  handoffId    String    @map("handoff_id") @db.Uuid
+  revision     Int
+  explanation  String    @db.Text
+  status       String    @default("PENDING_REVIEW") @db.VarChar(30)
+  submittedBy  String    @map("submitted_by") @db.Uuid
+  submittedAt  DateTime  @default(now()) @map("submitted_at") @db.Timestamptz(6)
+  reviewedBy   String?   @map("reviewed_by") @db.Uuid
+  reviewedAt   DateTime? @map("reviewed_at") @db.Timestamptz(6)
+  reviewerNote String?   @map("reviewer_note") @db.Text
+
+  business        Business         @relation("cash_shift_handoff_reviews_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  handoff         CashShiftHandoff @relation("cash_shift_handoff_reviews_handoff_id", fields: [handoffId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  submittedByUser User             @relation("cash_shift_handoff_reviews_submitted_by", fields: [submittedBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  reviewedByUser  User?            @relation("cash_shift_handoff_reviews_reviewed_by", fields: [reviewedBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([handoffId, revision], map: "uq_cash_shift_handoff_reviews_revision")
+  @@index([businessId, status, submittedAt(sort: Desc)], map: "idx_cash_shift_handoff_reviews_business_status")
+  @@map("cash_shift_handoff_reviews")
+}
+
+model CashShiftCloseReview {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId     String    @map("business_id") @db.Uuid
+  shiftId        String    @map("shift_id") @db.Uuid
+  revision       Int
+  expectedCash   Decimal   @map("expected_cash") @db.Decimal(12, 2)
+  actualCash     Decimal   @map("actual_cash") @db.Decimal(12, 2)
+  differenceCash Decimal   @map("difference_cash") @db.Decimal(12, 2)
+  isMatched      Boolean   @map("is_matched")
+  explanation    String?   @db.Text
+  status         String    @default("PENDING_REVIEW") @db.VarChar(30)
+  submittedBy    String    @map("submitted_by") @db.Uuid
+  submittedAt    DateTime  @default(now()) @map("submitted_at") @db.Timestamptz(6)
+  reviewedBy     String?   @map("reviewed_by") @db.Uuid
+  reviewedAt     DateTime? @map("reviewed_at") @db.Timestamptz(6)
+  reviewerNote   String?   @map("reviewer_note") @db.Text
+
+  business        Business  @relation("cash_shift_close_reviews_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  shift           CashShift @relation("cash_shift_close_reviews_shift_id", fields: [shiftId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  submittedByUser User      @relation("cash_shift_close_reviews_submitted_by", fields: [submittedBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  reviewedByUser  User?     @relation("cash_shift_close_reviews_reviewed_by", fields: [reviewedBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([shiftId, revision], map: "uq_cash_shift_close_reviews_shift_revision")
+  @@index([businessId, status, submittedAt(sort: Desc)], map: "idx_cash_shift_close_reviews_business_status")
+  @@map("cash_shift_close_reviews")
+}
+
 model Order {
   id                   String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   businessId           String    @map("business_id") @db.Uuid
@@ -661,18 +1097,24 @@ model Order {
   /// SQL CHECK (status IN ('DRAFT', 'COMPLETED', 'CANCELLED')); can ap dung bang SQL rieng.
   status               String    @default("COMPLETED") @db.VarChar(30)
   exchangeFromReturnId String?   @map("exchange_from_return_id") @db.Uuid
+  promotionId          String?   @map("promotion_id") @db.Uuid
+  promotionSnapshot    Json?     @map("promotion_snapshot") @db.JsonB
   createdAt            DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  business           Business         @relation("orders_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  shift              CashShift        @relation("orders_shift_id", fields: [shiftId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  customer           Customer?        @relation("orders_customer_id", fields: [customerId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  cashier            User             @relation("orders_cashier_id", fields: [cashierId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  exchangeFromReturn CustomerReturn?  @relation("orders_exchange_from_return_id", fields: [exchangeFromReturnId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_order_exchange_return")
-  orderItems         OrderItem[]      @relation("order_items_order_id")
-  orderPayments      OrderPayment[]   @relation("order_payments_order_id")
-  customerReturns    CustomerReturn[] @relation("customer_returns_original_order_id")
+  business            Business             @relation("orders_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  shift               CashShift            @relation("orders_shift_id", fields: [shiftId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  customer            Customer?            @relation("orders_customer_id", fields: [customerId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  cashier             User                 @relation("orders_cashier_id", fields: [cashierId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  exchangeFromReturn  CustomerReturn?      @relation("orders_exchange_from_return_id", fields: [exchangeFromReturnId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_order_exchange_return")
+  orderItems          OrderItem[]          @relation("order_items_order_id")
+  orderPayments       OrderPayment[]       @relation("order_payments_order_id")
+  customerReturns     CustomerReturn[]     @relation("customer_returns_original_order_id")
+  promotion           Promotion?           @relation("orders_promotion_id", fields: [businessId, promotionId], references: [businessId, id], onDelete: Restrict, onUpdate: NoAction)
+  promotionRedemption PromotionRedemption? @relation("promotion_redemptions_order_id")
 
   @@unique([businessId, orderCode], map: "uq_order_tenant_code")
+  @@unique([businessId, id], map: "uq_order_tenant_id")
+  @@index([businessId, status, createdAt], map: "idx_orders_business_status_created")
   @@map("orders")
 }
 
@@ -680,7 +1122,7 @@ model OrderItem {
   id             String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   orderId        String  @map("order_id") @db.Uuid
   variantId      String  @map("variant_id") @db.Uuid
-  lotId          String? @map("lot_id") @db.Uuid
+  lotItemId      String? @map("lot_item_id") @db.Uuid
   /// SQL CHECK (quantity > 0); can ap dung bang SQL rieng.
   quantity       Int
   /// SQL CHECK (unit_price >= 0); can ap dung bang SQL rieng.
@@ -694,7 +1136,7 @@ model OrderItem {
 
   order               Order                @relation("order_items_order_id", fields: [orderId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   variant             ProductVariant       @relation("order_items_variant_id", fields: [variantId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  lot                 ProductLot?          @relation("order_items_lot_id", fields: [lotId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  lotItem             ProductLotItem?      @relation("order_items_lot_item_id", fields: [lotItemId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   customerReturnItems CustomerReturnItem[] @relation("customer_return_items_order_item_id")
 
   @@map("order_items")
@@ -727,6 +1169,8 @@ model CustomerReturn {
   cashierId          String    @map("cashier_id") @db.Uuid
   /// SQL CHECK (total_refund_amount >= 0); can ap dung bang SQL rieng.
   totalRefundAmount  Decimal   @map("total_refund_amount") @db.Decimal(12, 2)
+  /// Phi thu them trong phieu tra hang (khong tinh vao tien hoan khach).
+  feeAmount          Decimal   @default(0) @map("fee_amount") @db.Decimal(12, 2)
   /// SQL CHECK (refund_method IN ('CASH', 'BANK_TRANSFER', 'EXCHANGE_OFFSET', 'NONE')); can ap dung bang SQL rieng.
   refundMethod       String    @default("CASH") @map("refund_method") @db.VarChar(30)
   /// SQL CHECK (status IN ('DRAFT', 'COMPLETED', 'CANCELLED')); can ap dung bang SQL rieng.
@@ -741,6 +1185,7 @@ model CustomerReturn {
   orders              Order[]              @relation("orders_exchange_from_return_id")
 
   @@unique([businessId, returnCode], map: "uq_return_tenant_code")
+  @@index([businessId, status, createdAt], map: "idx_returns_business_status_created")
   @@map("customer_returns")
 }
 
@@ -749,19 +1194,21 @@ model CustomerReturnItem {
   returnId        String  @map("return_id") @db.Uuid
   orderItemId     String? @map("order_item_id") @db.Uuid
   variantId       String  @map("variant_id") @db.Uuid
-  lotId           String? @map("lot_id") @db.Uuid
+  lotItemId       String? @map("lot_item_id") @db.Uuid
   /// SQL CHECK (return_qty > 0); can ap dung bang SQL rieng.
   returnQty       Int     @map("return_qty")
   /// SQL CHECK (refund_unit_price >= 0); can ap dung bang SQL rieng.
   refundUnitPrice Decimal @map("refund_unit_price") @db.Decimal(12, 2)
+  /// Exact line refund; retained separately because a per-unit price cannot represent every cent split.
+  refundAmount    Decimal @map("refund_amount") @db.Decimal(12, 2)
   /// SQL CHECK (item_condition IN ('RESTOCKABLE', 'DAMAGED_QUARANTINE')); can ap dung bang SQL rieng.
   itemCondition   String  @map("item_condition") @db.VarChar(30)
   returnReason    String  @map("return_reason") @db.VarChar(255)
 
-  return    CustomerReturn @relation("customer_return_items_return_id", fields: [returnId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  orderItem OrderItem?     @relation("customer_return_items_order_item_id", fields: [orderItemId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  variant   ProductVariant @relation("customer_return_items_variant_id", fields: [variantId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  lot       ProductLot?    @relation("customer_return_items_lot_id", fields: [lotId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  return    CustomerReturn  @relation("customer_return_items_return_id", fields: [returnId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  orderItem OrderItem?      @relation("customer_return_items_order_item_id", fields: [orderItemId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  variant   ProductVariant  @relation("customer_return_items_variant_id", fields: [variantId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  lotItem   ProductLotItem? @relation("customer_return_items_lot_item_id", fields: [lotItemId], references: [id], onDelete: Restrict, onUpdate: NoAction)
 
   @@map("customer_return_items")
 }
@@ -770,138 +1217,853 @@ model StockAudit {
   id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   businessId       String    @map("business_id") @db.Uuid
   auditCode        String    @map("audit_code") @db.VarChar(50)
-  countStartAt     DateTime  @default(now()) @map("count_start_at") @db.Timestamptz(6)
+  /// The owner's note on the audit, written when the audit is created.
+  note             String?   @map("note") @db.Text
+  /// Set when the counting starts, not when the draft is created.
+  countStartAt     DateTime? @map("count_start_at") @db.Timestamptz(6)
   completedAt      DateTime? @map("completed_at") @db.Timestamptz(6)
   /// SQL CHECK (scope_type IN ('FULL_STORE', 'CATEGORY', 'SHELF')); can ap dung bang SQL rieng.
   scopeType        String    @default("FULL_STORE") @map("scope_type") @db.VarChar(30)
-  isLockedForAudit Boolean   @default(true) @map("is_locked_for_audit")
-  /// SQL CHECK (status IN ('IN_PROGRESS', 'PENDING_APPROVAL', 'APPLIED', 'CANCELLED')); can ap dung bang SQL rieng.
-  status           String    @default("IN_PROGRESS") @db.VarChar(30)
+  /// Every row counts a lot that is already in the system, so there is only one audit type.
+  auditType        String    @default("RE_AUDIT") @map("audit_type") @db.VarChar(30)
+  /// A draft locks nothing; the SKUs are locked when the counting starts.
+  isLockedForAudit Boolean   @default(false) @map("is_locked_for_audit")
+  /// SQL CHECK (status IN ('DRAFT', 'DONE', 'IN_PROGRESS', 'PENDING_APPROVAL', 'APPLIED', 'CANCELLED')); DONE is the terminal status written on apply.
+  status           String    @default("DRAFT") @db.VarChar(30)
   approvedBy       String?   @map("approved_by") @db.Uuid
+  createdBy        String?   @map("created_by") @db.Uuid
+  /// O ke ma dot kiem ke nay phu sang. Chi dung khi scope_type la SHELF.
+  shelfCellId      String?   @map("shelf_cell_id") @db.Uuid
+  /// Danh muc ma dot kiem ke nay phu sang. Chi dung khi scope_type la CATEGORY.
+  categoryId       String?   @map("category_id") @db.Uuid
 
-  business        Business         @relation("stock_audits_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  approvedByUser  User?            @relation("stock_audits_approved_by", fields: [approvedBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  stockAuditItems StockAuditItem[] @relation("stock_audit_items_audit_id")
+  business        Business            @relation("stock_audits_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  approvedByUser  User?               @relation("stock_audits_approved_by", fields: [approvedBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  createdByUser   User?               @relation("stock_audits_created_by", fields: [createdBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  stockAuditItems StockAuditItem[]    @relation("stock_audit_items_audit_id")
+  shelfCell       InventoryShelfCell? @relation("stock_audits_shelf_cell_id", fields: [shelfCellId], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  category        Category?           @relation("stock_audits_category_id", fields: [categoryId], references: [id], onDelete: SetNull, onUpdate: NoAction)
 
   @@unique([businessId, auditCode], map: "uq_audit_tenant_code")
   @@map("stock_audits")
 }
 
 model StockAuditItem {
-  id                String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  auditId           String  @map("audit_id") @db.Uuid
-  variantId         String  @map("variant_id") @db.Uuid
-  lotId             String? @map("lot_id") @db.Uuid
-  snapshotQty       Int     @map("snapshot_qty")
+  id                      String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  auditId                 String    @map("audit_id") @db.Uuid
+  variantId               String    @map("variant_id") @db.Uuid
+  lotItemId               String?   @map("lot_item_id") @db.Uuid
+  snapshotQty             Int       @map("snapshot_qty")
   /// SQL CHECK (counted_qty >= 0); can ap dung bang SQL rieng.
-  countedQty        Int     @map("counted_qty")
+  countedQty              Int       @map("counted_qty")
+  /// Broken goods found during the count. Added to the balance's damaged_quantity when the audit is applied.
+  countedDamagedQty       Int       @default(0) @map("counted_damaged_qty")
   /// SQL GENERATED ALWAYS AS (counted_qty - snapshot_qty) STORED; dbgenerated() chi danh dau gia tri do DB sinh.
-  diffQty           Int?    @default(dbgenerated()) @map("diff_qty")
-  discrepancyReason String? @map("discrepancy_reason") @db.Text
+  diffQty                 Int?      @default(dbgenerated()) @map("diff_qty")
+  discrepancyReason       String?   @map("discrepancy_reason") @db.Text
+  /// SQL CHECK (item_status IN ('IN_PROGRESS', 'PENDING_APPROVAL', 'APPROVED')); can ap dung bang SQL rieng.
+  itemStatus              String    @default("IN_PROGRESS") @map("item_status") @db.VarChar(30)
+  assignedToUserId        String?   @map("assigned_to_user_id") @db.Uuid
+  /// The second employee assigned to the same row. When set, the row needs two independent counts.
+  secondCounterUserId     String?   @map("second_counter_user_id") @db.Uuid
+  submittedAt             DateTime? @map("submitted_at") @db.Timestamptz(6)
+  submittedBy             String?   @map("submitted_by") @db.Uuid
+  approvedAt              DateTime? @map("approved_at") @db.Timestamptz(6)
+  approvedBy              String?   @map("approved_by") @db.Uuid
+  /// Set when the owner sends a submitted item back for a recount. Cleared when the employee submits again.
+  rejectionReason         String?   @map("rejection_reason") @db.Text
+  rejectedAt              DateTime? @map("rejected_at") @db.Timestamptz(6)
+  rejectedBy              String?   @map("rejected_by") @db.Uuid
+  createdBy               String?   @map("created_by") @db.Uuid
+  /// Lot number: autofilled from product_lot_items when lot_item_id is set.
+  lotNumber               String?   @map("lot_number") @db.VarChar(100)
+  /// Correction of the lot's expiry / manufacturing date, written to the lot item when the audit is applied.
+  newLotExpirationDate    DateTime? @map("new_lot_expiration_date") @db.Date
+  newLotManufacturingDate DateTime? @map("new_lot_manufacturing_date") @db.Date
 
-  audit   StockAudit     @relation("stock_audit_items_audit_id", fields: [auditId], references: [id], onDelete: Cascade, onUpdate: NoAction)
-  variant ProductVariant @relation("stock_audit_items_variant_id", fields: [variantId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  lot     ProductLot?    @relation("stock_audit_items_lot_id", fields: [lotId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  audit             StockAudit              @relation("stock_audit_items_audit_id", fields: [auditId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  variant           ProductVariant          @relation("stock_audit_items_variant_id", fields: [variantId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  lotItem           ProductLotItem?         @relation("stock_audit_items_lot_item_id", fields: [lotItemId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  assignedToUser    User?                   @relation("stock_audit_items_assigned_to_user_id", fields: [assignedToUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  secondCounterUser User?                   @relation("stock_audit_items_second_counter_user_id", fields: [secondCounterUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  submittedByUser   User?                   @relation("stock_audit_items_submitted_by_user_id", fields: [submittedBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  approvedByUser    User?                   @relation("stock_audit_items_approved_by_user_id", fields: [approvedBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  rejectedByUser    User?                   @relation("stock_audit_items_rejected_by_user_id", fields: [rejectedBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  createdByUser     User?                   @relation("stock_audit_items_created_by_user_id", fields: [createdBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  counts            StockAuditItemCount[]   @relation("stock_audit_item_counts_item_id")
+  histories         StockAuditItemHistory[] @relation("stock_audit_item_histories_item_id")
 
   @@map("stock_audit_items")
 }
 
-model ScrapOrder {
-  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  businessId     String    @map("business_id") @db.Uuid
-  scrapCode      String    @map("scrap_code") @db.VarChar(50)
-  variantId      String    @map("variant_id") @db.Uuid
-  lotId          String?   @map("lot_id") @db.Uuid
-  /// SQL CHECK (scrap_qty > 0); can ap dung bang SQL rieng.
-  scrapQty       Int       @map("scrap_qty")
-  /// SQL CHECK (unit_cost >= 0); can ap dung bang SQL rieng.
-  unitCost       Decimal   @map("unit_cost") @db.Decimal(12, 2)
-  /// SQL GENERATED ALWAYS AS (scrap_qty * unit_cost) STORED; dbgenerated() chi danh dau gia tri do DB sinh.
-  totalLossValue Decimal?  @default(dbgenerated()) @map("total_loss_value") @db.Decimal(14, 2)
-  /// SQL CHECK (scrap_source IN ('DAMAGED_STOCK', 'SELLABLE_STOCK')); can ap dung bang SQL rieng.
-  scrapSource    String    @default("DAMAGED_STOCK") @map("scrap_source") @db.VarChar(30)
-  scrapReason    String    @map("scrap_reason") @db.VarChar(255)
-  /// SQL CHECK (status IN ('DRAFT', 'COMPLETED', 'CANCELLED')); can ap dung bang SQL rieng.
-  status         String    @default("COMPLETED") @db.VarChar(30)
-  createdBy      String    @map("created_by") @db.Uuid
-  createdAt      DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
+/// A record of one audit row at one point in time: written when the owner approves, rejects or
+/// asks for another count. The row is a copy of the numbers as they were then, not a link to the
+/// live row, so the history does not change when the live row does.
+model StockAuditItemHistory {
+  id                String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId        String   @map("business_id") @db.Uuid
+  itemId            String   @map("item_id") @db.Uuid
+  auditId           String   @map("audit_id") @db.Uuid
+  /// The nth time this row was recorded. The pair (item, revision) is unique.
+  revision          Int
+  /// APPROVED | REJECTED | RECOUNT
+  action            String   @db.VarChar(30)
+  /// Why the owner sent the row back, when they did.
+  reason            String?  @db.Text
+  /// The owner who made the decision.
+  actorId           String   @map("actor_id") @db.Uuid
+  /// The row's numbers at the moment of the record.
+  snapshotQty       Int      @map("snapshot_qty")
+  countedQty        Int      @map("counted_qty")
+  countedDamagedQty Int      @map("counted_damaged_qty")
+  discrepancyReason String?  @map("discrepancy_reason") @db.Text
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  business      Business       @relation("scrap_orders_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  variant       ProductVariant @relation("scrap_orders_variant_id", fields: [variantId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  lot           ProductLot?    @relation("scrap_orders_lot_id", fields: [lotId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  createdByUser User           @relation("scrap_orders_created_by", fields: [createdBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  business Business                     @relation("stock_audit_item_histories_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  item     StockAuditItem               @relation("stock_audit_item_histories_item_id", fields: [itemId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  actor    User                         @relation("stock_audit_item_histories_actor_id", fields: [actorId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  counts   StockAuditItemHistoryCount[] @relation("stock_audit_item_history_counts_history_id")
+  images   StockAuditItemCountImage[]   @relation("stock_audit_item_count_images_history_id")
+
+  @@unique([itemId, revision], map: "uq_stock_audit_item_histories_item_revision")
+  @@index([businessId, itemId], map: "idx_stock_audit_item_histories_business_item")
+  @@map("stock_audit_item_histories")
+}
+
+/// What each counter had counted at the moment of the record. Without this the history would only
+/// say that the row was sent back, not what the two people had found.
+model StockAuditItemHistoryCount {
+  id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  historyId         String    @map("history_id") @db.Uuid
+  counterUserId     String    @map("counter_user_id") @db.Uuid
+  countedQty        Int       @map("counted_qty")
+  countedDamagedQty Int       @map("counted_damaged_qty")
+  discrepancyReason String?   @map("discrepancy_reason") @db.Text
+  submittedAt       DateTime? @map("submitted_at") @db.Timestamptz(6)
+
+  history     StockAuditItemHistory @relation("stock_audit_item_history_counts_history_id", fields: [historyId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  counterUser User                  @relation("stock_audit_item_history_counts_counter_user_id", fields: [counterUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([historyId], map: "idx_stock_audit_item_history_counts_history")
+  @@map("stock_audit_item_history_counts")
+}
+
+/// One employee's own count of a row. Kept apart from the item so the two counters never see
+/// each other's number: a row is only comparable once both employees have submitted.
+model StockAuditItemCount {
+  id                      String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  itemId                  String    @map("item_id") @db.Uuid
+  counterUserId           String    @map("counter_user_id") @db.Uuid
+  countedQty              Int       @default(0) @map("counted_qty")
+  countedDamagedQty       Int       @default(0) @map("counted_damaged_qty")
+  discrepancyReason       String?   @map("discrepancy_reason") @db.Text
+  /// Correction of the lot's expiry / manufacturing date, written to the lot item when the audit is applied.
+  newLotExpirationDate    DateTime? @map("new_lot_expiration_date") @db.Date
+  newLotManufacturingDate DateTime? @map("new_lot_manufacturing_date") @db.Date
+  submittedAt             DateTime? @map("submitted_at") @db.Timestamptz(6)
+  createdAt               DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt               DateTime? @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  item        StockAuditItem             @relation("stock_audit_item_counts_item_id", fields: [itemId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  counterUser User                       @relation("stock_audit_item_counts_counter_user_id", fields: [counterUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  images      StockAuditItemCountImage[] @relation("stock_audit_item_count_images_count_id")
+
+  @@unique([itemId, counterUserId], map: "uq_stock_audit_item_counts_item_counter")
+  @@index([itemId], map: "idx_stock_audit_item_counts_item")
+  @@map("stock_audit_item_counts")
+}
+
+/// Evidence photos of one counter's count. They hang off the count row, not the item, because
+/// each of the two counters documents their own numbers and must not see the other's photos.
+/// Rows are soft-deleted (deleted_at) so removals stay auditable.
+model StockAuditItemCountImage {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId  String    @map("business_id") @db.Uuid
+  countId     String    @map("count_id") @db.Uuid
+  /// The history entry this photo was filed under. Set when the row is approved, rejected or sent
+  /// back for another count; the photo then belongs to that moment instead of the live row.
+  historyId   String?   @map("history_id") @db.Uuid
+  storagePath String    @map("storage_path") @db.VarChar(500)
+  mimeType    String    @map("mime_type") @db.VarChar(50)
+  sizeBytes   Int       @map("size_bytes")
+  note        String?   @db.VarChar(500)
+  uploadedBy  String    @map("uploaded_by") @db.Uuid
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime  @default(now()) @map("updated_at") @db.Timestamptz(6)
+  deletedAt   DateTime? @map("deleted_at") @db.Timestamptz(6)
+  deletedBy   String?   @map("deleted_by") @db.Uuid
+  /// Set when the photo was filed under a history entry. A filed photo is no longer shown in the
+  /// live gallery, so old evidence never sits next to fresh numbers.
+  archivedAt  DateTime? @map("archived_at") @db.Timestamptz(6)
+
+  business       Business               @relation("stock_audit_item_count_images_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  count          StockAuditItemCount    @relation("stock_audit_item_count_images_count_id", fields: [countId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  history        StockAuditItemHistory? @relation("stock_audit_item_count_images_history_id", fields: [historyId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  uploadedByUser User                   @relation("stock_audit_item_count_images_uploaded_by", fields: [uploadedBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  deletedByUser  User?                  @relation("stock_audit_item_count_images_deleted_by", fields: [deletedBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([businessId, countId], map: "idx_stock_audit_item_count_images_count")
+  @@index([historyId], map: "idx_stock_audit_item_count_images_history")
+  @@map("stock_audit_item_count_images")
+}
+
+model ScrapOrder {
+  id                  String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId          String    @map("business_id") @db.Uuid
+  scrapCode           String    @map("scrap_code") @db.VarChar(50)
+  variantId           String    @map("variant_id") @db.Uuid
+  lotItemId           String?   @map("lot_item_id") @db.Uuid
+  /// SQL CHECK (scrap_qty > 0); can ap dung bang SQL rieng.
+  scrapQty            Int       @map("scrap_qty")
+  /// SQL CHECK (unit_cost >= 0); can ap dung bang SQL rieng.
+  unitCost            Decimal   @map("unit_cost") @db.Decimal(12, 2)
+  /// Plain nullable column in the live database (not generated). Set to scrap_qty * unit_cost when the order is approved.
+  totalLossValue      Decimal?  @default(dbgenerated()) @map("total_loss_value") @db.Decimal(14, 2)
+  /// SQL CHECK (scrap_source IN ('DAMAGED_STOCK', 'SELLABLE_STOCK')); can ap dung bang SQL rieng.
+  scrapSource         String    @default("DAMAGED_STOCK") @map("scrap_source") @db.VarChar(30)
+  /// The plain-text reason of the loss. The server writes it from the cause code, so the two
+  /// can never disagree; staff never state it themselves.
+  scrapReason         String    @map("scrap_reason") @db.VarChar(255)
+  /// SQL CHECK (status IN ('PENDING', 'COMPLETED', 'REJECTED', 'CANCELLED')); CANCELLED is kept for old rows.
+  status              String    @default("PENDING") @db.VarChar(30)
+  createdBy           String    @map("created_by") @db.Uuid
+  createdAt           DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
+  approvedBy          String?   @map("approved_by") @db.Uuid
+  approvedAt          DateTime? @map("approved_at") @db.Timestamptz(6)
+  rejectedBy          String?   @map("rejected_by") @db.Uuid
+  rejectedAt          DateTime? @map("rejected_at") @db.Timestamptz(6)
+  /// SQL CHECK (rejection_reason_code IN ('WRONG_QUANTITY', 'PHOTO_UNCLEAR', 'NOT_REMOVED_FROM_SHELF', 'OTHER')).
+  rejectionReasonCode String?   @map("rejection_reason_code") @db.VarChar(40)
+  rejectionNote       String?   @map("rejection_note") @db.VarChar(500)
+  /// Set when the Owner closes a PENDING order without approving or rejecting it. The lot stays quarantined.
+  cancelledBy         String?   @map("cancelled_by") @db.Uuid
+  cancelledAt         DateTime? @map("cancelled_at") @db.Timestamptz(6)
+  cancelledNote       String?   @map("cancelled_note") @db.VarChar(500)
+  /// The cause of the loss as stated in the disposal dossier (Nghị định 320/2025/NĐ-CP).
+  /// SQL CHECK (cause_code IN ('EXPIRED', 'DAMAGED_TRANSIT', 'QUALITY_FAIL', 'OLD_STOCK')).
+  causeCode           String?   @map("cause_code") @db.VarChar(50)
+  /// Reimbursement received from an insurer or a third party. Only the part of the loss that was
+  /// not compensated may be deducted for corporate income tax (Nghị định 320/2025/NĐ-CP Điều 9
+  /// khoản 2 điểm i7).
+  compensatedAmount   Decimal?  @default(0) @map("compensated_amount") @db.Decimal(12, 2)
+  /// The day the goods were physically destroyed. Written when the disposal minutes are confirmed.
+  disposalDate        DateTime? @map("disposal_date") @db.Timestamptz(6)
+  /// How the goods were destroyed.
+  /// SQL CHECK (disposal_method IN ('INCINERATION', 'BURIAL', 'LANDFILL', 'MECHANICAL', 'CHEMICAL', 'CONTRACTOR')).
+  /// CHEMICAL and CONTRACTOR are kept for the orders that were written with them; the server refuses
+  /// them on new requests.
+  disposalMethod      String?   @map("disposal_method") @db.VarChar(100)
+  /// Where the goods were destroyed.
+  disposalLocation    String?   @map("disposal_location") @db.VarChar(255)
+  /// The code of the label the staff scanned when the order was raised, like LI-2026-00001.
+  /// Null for orders raised before this column existed, which are approved without a scan.
+  scannedBarcode      String?   @map("scanned_barcode") @db.VarChar(100)
+  /// The members of the disposal council, separated by commas. At least two are needed.
+  witnessNames        String?   @map("witness_names") @db.VarChar(500)
+  /// The provision already set aside for this loss. The whole amount is subtracted from the
+  /// deductible loss (Nghị định 320/2025/NĐ-CP Điều 9 khoản 2 điểm i7).
+  provisionAmount     Decimal?  @default(0) @map("provision_amount") @db.Decimal(12, 2)
+
+  business        Business          @relation("scrap_orders_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  variant         ProductVariant    @relation("scrap_orders_variant_id", fields: [variantId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  lotItem         ProductLotItem?   @relation("scrap_orders_lot_item_id", fields: [lotItemId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  createdByUser   User              @relation("scrap_orders_created_by", fields: [createdBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  approvedByUser  User?             @relation("scrap_orders_approved_by", fields: [approvedBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  rejectedByUser  User?             @relation("scrap_orders_rejected_by", fields: [rejectedBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  cancelledByUser User?             @relation("scrap_orders_cancelled_by", fields: [cancelledBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  images          ScrapOrderImage[] @relation("scrap_order_images_scrap_order_id")
 
   @@unique([businessId, scrapCode], map: "uq_scrap_tenant_code")
   @@map("scrap_orders")
 }
 
-model DailyProductMetric {
-  businessId   String   @map("business_id") @db.Uuid
-  variantId    String   @map("variant_id") @db.Uuid
-  metricDate   DateTime @map("metric_date") @db.Date
-  /// SQL CHECK (units_sold >= 0); can ap dung bang SQL rieng.
-  unitsSold    Int      @default(0) @map("units_sold")
-  netRevenue   Decimal  @default(0) @map("net_revenue") @db.Decimal(12, 2)
-  netCogs      Decimal  @default(0) @map("net_cogs") @db.Decimal(12, 2)
-  closingStock Int      @map("closing_stock")
-  isStockout   Boolean  @default(false) @map("is_stockout")
+/// Quarantine state for a product that has no lot item. The quantity pulled off the shelf is
+/// recorded here instead, so broken goods can be quarantined and scrapped.
+model VariantQuarantine {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId     String    @map("business_id") @db.Uuid
+  variantId      String    @map("variant_id") @db.Uuid
+  /// SQL CHECK (quarantine_qty > 0).
+  quarantineQty  Int       @map("quarantine_qty")
+  quarantinedAt  DateTime  @default(now()) @map("quarantined_at") @db.Timestamptz(6)
+  quarantinedBy  String    @map("quarantined_by") @db.Uuid
+  quarantineNote String?   @map("quarantine_note") @db.VarChar(500)
+  createdAt      DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime? @default(now()) @map("updated_at") @db.Timestamptz(6)
 
-  business Business       @relation("daily_product_metrics_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  variant  ProductVariant @relation("daily_product_metrics_variant_id", fields: [variantId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  business          Business       @relation("variant_quarantines_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  variant           ProductVariant @relation("variant_quarantines_variant_id", fields: [variantId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  quarantinedByUser User           @relation("variant_quarantines_quarantined_by", fields: [quarantinedBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
 
-  @@id([businessId, variantId, metricDate])
-  @@map("daily_product_metrics")
+  @@unique([businessId, variantId], map: "uq_variant_quarantine_tenant_variant")
+  @@index([businessId], map: "idx_variant_quarantines_business")
+  @@map("variant_quarantines")
 }
 
-model ForecastRun {
+/// Evidence photos for a scrap order. Rows are soft-deleted (deleted_at) so removals stay auditable.
+model ScrapOrderImage {
+  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId   String    @map("business_id") @db.Uuid
+  scrapOrderId String    @map("scrap_order_id") @db.Uuid
+  storagePath  String    @map("storage_path") @db.VarChar(500)
+  mimeType     String    @map("mime_type") @db.VarChar(50)
+  sizeBytes    Int       @map("size_bytes")
+  note         String?   @db.VarChar(500)
+  /// What the file is: an evidence photo, an insurance claim or a liability notice.
+  /// SQL CHECK (document_type IN ('PHOTO', 'INSURANCE_CLAIM', 'LIABILITY_NOTICE')).
+  documentType String?   @map("document_type") @db.VarChar(50)
+  uploadedBy   String    @map("uploaded_by") @db.Uuid
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime  @default(now()) @map("updated_at") @db.Timestamptz(6)
+  deletedAt    DateTime? @map("deleted_at") @db.Timestamptz(6)
+  deletedBy    String?   @map("deleted_by") @db.Uuid
+
+  business       Business   @relation("scrap_order_images_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  scrapOrder     ScrapOrder @relation("scrap_order_images_scrap_order_id", fields: [scrapOrderId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  uploadedByUser User       @relation("scrap_order_images_uploaded_by", fields: [uploadedBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  deletedByUser  User?      @relation("scrap_order_images_deleted_by", fields: [deletedBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([businessId, scrapOrderId], map: "idx_scrap_order_images_order")
+  @@map("scrap_order_images")
+}
+
+model Promotion {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId     String   @map("business_id") @db.Uuid
+  name           String   @db.VarChar(150)
+  description    String?  @db.Text
+  discountType   String   @map("discount_type") @db.VarChar(20)
+  discountValue  Decimal  @map("discount_value") @db.Decimal(12, 2)
+  scope          String   @db.VarChar(20)
+  startsAt       DateTime @map("starts_at") @db.Timestamptz(6)
+  endsAt         DateTime @map("ends_at") @db.Timestamptz(6)
+  minOrderAmount Decimal? @map("min_order_amount") @db.Decimal(12, 2)
+  usageLimit     Int?     @map("usage_limit")
+  priority       Int      @default(0)
+  status         String   @default("ACTIVE") @db.VarChar(20)
+  createdBy      String   @map("created_by") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  business    Business              @relation("promotions_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  creator     User                  @relation("promotions_created_by", fields: [createdBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  targets     PromotionTarget[]     @relation("promotion_targets_promotion_id")
+  redemptions PromotionRedemption[] @relation("promotion_redemptions_promotion_id")
+  orders      Order[]               @relation("orders_promotion_id")
+
+  @@unique([businessId, id], map: "uq_promotions_business_id")
+  @@index([businessId, status, startsAt, endsAt], map: "idx_promotions_business_status_dates")
+  @@map("promotions")
+}
+
+model PromotionTarget {
+  id                String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId        String  @map("business_id") @db.Uuid
+  promotionId       String  @map("promotion_id") @db.Uuid
+  targetType        String  @map("target_type") @db.VarChar(20)
+  categoryId        String? @map("category_id") @db.Uuid
+  productTemplateId String? @map("product_template_id") @db.Uuid
+
+  business        Business         @relation("promotion_targets_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  promotion       Promotion        @relation("promotion_targets_promotion_id", fields: [businessId, promotionId], references: [businessId, id], onDelete: Cascade, onUpdate: NoAction)
+  category        Category?        @relation("promotion_targets_category_id", fields: [businessId, categoryId], references: [businessId, id], onDelete: Restrict, onUpdate: NoAction)
+  productTemplate ProductTemplate? @relation("promotion_targets_product_template_id", fields: [businessId, productTemplateId], references: [businessId, id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([businessId, promotionId], map: "idx_promotion_targets_business_promotion")
+  @@map("promotion_targets")
+}
+
+model PromotionRedemption {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId     String   @map("business_id") @db.Uuid
+  promotionId    String   @map("promotion_id") @db.Uuid
+  orderId        String   @unique(map: "uq_promotion_redemptions_order") @map("order_id") @db.Uuid
+  discountAmount Decimal  @map("discount_amount") @db.Decimal(12, 2)
+  redeemedAt     DateTime @default(now()) @map("redeemed_at") @db.Timestamptz(6)
+
+  business  Business  @relation("promotion_redemptions_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  promotion Promotion @relation("promotion_redemptions_promotion_id", fields: [businessId, promotionId], references: [businessId, id], onDelete: Restrict, onUpdate: NoAction)
+  order     Order     @relation("promotion_redemptions_order_id", fields: [businessId, orderId], references: [businessId, id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([promotionId, orderId], map: "uq_promotion_redemptions_promotion_order")
+  @@unique([businessId, orderId], map: "uq_promotion_redemptions_business_order")
+  @@index([businessId, promotionId, redeemedAt], map: "idx_promotion_redemptions_business_date")
+  @@map("promotion_redemptions")
+}
+
+/// Per-business overrides of the inventory insight thresholds; missing keys fall back to code defaults.
+model AiInsightSettings {
+  businessId String   @id @map("business_id") @db.Uuid
+  settings   Json     @db.JsonB
+  updatedBy  String?  @map("updated_by") @db.Uuid
+  updatedAt  DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  business Business @relation("ai_insight_settings_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@map("ai_insight_settings")
+}
+
+model AiInsightRun {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId  String    @map("business_id") @db.Uuid
+  /// MANUAL | SCHEDULED
+  triggerType String    @map("trigger_type") @db.VarChar(20)
+  /// RUNNING | SUCCEEDED | FAILED
+  status      String    @db.VarChar(20)
+  /// Last complete sales day included in the analysis (Asia/Ho_Chi_Minh).
+  dataAsOf    DateTime  @map("data_as_of") @db.Date
+  triggeredBy String?   @map("triggered_by") @db.Uuid
+  startedAt   DateTime  @default(now()) @map("started_at") @db.Timestamptz(6)
+  finishedAt  DateTime? @map("finished_at") @db.Timestamptz(6)
+  summary     Json?     @db.JsonB
+  warnings    Json?     @db.JsonB
+  error       String?   @db.Text
+
+  business Business    @relation("ai_insight_runs_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  insights AiInsight[] @relation("ai_insights_run_id")
+
+  @@index([businessId, startedAt(sort: Desc)], map: "idx_ai_insight_runs_business_started")
+  @@map("ai_insight_runs")
+}
+
+model AiInsight {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId      String    @map("business_id") @db.Uuid
+  /// Last run that detected this insight.
+  runId           String    @map("run_id") @db.Uuid
+  /// LOW_STOCK | SLOW_MOVING | DECLINING_SALES | OVERSTOCK | EXPIRATION_RISK
+  type            String    @db.VarChar(30)
+  /// type:variantId:lotItemId - one live insight per fingerprint.
+  fingerprint     String    @db.VarChar(160)
+  variantId       String    @map("variant_id") @db.Uuid
+  lotItemId       String?   @map("lot_item_id") @db.Uuid
+  /// CRITICAL | HIGH | MEDIUM | LOW
+  severity        String    @db.VarChar(10)
+  reasonCode      String    @map("reason_code") @db.VarChar(60)
+  suggestedAction String    @map("suggested_action") @db.VarChar(40)
+  /// Inputs used by the rule, so every insight can be explained and audited.
+  metrics         Json      @db.JsonB
+  valueAtRisk     Decimal?  @map("value_at_risk") @db.Decimal(14, 2)
+  priorityScore   Int       @map("priority_score")
+  /// OPEN | ACKNOWLEDGED | DISMISSED | RESOLVED
+  status          String    @default("OPEN") @db.VarChar(20)
+  snoozeUntil     DateTime? @map("snooze_until") @db.Date
+  handledBy       String?   @map("handled_by") @db.Uuid
+  handledAt       DateTime? @map("handled_at") @db.Timestamptz(6)
+  firstDetectedAt DateTime  @default(now()) @map("first_detected_at") @db.Timestamptz(6)
+  lastDetectedAt  DateTime  @default(now()) @map("last_detected_at") @db.Timestamptz(6)
+  resolvedAt      DateTime? @map("resolved_at") @db.Timestamptz(6)
+
+  business Business        @relation("ai_insights_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  run      AiInsightRun    @relation("ai_insights_run_id", fields: [runId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  variant  ProductVariant  @relation("ai_insights_variant_id", fields: [businessId, variantId], references: [businessId, id], onDelete: Cascade, onUpdate: NoAction)
+  lotItem  ProductLotItem? @relation("ai_insights_lot_item_id", fields: [lotItemId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([businessId, fingerprint], map: "uq_ai_insights_fingerprint")
+  @@index([businessId, status, severity], map: "idx_ai_insights_business_status")
+  @@index([businessId, type, status], map: "idx_ai_insights_business_type")
+  @@map("ai_insights")
+}
+
+model AiForecast {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId String   @map("business_id") @db.Uuid
+  variantId  String   @map("variant_id") @db.Uuid
+  runId      String?  @map("run_id") @db.Uuid
+  asOf       DateTime @map("as_of") @db.Date
+  /// OK | INSUFFICIENT_DATA
+  status     String   @db.VarChar(20)
+  model      String?  @db.VarChar(20)
+  /// HIGH | MEDIUM | LOW
+  confidence String?  @db.VarChar(10)
+  dailyRate  Decimal  @default(0) @map("daily_rate") @db.Decimal(12, 4)
+  /// Full ForecastResult: totals, interval, backtest error.
+  result     Json     @db.JsonB
+  updatedAt  DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  business Business       @relation("ai_forecasts_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  variant  ProductVariant @relation("ai_forecasts_variant_id", fields: [businessId, variantId], references: [businessId, id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([businessId, variantId], map: "uq_ai_forecasts_variant")
+  @@map("ai_forecasts")
+}
+
+model AiForecastHistory {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId String   @map("business_id") @db.Uuid
+  variantId  String   @map("variant_id") @db.Uuid
+  runId      String   @map("run_id") @db.Uuid
+  asOf       DateTime @map("as_of") @db.Date
+  issuedAt   DateTime @default(now()) @map("issued_at") @db.Timestamptz(6)
+  result     Json     @db.JsonB
+
+  business Business       @relation("ai_forecast_history_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  variant  ProductVariant @relation("ai_forecast_history_variant_id", fields: [businessId, variantId], references: [businessId, id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([businessId, variantId, runId], map: "uq_ai_forecast_history_run")
+  @@index([businessId, variantId, issuedAt(sort: Desc)], map: "idx_ai_forecast_history_variant")
+  @@map("ai_forecast_history")
+}
+
+model AiReplenishmentItem {
+  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId   String    @map("business_id") @db.Uuid
+  variantId    String    @map("variant_id") @db.Uuid
+  runId        String?   @map("run_id") @db.Uuid
+  supplierId   String?   @map("supplier_id") @db.Uuid
+  /// PENDING | ORDERED | DISMISSED | RESOLVED
+  status       String    @default("PENDING") @db.VarChar(20)
+  /// CRITICAL | HIGH | MEDIUM | LOW
+  urgency      String    @db.VarChar(10)
+  confidence   String?   @db.VarChar(10)
+  suggestedQty Int       @map("suggested_qty")
+  unitCost     Decimal   @map("unit_cost") @db.Decimal(12, 2)
+  amount       Decimal   @db.Decimal(14, 2)
+  orderByDate  DateTime? @map("order_by_date") @db.Date
+  stockoutDate DateTime? @map("stockout_date") @db.Date
+  /// Inputs and formula so the suggestion can be explained.
+  details      Json      @db.JsonB
+  snoozeUntil  DateTime? @map("snooze_until") @db.Date
+  poId         String?   @map("po_id") @db.Uuid
+  handledBy    String?   @map("handled_by") @db.Uuid
+  handledAt    DateTime? @map("handled_at") @db.Timestamptz(6)
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime  @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  business Business       @relation("ai_replenishment_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  variant  ProductVariant @relation("ai_replenishment_variant_id", fields: [businessId, variantId], references: [businessId, id], onDelete: Cascade, onUpdate: NoAction)
+  supplier Supplier?      @relation("ai_replenishment_supplier_id", fields: [supplierId], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  po       PurchaseOrder? @relation("ai_replenishment_po_id", fields: [poId], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@unique([businessId, variantId], map: "uq_ai_replenishment_variant")
+  @@index([businessId, status, urgency], map: "idx_ai_replenishment_status")
+  @@map("ai_replenishment_items")
+}
+
+model ChannelDailyProductMetric {
+  businessId     String   @map("business_id") @db.Uuid
+  variantId      String   @map("variant_id") @db.Uuid
+  channel        String   @default("POS") @db.VarChar(20)
+  metricDate     DateTime @map("metric_date") @db.Date
+  unitsSold      Int      @default(0) @map("units_sold")
+  unitsReturned  Int      @default(0) @map("units_returned")
+  orderCount     Int      @default(0) @map("order_count")
+  grossSales     Decimal  @default(0) @map("gross_sales") @db.Decimal(14, 2)
+  discountAmount Decimal  @default(0) @map("discount_amount") @db.Decimal(14, 2)
+  refundAmount   Decimal  @default(0) @map("refund_amount") @db.Decimal(14, 2)
+  returnedCogs   Decimal  @default(0) @map("returned_cogs") @db.Decimal(14, 2)
+  netRevenue     Decimal  @default(0) @map("net_revenue") @db.Decimal(14, 2)
+  netCogs        Decimal  @default(0) @map("net_cogs") @db.Decimal(14, 2)
+  generatedAt    DateTime @default(now()) @map("generated_at") @db.Timestamptz(6)
+
+  business Business       @relation("channel_daily_metrics_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  variant  ProductVariant @relation("channel_daily_metrics_variant_id", fields: [businessId, variantId], references: [businessId, id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@id([businessId, channel, variantId, metricDate])
+  @@index([businessId, channel, metricDate], map: "idx_channel_daily_metrics_business_date")
+  @@map("channel_daily_product_metrics")
+}
+
+// === NHAN SU / CHAM CONG / LUONG ===
+// Tien te luu dang chuoi thap phan trong API; DB dung DECIMAL de tranh sai so dong tien.
+model Employee {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId String   @map("business_id") @db.Uuid
+  userId     String?  @map("user_id") @db.Uuid
+  code       String   @db.VarChar(30)
+  fullName   String   @map("full_name") @db.VarChar(150)
+  phone      String?  @db.VarChar(20)
+  email      String?  @db.VarChar(320)
+  status     String   @default("ACTIVE") @db.VarChar(20)
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  business          Business             @relation("hr_employees_business_id", fields: [businessId], references: [id], onDelete: Cascade)
+  user              User?                @relation("hr_employees_user_id", fields: [userId], references: [id], onDelete: SetNull)
+  salary            EmployeeSalary?
+  schedules         ScheduleAssignment[]
+  attendanceRecords AttendanceRecord[]
+  payments          PayrollPayment[]
+  debts             EmployeeDebt[]
+  deductions        DeductionEvent[]
+
+  @@unique([businessId, code], map: "uq_hr_employees_tenant_code")
+  @@unique([businessId, email], map: "uq_hr_employees_tenant_email")
+  @@index([businessId, status], map: "idx_hr_employees_tenant_status")
+  @@map("hr_employees")
+}
+
+model Shift {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId String   @map("business_id") @db.Uuid
+  name       String   @db.VarChar(100)
+  startTime  String   @map("start_time") @db.VarChar(5)
+  endTime    String   @map("end_time") @db.VarChar(5)
+  totalHours Decimal  @map("total_hours") @db.Decimal(5, 2)
+  isActive   Boolean  @default(true) @map("is_active")
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  business  Business       @relation("hr_shifts_business_id", fields: [businessId], references: [id], onDelete: Cascade)
+  schedules WorkSchedule[]
+
+  @@unique([businessId, name], map: "uq_hr_shifts_tenant_name")
+  @@index([businessId, isActive], map: "idx_hr_shifts_tenant_active")
+  @@map("hr_shifts")
+}
+
+model Holiday {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId String   @map("business_id") @db.Uuid
+  name       String   @db.VarChar(150)
+  date       DateTime @db.Date
+  isPaid     Boolean  @default(false) @map("is_paid")
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  business Business @relation("hr_holidays_business_id", fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@unique([businessId, date], map: "uq_hr_holidays_tenant_date")
+  @@index([businessId, date], map: "idx_hr_holidays_tenant_date")
+  @@map("hr_holidays")
+}
+
+model WorkSchedule {
   id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   businessId        String    @map("business_id") @db.Uuid
-  /// SQL CHECK (problem_type IN ('REORDER_7D_14D', 'SLOW_MOVING_EXCESS')); can ap dung bang SQL rieng.
-  problemType       String    @map("problem_type") @db.VarChar(50)
-  /// SQL CHECK (horizon_days IN (7, 14)); can ap dung bang SQL rieng.
-  horizonDays       Int       @map("horizon_days")
-  algorithmName     String    @map("algorithm_name") @db.VarChar(100)
-  modelVersion      String    @map("model_version") @db.VarChar(50)
-  trainingStartDate DateTime  @map("training_start_date") @db.Date
-  trainingEndDate   DateTime  @map("training_end_date") @db.Date
-  dataCutoffDate    DateTime  @map("data_cutoff_date") @db.Date
-  forecastStartDate DateTime  @map("forecast_start_date") @db.Date
-  forecastEndDate   DateTime  @map("forecast_end_date") @db.Date
-  hyperparameters   Json?     @db.JsonB
-  executedAt        DateTime? @default(now()) @map("executed_at") @db.Timestamptz(6)
-  executedBy        String?   @map("executed_by") @db.Uuid
+  name              String    @db.VarChar(150)
+  startDate         DateTime  @map("start_date") @db.Date
+  endDate           DateTime? @map("end_date") @db.Date
+  repeatUnit        String    @map("repeat_unit") @db.VarChar(10)
+  repeatCount       Int       @default(1) @map("repeat_count")
+  repeatCycles      Int?      @map("repeat_cycles")
+  weekdays          Int[]     @default([])
+  monthDays         Int[]     @default([]) @map("month_days")
+  workingHolidayIds Json      @default("[]") @map("working_holiday_ids")
+  shiftId           String    @map("shift_id") @db.Uuid
+  status            String    @default("ACTIVE") @db.VarChar(20)
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  business        Business         @relation("forecast_runs_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  executedByUser  User?            @relation("forecast_runs_executed_by", fields: [executedBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  forecastResults ForecastResult[] @relation("forecast_results_run_id")
+  business          Business             @relation("hr_work_schedules_business_id", fields: [businessId], references: [id], onDelete: Cascade)
+  shift             Shift                @relation(fields: [shiftId], references: [id], onDelete: Restrict)
+  assignments       ScheduleAssignment[]
+  attendanceRecords AttendanceRecord[]
 
-  @@map("forecast_runs")
+  @@index([businessId, startDate], map: "idx_hr_work_schedules_tenant_start")
+  @@map("hr_work_schedules")
 }
 
-model ForecastResult {
-  id                    String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  runId                 String    @map("run_id") @db.Uuid
-  variantId             String    @map("variant_id") @db.Uuid
-  currentStock          Int       @map("current_stock")
-  /// SQL CHECK (predicted_demand_qty >= 0); can ap dung bang SQL rieng.
-  predictedDemandQty    Int       @map("predicted_demand_qty")
-  /// SQL CHECK (recommended_order_qty >= 0); can ap dung bang SQL rieng.
-  recommendedOrderQty   Int       @default(0) @map("recommended_order_qty")
-  /// SQL CHECK (risk_level IN ('LOW', 'MEDIUM', 'HIGH', 'CRITICAL')); can ap dung bang SQL rieng.
-  riskLevel             String    @map("risk_level") @db.VarChar(20)
-  /// SQL CHECK (owner_decision IN ('ACCEPTED', 'MODIFIED', 'IGNORED')); can ap dung bang SQL rieng.
-  ownerDecision         String?   @map("owner_decision") @db.VarChar(30)
-  /// SQL CHECK (owner_modified_order_qty >= 0); can ap dung bang SQL rieng.
-  ownerModifiedOrderQty Int?      @map("owner_modified_order_qty")
-  decisionNotes         String?   @map("decision_notes") @db.Text
-  actualRealizedSales   Int?      @map("actual_realized_sales")
-  errorAbsoluteQty      Int?      @map("error_absolute_qty")
-  evaluatedAt           DateTime? @map("evaluated_at") @db.Timestamptz(6)
+model ScheduleAssignment {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId String   @map("business_id") @db.Uuid
+  scheduleId String   @map("schedule_id") @db.Uuid
+  employeeId String   @map("employee_id") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  run     ForecastRun    @relation("forecast_results_run_id", fields: [runId], references: [id], onDelete: Cascade, onUpdate: NoAction)
-  variant ProductVariant @relation("forecast_results_variant_id", fields: [variantId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  business Business     @relation("hr_schedule_assignments_business_id", fields: [businessId], references: [id], onDelete: Cascade)
+  schedule WorkSchedule @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
+  employee Employee     @relation(fields: [employeeId], references: [id], onDelete: Cascade)
 
-  @@map("forecast_results")
+  @@unique([scheduleId, employeeId], map: "uq_hr_schedule_assignments_pair")
+  @@index([businessId, employeeId], map: "idx_hr_schedule_assignments_tenant_employee")
+  @@map("hr_schedule_assignments")
+}
+
+model AttendanceSettings {
+  id                         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId                 String   @unique(map: "uq_hr_attendance_settings_business") @map("business_id") @db.Uuid
+  checkInOpensBeforeMinutes  Int      @default(120) @map("check_in_opens_before_minutes")
+  checkInClosesAfterMinutes  Int      @default(180) @map("check_in_closes_after_minutes")
+  checkOutOpensBeforeMinutes Int      @default(240) @map("check_out_opens_before_minutes")
+  checkOutClosesAfterMinutes Int      @default(480) @map("check_out_closes_after_minutes")
+  updatedAt                  DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  business Business @relation("hr_attendance_settings_business_id", fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@map("hr_attendance_settings")
+}
+
+model AttendanceRecord {
+  id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId        String    @map("business_id") @db.Uuid
+  employeeId        String    @map("employee_id") @db.Uuid
+  scheduleId        String?   @map("schedule_id") @db.Uuid
+  workDate          DateTime  @map("work_date") @db.Date
+  shiftName         String    @map("shift_name") @db.VarChar(100)
+  scheduledStartAt  DateTime  @map("scheduled_start_at") @db.Timestamptz(6)
+  scheduledEndAt    DateTime  @map("scheduled_end_at") @db.Timestamptz(6)
+  plannedMinutes    Int       @map("planned_minutes")
+  checkInAt         DateTime  @map("check_in_at") @db.Timestamptz(6)
+  checkInImagePath  String    @map("check_in_image_path") @db.VarChar(1024)
+  checkOutAt        DateTime? @map("check_out_at") @db.Timestamptz(6)
+  checkOutImagePath String?   @map("check_out_image_path") @db.VarChar(1024)
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  business Business      @relation("hr_attendance_records_business_id", fields: [businessId], references: [id], onDelete: Cascade)
+  employee Employee      @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  schedule WorkSchedule? @relation(fields: [scheduleId], references: [id], onDelete: SetNull)
+
+  @@unique([businessId, employeeId, scheduleId, workDate], map: "uq_hr_attendance_records_occurrence")
+  @@index([businessId, workDate], map: "idx_hr_attendance_records_tenant_date")
+  @@index([businessId, employeeId, workDate], map: "idx_hr_attendance_records_tenant_employee_date")
+  @@map("hr_attendance_records")
+}
+
+model PayrollSetting {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId      String    @unique(map: "uq_hr_payroll_settings_business") @map("business_id") @db.Uuid
+  startDayOfMonth Int       @default(1) @map("start_day_of_month")
+  hasCommission   Boolean   @default(false) @map("has_commission")
+  paidHolidayIds  Json      @default("[]") @map("paid_holiday_ids")
+  periodType      String    @default("MONTH") @map("period_type")
+  fromDate        DateTime? @map("from_date") @db.Date
+  toDate          DateTime? @map("to_date") @db.Date
+  applyToAll      Boolean   @default(true) @map("apply_to_all")
+  employeeIds     Json      @default("[]") @map("employee_ids")
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  business Business @relation("hr_payroll_settings_business_id", fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@map("hr_payroll_settings")
+}
+
+model SalaryTemplate {
+  id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId        String    @map("business_id") @db.Uuid
+  name              String    @db.VarChar(150)
+  periodType        String    @default("MONTH") @map("period_type")
+  periodStartDay    Int?      @map("period_start_day")
+  periodEndDay      Int?      @map("period_end_day")
+  customFrom        DateTime? @map("custom_from") @db.Date
+  customTo          DateTime? @map("custom_to") @db.Date
+  commissionEnabled Boolean   @default(false) @map("commission_enabled")
+  commissionType    String?   @map("commission_type")
+  revenueMode       String?   @map("revenue_mode")
+  minRevenue        Decimal?  @map("min_revenue") @db.Decimal(14, 2)
+  commissionTiers   Json      @default("[]") @map("commission_tiers")
+  note              String?   @db.Text
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  business Business         @relation("hr_salary_templates_business_id", fields: [businessId], references: [id], onDelete: Cascade)
+  salaries EmployeeSalary[]
+
+  @@unique([businessId, name], map: "uq_hr_salary_templates_tenant_name")
+  @@map("hr_salary_templates")
+}
+
+model EmployeeSalary {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId    String   @map("business_id") @db.Uuid
+  employeeId    String   @unique(map: "uq_hr_employee_salaries_employee") @map("employee_id") @db.Uuid
+  templateId    String?  @map("template_id") @db.Uuid
+  paymentType   String   @map("payment_type") @db.VarChar(20)
+  rate          Decimal  @db.Decimal(14, 2)
+  allowanceIds  Json     @default("[]") @map("allowance_ids")
+  deductionIds  Json     @default("[]") @map("deduction_ids")
+  effectiveFrom DateTime @map("effective_from") @db.Date
+  note          String?  @db.Text
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  business Business        @relation("hr_employee_salaries_business_id", fields: [businessId], references: [id], onDelete: Cascade)
+  employee Employee        @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  template SalaryTemplate? @relation(fields: [templateId], references: [id], onDelete: SetNull)
+
+  @@unique([businessId, employeeId], map: "uq_hr_employee_salaries_tenant_employee")
+  @@map("hr_employee_salaries")
+}
+
+model Allowance {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId String   @map("business_id") @db.Uuid
+  name       String   @db.VarChar(150)
+  amountType String   @default("AMOUNT") @map("amount_type") @db.VarChar(10)
+  amount     Decimal  @db.Decimal(14, 2)
+  applyMode  String   @default("FIXED") @map("apply_mode") @db.VarChar(10)
+  isActive   Boolean  @default(true) @map("is_active")
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  business Business @relation("hr_allowances_business_id", fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@unique([businessId, name], map: "uq_hr_allowances_tenant_name")
+  @@map("hr_allowances")
+}
+
+model Deduction {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId      String   @map("business_id") @db.Uuid
+  name            String   @db.VarChar(150)
+  amountType      String   @default("AMOUNT") @map("amount_type") @db.VarChar(10)
+  amount          Decimal  @db.Decimal(14, 2)
+  reasonType      String   @default("FIXED") @map("reason_type") @db.VarChar(10)
+  conditionType   String   @default("ONCE") @map("condition_type") @db.VarChar(15)
+  intervalMinutes Int?     @map("interval_minutes")
+  isActive        Boolean  @default(true) @map("is_active")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  business Business @relation("hr_deductions_business_id", fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@unique([businessId, name], map: "uq_hr_deductions_tenant_name")
+  @@map("hr_deductions")
+}
+
+model PayrollPayment {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId String   @map("business_id") @db.Uuid
+  employeeId String   @map("employee_id") @db.Uuid
+  amount     Decimal  @db.Decimal(14, 2)
+  paidAt     DateTime @map("paid_at") @db.Date
+  note       String?  @db.Text
+  createdBy  String   @map("created_by") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  business Business @relation("hr_payroll_payments_business_id", fields: [businessId], references: [id], onDelete: Cascade)
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  creator  User     @relation("hr_payroll_payments_creator", fields: [createdBy], references: [id], onDelete: Restrict)
+
+  @@index([businessId, employeeId, paidAt], map: "idx_hr_payroll_payments_tenant_employee")
+  @@map("hr_payroll_payments")
+}
+
+model EmployeeDebt {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId String   @map("business_id") @db.Uuid
+  employeeId String   @map("employee_id") @db.Uuid
+  amount     Decimal  @db.Decimal(14, 2)
+  direction  String   @db.VarChar(10)
+  category   String   @db.VarChar(50)
+  note       String?  @db.Text
+  createdBy  String   @map("created_by") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  business Business @relation("hr_employee_debts_business_id", fields: [businessId], references: [id], onDelete: Cascade)
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  creator  User     @relation("hr_employee_debts_creator", fields: [createdBy], references: [id], onDelete: Restrict)
+
+  @@index([businessId, employeeId, createdAt], map: "idx_hr_employee_debts_tenant_employee")
+  @@map("hr_employee_debts")
+}
+
+model DeductionEvent {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId  String   @map("business_id") @db.Uuid
+  employeeId  String   @map("employee_id") @db.Uuid
+  deductionId String?  @map("deduction_id") @db.Uuid
+  reasonType  String   @map("reason_type") @db.VarChar(10)
+  amount      Decimal  @db.Decimal(14, 2)
+  minutes     Int?     @map("minutes")
+  happenedAt  DateTime @map("happened_at") @db.Date
+  note        String?  @db.Text
+  createdBy   String   @map("created_by") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  business Business @relation("hr_deduction_events_business_id", fields: [businessId], references: [id], onDelete: Cascade)
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  creator  User     @relation("hr_deduction_events_creator", fields: [createdBy], references: [id], onDelete: Restrict)
+
+  @@index([businessId, employeeId, happenedAt], map: "idx_hr_deduction_events_tenant_employee")
+  @@map("hr_deduction_events")
 }
 
 enum StockTransactionType {
@@ -913,6 +2075,9 @@ enum StockTransactionType {
   STOCK_ADJUSTMENT_IN
   STOCK_ADJUSTMENT_OUT
   SCRAP_DISPOSAL
+  /// Written when the physical disposal is confirmed. It changes no stock: the quantity was
+  /// already written off by the SCRAP_DISPOSAL row when the order was approved.
+  SCRAP_PHYSICALLY_DISPOSED
 
   @@map("stock_transaction_type")
 }
@@ -920,6 +2085,7 @@ enum StockTransactionType {
 view ProductLotStatus {
   id                String    @unique @db.Uuid
   businessId        String    @map("business_id") @db.Uuid
+  lotId             String    @map("lot_id") @db.Uuid
   variantId         String    @map("variant_id") @db.Uuid
   lotNumber         String    @map("lot_number") @db.VarChar(100)
   manufacturingDate DateTime? @map("manufacturing_date") @db.Date

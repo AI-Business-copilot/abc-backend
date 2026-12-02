@@ -2,6 +2,8 @@ import { Prisma, StockTransactionType } from "@prisma/client";
 
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import { HttpError } from "../../shared/http/http-error";
+import { generateLotItemBarcode } from "./services/lot-code";
+import { LotStatusService } from "./services/lot-status.service";
 
 const num = (value: unknown) => Number(value ?? 0);
 const likeTerm = (value: string) => `%${value.replace(/[%_]/g, "")}%`;
@@ -73,7 +75,7 @@ function isLotTracking(template: { hasLotTracking: boolean | null } | null | und
 
 async function resolveUser(authUserId: string) {
   const user = await prisma.user.findUnique({ where: { authUserId } });
-  if (!user || !user.isActive) {
+  if (!user || user.status !== "ACTIVE") {
     throw new HttpError(403, "Tài khoản chưa được đồng bộ với cửa hàng.");
   }
   return user;
@@ -168,12 +170,12 @@ async function loadItemsForSheet(
           },
         },
       },
-      lot: {
+      lotItem: {
         select: {
           id: true,
-          lotNumber: true,
           manufacturingDate: true,
           expirationDate: true,
+          lot: { select: { id: true, lotNumber: true } },
         },
       },
     },
@@ -212,43 +214,82 @@ async function writeItems(
     }
 
     const tracksLot = isLotTracking(variant.template);
-    let lotId: string | null = null;
+    let lotItemId: string | null = null;
 
-    if (tracksLot) {
-      if (!item.lotNumber) {
-        throw new HttpError(400, `SKU ${variant.sku} quản lý lô nên cần nhập số lô.`);
-      }
-      if (!item.expirationDate) {
+    if (item.lotNumber && item.lotNumber.trim()) {
+      const cleanLotNumber = item.lotNumber.trim();
+
+      if (tracksLot && !item.expirationDate) {
         throw new HttpError(400, `SKU ${variant.sku} quản lý lô nên cần nhập hạn sử dụng.`);
       }
+      if (item.manufacturingDate && item.expirationDate) {
+        const mfg = new Date(item.manufacturingDate);
+        const exp = new Date(item.expirationDate);
+        if (exp < mfg) {
+          throw new HttpError(400, `Hạn sử dụng (${item.expirationDate}) phải lớn hơn hoặc bằng ngày sản xuất (${item.manufacturingDate}).`);
+        }
+      }
+
+      const lotStatusService = new LotStatusService();
+      const calculatedStatus = item.expirationDate
+        ? lotStatusService.calculateStatus(item.expirationDate)
+        : "HEALTHY";
+
+      const expirationDate = item.expirationDate
+        ? new Date(item.expirationDate)
+        : new Date(Date.UTC(2099, 11, 31));
+
       const lot = await tx.productLot.upsert({
         where: {
-          businessId_variantId_lotNumber: {
+          businessId_lotNumber: {
             businessId,
-            variantId: variant.id,
-            lotNumber: item.lotNumber,
+            lotNumber: cleanLotNumber,
           },
         },
         create: {
           businessId,
+          lotNumber: cleanLotNumber,
+        },
+        update: {},
+      });
+
+      const lotItem = await tx.productLotItem.upsert({
+        where: {
+          businessId_lotId_variantId: {
+            businessId,
+            lotId: lot.id,
+            variantId: variant.id,
+          },
+        },
+        create: {
+          businessId,
+          lotId: lot.id,
           variantId: variant.id,
-          lotNumber: item.lotNumber,
-          manufacturingDate: item.manufacturingDate,
-          expirationDate: item.expirationDate,
+          // The code printed on the label of the goods. It is set once, when the lot item is
+          // created, and never changes: a printed label must keep pointing at the same row.
+          // The transaction is passed in, so a lot item created earlier in the same transaction
+          // is taken into account and no code is handed out twice.
+          barcode: await generateLotItemBarcode(businessId, tx),
+          manufacturingDate: item.manufacturingDate ? new Date(item.manufacturingDate) : null,
+          expirationDate,
+          status: calculatedStatus,
         },
         update: {
-          manufacturingDate: item.manufacturingDate ?? undefined,
-          expirationDate: item.expirationDate,
+          manufacturingDate: item.manufacturingDate ? new Date(item.manufacturingDate) : undefined,
+          expirationDate,
+          status: calculatedStatus,
         },
       });
-      lotId = lot.id;
+      lotItemId = lotItem.id;
+    } else if (tracksLot) {
+      throw new HttpError(400, `SKU ${variant.sku} quản lý lô nên cần nhập số lô.`);
     }
 
     await tx.openingStockItem.create({
       data: {
         sheetId,
         variantId: variant.id,
-        lotId,
+        lotItemId,
         quantity: item.quantity,
         unitCost: new Prisma.Decimal(item.unitCost),
       },
@@ -256,15 +297,21 @@ async function writeItems(
   }
 }
 
-async function cleanupOrphanLots(tx: Prisma.TransactionClient, lotIds: string[]) {
-  for (const lotId of Array.from(new Set(lotIds.filter(Boolean)))) {
+async function cleanupOrphanLotItems(tx: Prisma.TransactionClient, lotItemIds: string[]) {
+  for (const lotItemId of Array.from(new Set(lotItemIds.filter(Boolean)))) {
     const [items, balances, ledger] = await Promise.all([
-      tx.openingStockItem.count({ where: { lotId } }),
-      tx.inventoryBalance.count({ where: { lotId } }),
-      tx.inventoryLedger.count({ where: { lotId } }),
+      tx.openingStockItem.count({ where: { lotItemId } }),
+      tx.inventoryBalance.count({ where: { lotItemId } }),
+      tx.inventoryLedger.count({ where: { lotItemId } }),
     ]);
-    if (items + balances + ledger === 0) {
-      await tx.productLot.delete({ where: { id: lotId } }).catch(() => undefined);
+    if (items + balances + ledger > 0) continue;
+
+    const deleted = await tx.productLotItem.delete({ where: { id: lotItemId } }).catch(() => null);
+    if (!deleted) continue;
+
+    const remaining = await tx.productLotItem.count({ where: { lotId: deleted.lotId } });
+    if (remaining === 0) {
+      await tx.productLot.delete({ where: { id: deleted.lotId } }).catch(() => undefined);
     }
   }
 }
@@ -308,27 +355,32 @@ class InventoryService {
         quantity: totals._sum.quantity ?? 0,
         value: Math.round(totalValue * 100) / 100,
       },
-      items: pairItems.map(({ item, onHand }) => ({
-        id: item.id,
-        variantId: item.variantId,
-        sku: item.variant.sku,
-        barcode: item.variant.barcode,
-        productName: item.variant.template.name,
-        imageUrl: item.variant.template.imageUrl,
-        unit: item.variant.template.unitOfMeasure || "cái",
-        attributeText: item.variant.variantAttributeValues
-          .map((value) => value.attributeValue.value)
-          .join(" · "),
-        lotId: item.lot?.id ?? null,
-        lotNumber: item.lot?.lotNumber ?? null,
-        manufacturingDate: item.lot?.manufacturingDate ?? null,
-        expirationDate: item.lot?.expirationDate ?? null,
-        quantity: item.quantity,
-        unitCost: num(item.unitCost),
-        lineTotal: num(item.unitCost) * item.quantity,
-        onHand,
-        stockStatus: sheet.status === "APPLIED" ? "recorded" : "pending",
-      })),
+      items: pairItems.map(({ item, onHand }) => {
+        const hasLotTracking = Boolean(item.variant?.template?.hasLotTracking);
+        const isExp2099 = item.lotItem?.expirationDate && new Date(item.lotItem.expirationDate).getUTCFullYear() >= 2099;
+        return {
+          id: item.id,
+          variantId: item.variantId,
+          sku: item.variant?.sku ?? "SKU",
+          barcode: item.variant?.barcode ?? null,
+          productName: item.variant?.template?.name ?? "Sản phẩm",
+          imageUrl: item.variant?.template?.imageUrl ?? null,
+          unit: item.variant?.template?.unitOfMeasure || "cái",
+          hasLotTracking,
+          attributeText: item.variant.variantAttributeValues
+            .map((value) => value.attributeValue.value)
+            .join(" · "),
+          lotItemId: item.lotItem?.id ?? null,
+          lotNumber: item.lotItem?.lot?.lotNumber ?? null,
+          manufacturingDate: item.lotItem?.manufacturingDate ?? null,
+          expirationDate: hasLotTracking && !isExp2099 ? item.lotItem?.expirationDate ?? null : null,
+          quantity: item.quantity,
+          unitCost: num(item.unitCost),
+          lineTotal: num(item.unitCost) * item.quantity,
+          onHand,
+          stockStatus: sheet.status === "APPLIED" ? "recorded" : "pending",
+        };
+      }),
     };
   }
 
@@ -477,7 +529,7 @@ class InventoryService {
 
       const oldItems = await tx.openingStockItem.findMany({
         where: { sheetId },
-        select: { lotId: true },
+        select: { lotItemId: true },
       });
       await tx.openingStockItem.deleteMany({ where: { sheetId } });
       await writeItems(tx, businessId, sheetId, items);
@@ -485,9 +537,9 @@ class InventoryService {
         where: { id: sheetId },
         data: { note, updatedAt: new Date() },
       });
-      await cleanupOrphanLots(
+      await cleanupOrphanLotItems(
         tx,
-        oldItems.map((item) => item.lotId).filter((id): id is string => Boolean(id)),
+        oldItems.map((item) => item.lotItemId).filter((id): id is string => Boolean(id)),
       );
     }, { timeout: 30000 });
 
@@ -515,7 +567,7 @@ class InventoryService {
   ) {
     const sheet = await tx.openingStockSheet.findFirst({
       where: { id: sheetId, businessId },
-      include: { openingStockItems: { include: { lot: true } } },
+      include: { openingStockItems: { include: { lotItem: true } } },
     });
     if (!sheet) throw new HttpError(404, "Không tìm thấy phiếu nạp tồn.");
     if (sheet.status === "APPLIED") return;
@@ -527,8 +579,11 @@ class InventoryService {
     }
 
     for (const item of sheet.openingStockItems) {
+      const lotItemId = item.lotItemId || null;
       let balance = await tx.inventoryBalance.findFirst({
-        where: { businessId, variantId: item.variantId, lotId: item.lotId },
+        where: lotItemId
+          ? { businessId, variantId: item.variantId, lotItemId }
+          : { businessId, variantId: item.variantId, lotItemId: null },
       });
 
       if (!balance) {
@@ -536,7 +591,7 @@ class InventoryService {
           data: {
             businessId,
             variantId: item.variantId,
-            lotId: item.lotId,
+            lotItemId,
             quantityOnHand: 0,
             damagedQuantity: 0,
           },
@@ -557,7 +612,7 @@ class InventoryService {
         data: {
           businessId,
           variantId: item.variantId,
-          lotId: item.lotId,
+          lotItemId,
           transactionType: StockTransactionType.OPENING_STOCK,
           quantityChanged: item.quantity,
           balanceAfter: total._sum.quantityOnHand ?? updated.quantityOnHand,
@@ -585,13 +640,13 @@ class InventoryService {
       }
       const items = await tx.openingStockItem.findMany({
         where: { sheetId },
-        select: { lotId: true },
+        select: { lotItemId: true },
       });
       await tx.openingStockItem.deleteMany({ where: { sheetId } });
       await tx.openingStockSheet.delete({ where: { id: sheetId } });
-      await cleanupOrphanLots(
+      await cleanupOrphanLotItems(
         tx,
-        items.map((item) => item.lotId).filter((id): id is string => Boolean(id)),
+        items.map((item) => item.lotItemId).filter((id): id is string => Boolean(id)),
       );
     }, { timeout: 30000 });
     return { id: sheetId };
@@ -617,8 +672,6 @@ class InventoryService {
 
     const where: Prisma.ProductVariantWhereInput = {
       businessId,
-      isActive: true,
-      ...(categoryIds.length > 0 ? { template: { categoryId: { in: categoryIds } } } : {}),
       ...(search
         ? {
             OR: [
@@ -627,7 +680,8 @@ class InventoryService {
               { template: { name: { contains: search, mode: "insensitive" } } },
             ],
           }
-        : {}),
+        : { isActive: true }),
+      ...(categoryIds.length > 0 ? { template: { categoryId: { in: categoryIds } } } : {}),
     };
 
     const [rows, total, categories] = await Promise.all([
@@ -673,12 +727,13 @@ class InventoryService {
         id: row.id,
         sku: row.sku,
         barcode: row.barcode,
-        productName: row.template.name,
-        imageUrl: row.template.imageUrl,
-        unit: row.template.unitOfMeasure || "cái",
-        hasLotTracking: Boolean(row.template.hasLotTracking),
-        categoryId: row.template.category?.id ?? null,
-        categoryName: row.template.category?.name ?? null,
+        productName: row.template?.name ?? (row.sku || "Sản phẩm"),
+        imageUrl: row.template?.imageUrl ?? null,
+        unit: row.template?.unitOfMeasure || "cái",
+        unitOfMeasure: row.template?.unitOfMeasure || "cái",
+        hasLotTracking: Boolean(row.template?.hasLotTracking),
+        categoryId: row.template?.category?.id ?? null,
+        categoryName: row.template?.category?.name ?? null,
         costPrice: num(row.costPrice),
         basePrice: num(row.basePrice),
         onHand: row.inventoryBalances.reduce((sum, balance) => sum + balance.quantityOnHand, 0),
@@ -691,19 +746,49 @@ class InventoryService {
   }
 
   async getLots(businessId: string, variantId: string) {
-    const lots = await prisma.productLot.findMany({
+    const lotItems = await prisma.productLotItem.findMany({
       where: { businessId, variantId },
-      include: { inventoryBalances: { select: { quantityOnHand: true } } },
+      include: {
+        lot: { select: { id: true, lotNumber: true } },
+        inventoryBalances: { select: { quantityOnHand: true } },
+        // Only orders that keep the lot out of an audit: one waiting for the Owner, and one the
+        // Owner rejected. An approved or closed order is settled, so its lot can be counted.
+        scrapOrders: {
+          where: { status: { in: ["PENDING", "REJECTED"] } },
+          select: { id: true, scrapCode: true, status: true },
+          orderBy: { createdAt: "desc" },
+          take: 1,
+        },
+      },
       orderBy: { expirationDate: "asc" },
     });
+    const mapped = lotItems.map((item) => {
+      const onHand = item.inventoryBalances.reduce((sum, balance) => sum + balance.quantityOnHand, 0);
+      const scrapOrder = item.scrapOrders[0] ?? null;
+      return {
+        id: item.id,
+        lotId: item.lot.id,
+        lotNumber: item.lot.lotNumber,
+        // The code printed on the label of the goods, so the staff can print the label and
+        // scan it later to fill an audit row.
+        barcode: item.barcode,
+        manufacturingDate: item.manufacturingDate,
+        expirationDate: item.expirationDate,
+        status: item.status,
+        quantityOnHand: onHand,
+        onHand,
+        // A lot whose scrap decision is still open cannot be put into an audit: the audit lock
+        // would block the scrap approval and the audit application would rewrite the stock the
+        // order was judged against.
+        hasOpenScrapOrder: scrapOrder !== null,
+        scrapOrder,
+        // A lot that was already scrapped has no stock left, so it never enters an audit.
+        isScrapped: item.status === "SCRAPPED",
+      };
+    });
     return {
-      items: lots.map((lot) => ({
-        id: lot.id,
-        lotNumber: lot.lotNumber,
-        manufacturingDate: lot.manufacturingDate,
-        expirationDate: lot.expirationDate,
-        onHand: lot.inventoryBalances.reduce((sum, balance) => sum + balance.quantityOnHand, 0),
-      })),
+      lots: mapped,
+      items: mapped,
     };
   }
 
@@ -830,7 +915,9 @@ class InventoryService {
           id: row.id,
           createdAt: row.created_at,
           reference,
+          sheetCode: row.sheet_code || reference,
           type: row.transaction_type,
+          transactionType: row.transaction_type,
           typeLabel: LEDGER_LABELS[row.transaction_type] ?? row.transaction_type,
           quantityChanged: row.quantity_changed,
           balanceAfter: row.balance_after,
@@ -855,3 +942,5 @@ class InventoryService {
 }
 
 export const inventoryService = new InventoryService();
+export { auditService } from "./services/audit.service";
+export { auditLockService } from "./services/audit-lock.service";
