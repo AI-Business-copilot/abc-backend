@@ -93,6 +93,10 @@ export interface VariantSnapshot {
   /** Open purchase orders not yet received. Draft POs are not counted. */
   incoming?: IncomingSupply[];
   basePrice?: number;
+  productTemplateId?: string;
+  categoryId?: string | null;
+  /** Realised average discount per day (0–0.9), aligned with grossDailySales. */
+  historyDiscount?: number[];
   supply?: SupplyProfile;
   /** Set by attachForecasts before analysis. */
   forecast?: ForecastResult;
@@ -117,11 +121,18 @@ export interface Finding {
   valueAtRisk: number | null;
 }
 
+/** Days the shop is closed (holidays, renovation); inclusive dates YYYY-MM-DD. */
+export interface ClosedRange {
+  from: string;
+  to: string;
+  note?: string;
+}
+
 export interface InsightSettings {
   minHistoryDays: number;
   slowMoving: { noSaleDays: number; maxUnitsInWindow: number };
   declining: { periodDays: number; minBaseUnits: number; mediumPct: number; highPct: number };
   overstock: { thresholdDays: number; targetDays: number };
-  forecast: { minSeriesDays: number; serviceLevelPct: number };
+  forecast: { minSeriesDays: number; serviceLevelPct: number; closedRanges: ClosedRange[] };
   stockout: { highSlackDays: number; mediumSlackDays: number };
 }

@@ -70,9 +70,21 @@ Menu: **Gợi ý nhập hàng** (`/app/replenishment`). Dự báo chạy trong `
 - Chuỗi số bán POS **trước trừ trả**, tối đa 60 ngày. Với dự báo, hệ thống đối chiếu tổng biến động kho với tồn vật lý hiện tại, số bán POS theo ngày với ledger, và loại những ngày trước biến động đầu tiên hoặc trước ngày có sai lệch. Ngày không đối chiếu được đánh dấu không rõ, không mặc định là còn hàng.
 - Cần ít nhất 28 ngày, không có ngày tồn kho không rõ trong 28 ngày gần nhất và ít nhất 7 ngày đóng cửa còn hàng. Lịch sử trước ngày không rõ gần nhất không được đưa vào các phương pháp dự báo. Các kiểm tra trên chỉ phát hiện một phần dữ liệu thiếu/sai: tồn cuối ngày là xấp xỉ, không phát hiện hết hàng trong ngày hay lịch sử hàng hỏng/cách ly/hết hạn; đối chiếu khớp không chứng minh ledger đầy đủ.
 - Python so sánh trung bình 28 ngày, SES, Croston-SBA và LightGBM trên cùng các kỳ backtest 7 ngày không hết hàng; có ít nhất hai kỳ và cải thiện WAPE hơn 10% mới đổi khỏi trung bình. Không quan sát được nhu cầu bị mất khi hết hàng.
-- LightGBM dùng artifact giả lập; xem hướng dẫn cấu hình, thực nghiệm và giới hạn tại [`abc-ml`](../../abc-ml/README.md). Mức tin cậy chỉ là phân loại heuristic theo backtest; không có khoảng dự báo đã hiệu chuẩn.
+- LightGBM dùng artifact giả lập; xem hướng dẫn cấu hình tại [`abc-ml`](../../abc-ml/README.md), lộ trình model mới (khuyến mãi, ngày lễ) tại [`abc-ml/docs/roadmap.md`](../../abc-ml/docs/roadmap.md) và nghiên cứu hướng cũ tại [`abc-ml/legacy`](../../abc-ml/legacy/README.md). Mức tin cậy chỉ là phân loại heuristic theo backtest; không có khoảng dự báo đã hiệu chuẩn.
 - Kết quả mới nhất lưu tại `ai_forecasts`; mỗi dự báo thành công cũng được ghi bất biến trong `ai_forecast_history`, theo cửa hàng, sản phẩm và lần chạy. Các dự báo được tạo trước khi bổ sung bảng này không tự xuất hiện trong lịch sử.
 - Hai bảng thiết kế cũ `forecast_runs`/`forecast_results` không có luồng ứng dụng sử dụng; migration xóa chúng chỉ khi cả hai bảng rỗng.
+
+### Dự báo v2 (khuyến mãi, ngày lễ, ngày nghỉ) – `forecast-context.ts`, `forecast-client-v2.ts`
+
+`FORECAST_SERVICE_API=v2` (mặc định) gọi `POST /v2/forecasts:predict`; đặt `v1` để quay lại API cũ ngay, không cần migration (kết quả lưu là JSONB, các trường mới nằm trong `details`).
+
+- **Dữ liệu gửi:** tối đa 60 ngày lịch sử kèm mức giảm giá thực tế mỗi ngày (`discount_amount / gross_sales` của bảng metric POS), tuổi thật của sản phẩm, danh mục và **kế hoạch 28 ngày tới**: mức giảm giá hiệu lực của từng ngày và ngày cửa hàng mở/nghỉ.
+- **Mức giảm giá hiệu lực** (`effectiveDiscount`): lấy khuyến mãi `ACTIVE` giao với ngày (múi giờ `Asia/Ho_Chi_Minh`), đúng phạm vi `STORE`/`CATEGORY` (kể cả danh mục cha)/`PRODUCT`, chọn mức lớn nhất; khuyến mãi chỉ phủ một phần ngày được tính theo tỷ lệ. `FIXED_AMOUNT` chỉ quy đổi được cho phạm vi sản phẩm (`giá trị / giá bán`); khuyến mãi có `minOrderAmount` không được xem là giảm giá theo sản phẩm. Giá trị trên 0,9 bị kẹp; mô hình huấn luyện tới 0,5 nên service trả cảnh báo `PROMOTION_DEPTH_CLIPPED` khi vượt.
+- **Ngày nghỉ:** `settings.forecast.closedRanges` (tối đa 40 đợt, mỗi đợt ≤ 45 ngày, không chồng nhau). Mặc định cửa hàng mở cửa mọi ngày; chủ cửa hàng khai báo nghỉ Tết/lễ trong trang cài đặt.
+- **Kết quả:** dự báo từng ngày (`dailyRates`, 28 ngày), tổng 7/14/28 ngày, phân vị P05–P95 đã hiệu chuẩn (`details.quantiles`), các yếu tố tác động (`details.drivers`: khuyến mãi, sự kiện, nghỉ), sự kiện trong kỳ, kiểm tra lại 4 tuần gần nhất của từng sản phẩm (`details.backtest`) và lý do dùng phương pháp (`details.selectionReason`). Sản phẩm có quá ít ngày bán sạch, hoặc kỳ dự báo ngoài lịch hỗ trợ (2019–2028), dùng trung bình 28 ngày thay cho mô hình.
+- **Độ tin cậy** HIGH/MEDIUM/LOW chia theo độ rộng tương đối của khoảng P10–P90 (ngưỡng chọn trên dữ liệu validation; sai số thực tế giảm dần từ LOW đến HIGH).
+- **Tồn an toàn từ phân vị:** `phân vị mức phục vụ của cầu trong lead time − kỳ vọng`, nội suy theo √ngày giữa các tổng 7/14/28 ngày; ngoài mức 80–95% hoặc khi không có phân vị dùng `z × σ × √lead time`. Nguồn ghi ở `details.safetyStockSource` (`AUTO_QUANTILE_90PCT`, `AUTO_90PCT`, `PRODUCT_SETTING`).
+- Dịch vụ vẫn do `abc-ml/start-service.ps1` khởi chạy (nạp model v2 từ `MODEL_V2_DIR`).
 
 ## Nguy cơ hết hàng (AI-II05) – `stockout.ts`, `rules/stockout-risk.ts`
 
@@ -127,6 +139,8 @@ Nếu có ngày hết hàng hoặc không rõ, báo thêm điều kiện tương
 
 `npm run seed:ai-demo` tạo 60 ngày bán POS, tồn đầu và ledger bán hàng, 2 nhà cung cấp, một PO đang về và một kịch bản gồm chứng từ nhập, khách trả hàng, kiểm kho điều chỉnh giảm và xuất hủy cùng ledger tương ứng. Đây là dữ liệu giả lập, không chứng minh tính chính xác của dữ liệu thực. Các chứng từ bổ sung được ghi cùng tồn kho trong một giao dịch.
 
+Bộ demo có sẵn cảnh cho dự báo v2: sản phẩm "Áo khoác gió nhẹ" (2 biến thể) từng có khuyến mãi 25% cách đây khoảng 3 tuần (đơn hàng ghi `discount_amount`, doanh số gấp đôi trong đợt đó); một khuyến mãi nhóm Áo giảm 20% bắt đầu từ ngày mai trong 7 ngày (tên bắt đầu bằng `[<tiền tố>]` để script xóa đúng khi seed lại); và một đợt nghỉ kiểm kê 2 ngày trong `settings.forecast.closedRanges`. Chạy seed ghi đè cài đặt dự báo của cửa hàng demo đó.
+
 Không chạy trên dữ liệu cần giữ. Bước xóa khi chạy lại từ chối nếu sản phẩm đã có chứng từ nhập, trả, kiểm kho hoặc xuất hủy, kể cả chứng từ demo vừa tạo; cần kiểm tra và xử lý thủ công trước khi tạo lại bộ demo đó. Có thể dùng tiền tố mới cho lần seed khác.
 
 Có thể đặt `AI_DEMO_PREFIX` thành một tiền tố riêng dạng `DEMO-...-` và truyền `businessId` để không ghi đè bộ demo khác. Cần kiểm tra trước cả tên và các liên kết nghiệp vụ; script không phải công cụ xóa dữ liệu cửa hàng.
@@ -174,13 +188,15 @@ Runner sau tạo PostgreSQL và Python riêng trên localhost, dùng mật khẩ
 và fixture giả lập mới; không dùng database hoặc service Python đang chạy:
 
 ```powershell
-.\scripts\test-ai-forecast-isolated.ps1 -PostgresBin "C:\path\to\pgsql\bin"
+.\scripts\test-ai-forecast-isolated.ps1 -PostgresBin "C:\path\to\pgsql\bin"              # API v2 (mặc định)
+.\scripts\test-ai-forecast-isolated.ps1 -PostgresBin "C:\path\to\pgsql\bin" -ForecastApi v1  # kiểm tra đường quay lại
 ```
 
-Chạy từ thư mục backend. Cần binary PostgreSQL 17, OpenSSL (mặc định
+Chạy từ thư mục backend. Cần binary PostgreSQL 16 trở lên (đã chạy với bản binaries zip 16.4 của EDB, giải nén không cần cài), OpenSSL (mặc định
 `C:\Program Files\Git\usr\bin\openssl.exe`, có thể chỉ định `-OpenSsl`),
-dependencies backend đã cài, Python tại `abc-ml\.venv\Scripts\python.exe` và
-artifact `abc-ml\artifacts\run-next-day-42`. Backend yêu cầu Node >= 24 và
+dependencies backend đã cài và `npx prisma generate` đã chạy theo schema hiện tại, Python tại `abc-ml\.venv\Scripts\python.exe`, artifact
+`abc-ml\artifacts\run-next-day-42` (v1) và `abc-ml\artifacts\models\v2-deploy-synthetic-v3` (v2). Với v2, kiểm thử còn tạo một khuyến mãi và đợt nghỉ trong database tạm
+rồi kiểm tra dự báo lưu có khuyến mãi, ngày nghỉ và phân vị. Backend yêu cầu Node >= 24 và
 npm >= 11 theo manifest; lần kiểm thử trên máy này dùng Node 22.16/npm 10.9,
 nên không xác nhận tương thích đầy đủ với phiên bản yêu cầu.
 

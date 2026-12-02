@@ -1505,9 +1505,10 @@ paths:
       tags: [F08 Lot Management]
       summary: Put a lot item on a shelf
       description: >
-        "Permission: inventory.scrap.create. Records where the lot physically sits, as
-        `Ke A2 - Tang 3 - O 04`. The cell is created when it does not exist yet, so the staff
-        only pick a shelf, a level and a slot."
+        "Permission: inventory.shelf.manage or inventory.scrap.create. Records where the lot
+        physically sits, as `Ke A2 - Tang 3 - O 04`. The cell is created when it does not exist
+        yet, so the staff only pick a shelf, a level and a slot. Putting goods on a shelf is a
+        floor job, so the Owner can do it too; it is not part of the scrap order."
       parameters:
         - $ref: '#/components/parameters/businessIdHeader'
         - $ref: '#/components/parameters/lotId'

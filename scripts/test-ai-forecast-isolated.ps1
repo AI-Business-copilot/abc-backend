@@ -2,7 +2,10 @@
 param(
     [Parameter(Mandatory = $true)]
     [string]$PostgresBin,
-    [string]$OpenSsl = 'C:\Program Files\Git\usr\bin\openssl.exe'
+    [string]$OpenSsl = 'C:\Program Files\Git\usr\bin\openssl.exe',
+    # The recorded Postgres flow runs against the v2 API by default; pass v1 to check the rollback path.
+    [ValidateSet('v1', 'v2')]
+    [string]$ForecastApi = 'v2'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -11,6 +14,7 @@ $ml = (Resolve-Path -LiteralPath (Join-Path $backend '..\abc-ml')).Path
 $postgresBinPath = (Resolve-Path -LiteralPath $PostgresBin).Path
 $python = Join-Path $ml '.venv\Scripts\python.exe'
 $model = Join-Path $ml 'artifacts\run-next-day-42'
+$modelV2 = Join-Path $ml 'artifacts\models\v2-deploy-synthetic-v3'
 $prisma = Join-Path $backend 'node_modules\.bin\prisma.cmd'
 $tsNode = Join-Path $backend 'node_modules\ts-node\dist\bin.js'
 $node = (Get-Command node.exe -ErrorAction Stop).Source
@@ -20,14 +24,14 @@ $isReady = Join-Path $postgresBinPath 'pg_isready.exe'
 $psql = Join-Path $postgresBinPath 'psql.exe'
 $createdb = Join-Path $postgresBinPath 'createdb.exe'
 $pgCtl = Join-Path $postgresBinPath 'pg_ctl.exe'
-foreach ($file in @($python, (Join-Path $model 'metadata.json'), $prisma, $tsNode, $OpenSsl,
+foreach ($file in @($python, (Join-Path $model 'metadata.json'), (Join-Path $modelV2 'metadata.json'), $prisma, $tsNode, $OpenSsl,
                     $initdb, $postgres, $isReady, $psql, $createdb, $pgCtl)) {
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Required file not found: $file" }
 }
 
 $environmentNames = @(
     'DATABASE_URL', 'DIRECT_URL', 'PGPASSWORD', 'PGSSLMODE', 'PGHOST', 'PGPORT',
-    'FORECAST_RESEARCH_URL', 'FORECAST_RESEARCH_TOKEN', 'FORECAST_API_TOKEN', 'MODEL_DIR',
+    'FORECAST_RESEARCH_URL', 'FORECAST_RESEARCH_TOKEN', 'FORECAST_API_TOKEN', 'MODEL_DIR', 'MODEL_V2_DIR', 'FORECAST_SERVICE_API',
     'AI_FORECAST_TEST_BUSINESS', 'AI_FORECAST_TEST_SKU', 'AI_FORECAST_TEST_DEMO_PREFIX',
     'AI_FORECAST_CREATE_TEMP_BUSINESS', 'AI_FORECAST_ISOLATED_FLOW', 'AI_DEMO_PREFIX',
     'DOTENV_CONFIG_PATH', 'DOTENV_CONFIG_OVERRIDE', 'TS_NODE_PROJECT'
@@ -216,7 +220,7 @@ INSERT INTO business_memberships (business_id, user_id, role_id, updated_at) VAL
                            '-X', '-v', 'ON_ERROR_STOP=1', '-c', $fixture)
     $env:AI_DEMO_PREFIX = 'DEMO-ISO-'
     Invoke-Checked $node @($tsNode, '--project', (Join-Path $backend 'tsconfig.json'), '--transpile-only',
-                           (Join-Path $backend 'scripts\seed-ai-insights-demo.ts'), $businessId)
+                           (Join-Path $backend 'scripts\seed-ai-insights-demo.ts'), $businessId, '--confirm-demo-reset')
     $env:AI_FORECAST_TEST_BUSINESS = $businessId
     $env:AI_FORECAST_TEST_SKU = 'DEMO-ISO-AT-TRANG-L'
     $env:AI_FORECAST_TEST_DEMO_PREFIX = 'DEMO-ISO-'
@@ -226,6 +230,8 @@ INSERT INTO business_memberships (business_id, user_id, role_id, updated_at) VAL
 
     $forecastPort = Get-FreePort
     $env:MODEL_DIR = $model
+    $env:MODEL_V2_DIR = $modelV2
+    $env:FORECAST_SERVICE_API = $ForecastApi
     $env:FORECAST_API_TOKEN = $script:token
     $forecastProcess = Start-Process -FilePath $python -WorkingDirectory $ml -ArgumentList @(
         '-m', 'uvicorn', 'service:app', '--host', '127.0.0.1', '--port', "$forecastPort"
