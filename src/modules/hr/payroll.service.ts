@@ -5,6 +5,7 @@ import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import { date, decimal, id, isoDate, money, oneOf, optionalText, text } from "./hr.input";
 import { calculateCommission } from "./payroll-calculations";
 import {
+  annualKey,
   earlyLeaveMinutes,
   lateMinutes,
   summarizeAttendance,
@@ -105,10 +106,8 @@ export class PayrollService {
       const applicablePaidHolidays = inSettingScope
         ? holidays.filter((holiday) =>
           paidHolidayIds.has(holiday.id)
-          && holiday.date >= from
-          && holiday.date <= to
           && employeeAttendance.some((record) =>
-            record.checkOutAt !== null && isoDate(record.workDate) === isoDate(holiday.date),
+            record.checkOutAt !== null && annualKey(record.workDate) === annualKey(holiday.date),
           ),
         )
         : [];

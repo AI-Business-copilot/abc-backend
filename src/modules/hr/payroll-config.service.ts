@@ -3,6 +3,7 @@ import { Prisma } from "@prisma/client";
 
 import { HttpError } from "../../shared/http/http-error";
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
+import { annualKey } from "./attendance-calculations";
 import {
   boolean, date, decimal, id, integer, isoDate, jsonArray, money, oneOf, optionalText, stringArray, text,
 } from "./hr.input";
@@ -89,7 +90,7 @@ export class PayrollConfigService {
   async getSetting(businessId: string) {
     const [setting, holidays, employees] = await Promise.all([
       prisma.payrollSetting.findUnique({ where: { businessId } }),
-      prisma.holiday.findMany({ where: { businessId }, orderBy: { date: "asc" }, select: { id: true, name: true, date: true, isPaid: true } }),
+      prisma.holiday.findMany({ where: { businessId }, select: { id: true, name: true, date: true, isPaid: true } }),
       prisma.employee.findMany({ where: { businessId, status: "ACTIVE" }, orderBy: { code: "asc" }, select: { id: true, code: true, fullName: true, email: true } }),
     ]);
     return {
@@ -97,7 +98,16 @@ export class PayrollConfigService {
         startDayOfMonth: 1, hasCommission: false, paidHolidayIds: [], periodType: "MONTH",
         fromDate: null, toDate: null, applyToAll: true, employeeIds: [],
       },
-      holidays: holidays.map((row) => ({ id: row.id, name: row.name, date: isoDate(row.date), isPaid: row.isPaid })),
+      holidays: holidays
+        .sort((a, b) => annualKey(a.date).localeCompare(annualKey(b.date)) || a.name.localeCompare(b.name, "vi"))
+        .map((row) => ({
+          id: row.id,
+          name: row.name,
+          month: row.date.getUTCMonth() + 1,
+          day: row.date.getUTCDate(),
+          date: isoDate(row.date),
+          isPaid: row.isPaid,
+        })),
       employees,
     };
   }
