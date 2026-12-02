@@ -30,6 +30,15 @@ const tx = {
     update: async ({ data }) => Object.assign(state.order, data),
     findMany: async args => { seen.push(['orders', args]); return state.order ? [state.order] : []; },
     count: async ({ where }) => { seen.push(['orderCount', where]); return state.order ? 1 : 0; },
+    aggregate: async ({ where }) => {
+      seen.push(['orderAggregate', where]);
+      const statusFilter = where.status;
+      const matched = state.order && (!statusFilter || (statusFilter.not ? state.order.status !== statusFilter.not : state.order.status === statusFilter)) ? [state.order] : [];
+      return {
+        _sum: { totalNetAmount: matched.reduce((sum, order) => sum.plus(order.totalNetAmount), D(0)), discountAmount: matched.reduce((sum, order) => sum.plus(order.discountAmount ?? 0), D(0)) },
+        _count: { _all: matched.length },
+      };
+    },
   },
   orderItem: { deleteMany: async () => { state.order.orderItems = []; }, create: async ({ data }) => { state.order.orderItems.push(data); } },
   promotion: {
@@ -214,11 +223,27 @@ test('list rows and counts share business scope, paging and date/status filters'
   assert.equal(result.pagination.total, 1); assert.equal(result.pagination.page, 2);
   const args = seen.find(([name]) => name === 'orders')[1];
   assert.equal(args.where.businessId, bid); assert.equal(args.where.status, 'DRAFT'); assert.equal(args.skip, 5);
-  assert.equal(args.where.createdAt.lt.toISOString(), '2026-11-03T00:00:00.000Z');
+  assert.equal(args.where.createdAt.lt.toISOString(), '2026-11-02T17:00:00.000Z');
+  assert.equal(args.where.createdAt.gte.toISOString(), '2026-10-31T17:00:00.000Z');
   assert.deepEqual(seen.find(([name]) => name === 'orderCount')[1], args.where);
   await service.list(bid, { search: '123' }, true);
   assert.equal(seen.find(([name]) => name === 'customers')[1].where.businessId, bid);
   for (const query of [{ pageSize: '101' }, { status: 'BAD' }, { from: '2026-11-03', to: '2026-11-02' }]) await assert.rejects(service.list(bid, query), status(400));
+});
+test('list supports sorting, revenue summary excluding cancelled, and customer search', async () => {
+  await draft();
+  const result = await service.list(bid, { sort: 'amount_desc' });
+  assert.deepEqual(seen.find(([name]) => name === 'orders')[1].orderBy, [{ totalNetAmount: 'desc' }, { id: 'desc' }]);
+  assert.equal(result.summary.orderCount, 1); assert.equal(result.summary.revenueOrderCount, 1);
+  assert.equal(result.summary.totalNetAmount, '150.00'); assert.equal(result.summary.totalDiscountAmount, '0.00');
+  assert.deepEqual(seen.find(([name]) => name === 'orderAggregate')[1].status, { not: 'CANCELLED' });
+  state.order.status = 'CANCELLED';
+  const cancelled = await service.list(bid, {});
+  assert.equal(cancelled.summary.orderCount, 1); assert.equal(cancelled.summary.revenueOrderCount, 0);
+  assert.equal(cancelled.summary.totalNetAmount, '0.00');
+  await service.list(bid, { search: 'Khach' });
+  assert.equal(seen.filter(([name]) => name === 'orders').at(-1)[1].where.OR.length, 3);
+  await assert.rejects(service.list(bid, { sort: 'newest' }), status(400));
 });
 test('get scopes order before loading its ledger; foreign order is hidden', async () => {
   await draft(); await pay();
