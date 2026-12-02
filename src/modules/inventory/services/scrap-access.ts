@@ -55,7 +55,7 @@ export function lotStatusLabel(status: string): string {
     case "WARNING":
       return "sắp hết hạn";
     case "UNUSABLE":
-      return "không dùng được";
+      return "đã hết hạn";
     case "QUARANTINED":
       return "đang cách ly";
     case "SCRAPPED":

@@ -86,6 +86,12 @@ test("API uses one tenant-scoped snapshot, filters and counts before pagination"
   const beyond = await inventoryOutlook("tenant", { page: "99", pageSize: "2" });
   assert.equal(beyond.page, 2);
   assert.deepEqual(beyond.items.map((item) => item.sku), ["C"]);
+  const scoped = await inventoryOutlook("tenant", { page: "1", pageSize: "1" }, { variantIds: ["C"] });
+  assert.equal(scoped.total, 1);
+  assert.deepEqual(scoped.items.map((item) => item.sku), ["C"]);
+  const empty = await inventoryOutlook("tenant", {}, { variantIds: [] });
+  assert.equal(empty.total, 0);
+  assert.deepEqual(empty.items, []);
 });
 
 test("missing, running, failed, and legacy runs never report an empty successful analysis", async (t) => {
@@ -95,6 +101,7 @@ test("missing, running, failed, and legacy runs never report an empty successful
     $queryRaw: async () => [{ today: "2026-01-29", now: finishedAt }],
     aiInsightRun: { findFirst: async () => latestRun },
   });
+
   t.after(() => { prisma.$transaction = original; });
   for (const [run, state] of [
     [null, "NOT_RUN"], [{ ...latest, status: "RUNNING" }, "RUNNING"],

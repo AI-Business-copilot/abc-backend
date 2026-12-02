@@ -3,14 +3,16 @@ import { Readable } from "node:stream";
 import { HttpError } from "../../shared/http/http-error";
 import { money, requiredText } from "./purchases.input";
 
-export const importFields = ["sku", "name", "price", "supplierSku", "unit"] as const;
+export const importFields = ["sku", "name", "price", "supplierSku", "unit", "purchaseUnit", "unitsPerPurchase"] as const;
 export type ImportField = typeof importFields[number];
 export type ImportMapping = Partial<Record<ImportField, number>>;
-export type ImportLine = { row: number; sku: string; name: string; price: string; supplierSku: string; unit: string; error?: string };
+export type ImportLine = { row: number; sku: string; name: string; price: string; supplierSku: string; unit: string; unitProvided?: boolean; purchaseUnit?: string; unitsPerPurchase?: string; error?: string };
 const aliases: Record<ImportField, string[]> = {
   sku: ["sku", "sku noi bo", "ma san pham", "ma hang"], name: ["name", "ten san pham", "ten hang", "san pham"],
   price: ["price", "supplyprice", "gia", "gia chao", "gia nhap", "don gia"],
-  supplierSku: ["suppliersku", "ma hang ncc", "ma ncc"], unit: ["unit", "don vi", "dvt", "don vi tinh"],
+  supplierSku: ["suppliersku", "ma hang ncc", "ma ncc"], unit: ["unit", "don vi", "dvt", "don vi tinh", "don vi ton kho", "don vi co so"],
+  purchaseUnit: ["purchaseunit", "don vi mua", "don vi mua mac dinh"],
+  unitsPerPurchase: ["unitsperpurchase", "so san pham moi don vi mua", "so luong moi don vi mua", "so sp moi thung", "quy cach", "so san pham moi lo", "so san pham moi thung", "so san pham moi lan gui", "so san pham moi lan giao"],
 };
 const normalize = (value: string) => value.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").trim();
 function cell(row: ExcelJS.Row, column: number | undefined) {
@@ -23,7 +25,8 @@ function cell(row: ExcelJS.Row, column: number | undefined) {
   }
   return String(value).trim();
 }
-export async function parseSupplierFile(file: { originalname: string; buffer: Buffer }, supplied?: unknown) {
+export async function parseSupplierFile(file: { originalname: string; buffer: Buffer }, supplied?: unknown, priceBasis?: unknown) {
+  if (priceBasis !== undefined && priceBasis !== "base" && priceBasis !== "purchase") throw new HttpError(400, "Giá trong file phải tính theo sản phẩm hoặc theo thùng/lô.");
   const workbook = new ExcelJS.Workbook();
   try {
     if (/\.csv$/i.test(file.originalname)) await workbook.csv.read(Readable.from([file.buffer]), { parserOptions: { delimiter: file.buffer.toString("utf8").split(/\r?\n/)[0]?.includes(";") ? ";" : "," }, map: value => value });
@@ -50,15 +53,17 @@ export async function parseSupplierFile(file: { originalname: string; buffer: Bu
   }
   if (new Set(Object.values(mapping)).size !== Object.values(mapping).length) throw new HttpError(400, "Mỗi cột chỉ được dùng cho một trường.");
   const issues = ["sku", "name", "price"].filter(field => !mapping[field as ImportField]).map(field => `Chọn cột ${field === "sku" ? "SKU" : field === "name" ? "tên sản phẩm" : "giá chào"}.`);
+  if (mapping.purchaseUnit && !mapping.unitsPerPurchase) issues.push("Chọn cột số sản phẩm mỗi thùng/lô khi có cột đơn vị mua.");
   const items: ImportLine[] = []; const seen = new Set<string>();
   sheet.eachRow((row, index) => {
     if (index === 1) return;
     const line: ImportLine = { row: index, sku: "", name: "", price: "", supplierSku: "", unit: "" };
     try {
-      for (const field of importFields) line[field] = cell(row, mapping[field]);
+      for (const field of importFields) if (mapping[field]) line[field] = cell(row, mapping[field]);
       if (issues.length) return;
       line.sku = requiredText(line.sku, "SKU", 100);
       line.name = requiredText(line.name, "Tên sản phẩm", 255);
+      line.unitProvided = !!line.unit;
       line.unit = line.unit ? requiredText(line.unit, "Đơn vị", 50) : "Cái";
       line.supplierSku = line.supplierSku ? requiredText(line.supplierSku, "Mã hàng NCC", 100) : line.sku;
       line.price = money(line.price, "Giá chào (không dùng dấu phân cách hàng nghìn)").toFixed(2);
@@ -68,5 +73,5 @@ export async function parseSupplierFile(file: { originalname: string; buffer: Bu
     items.push(line);
   });
   if (!issues.length && !items.length) issues.push("File không có sản phẩm.");
-  return { headers, mapping, issues, items };
+  return { headers, mapping, priceBasis: (priceBasis ?? (mapping.purchaseUnit ? "purchase" : "base")) as "base" | "purchase", issues, items };
 }

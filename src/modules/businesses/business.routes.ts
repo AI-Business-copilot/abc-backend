@@ -555,12 +555,21 @@ router.patch("/profile", requireSupabaseIdentity, async (req, res) => {
   }
   const address = typeof body.address === "string" && body.address.trim() ? body.address.trim() : null;
   if (address && address.length > 10_000) throw new HttpError(400, "address must be at most 10000 characters.");
+  // The tax code is printed on the disposal dossier, so it has to look like a tax code.
+  if (body.taxCode !== undefined && body.taxCode !== null && typeof body.taxCode !== "string") {
+    throw new HttpError(400, "taxCode must be a string or null.");
+  }
+  const taxCode =
+    typeof body.taxCode === "string" && body.taxCode.trim() ? body.taxCode.trim() : null;
+  if (taxCode && taxCode.length > 30) {
+    throw new HttpError(400, "taxCode must be 30 characters or fewer.");
+  }
   const before = membership.business;
   const updated = await prisma.$transaction(async (tx) => {
     const business = await tx.business.update({
       where: { id: membership.businessId },
-      data: { name, phone, industryType, address },
-      select: { id: true, name: true, phone: true, industryType: true, address: true, status: true },
+      data: { name, phone, industryType, address, taxCode },
+      select: { id: true, name: true, phone: true, industryType: true, address: true, taxCode: true, status: true },
     });
     await tx.platformAuditLog.create({
       data: {
@@ -570,6 +579,7 @@ router.patch("/profile", requireSupabaseIdentity, async (req, res) => {
           name: { from: before.name, to: name }, phone: { from: before.phone, to: phone },
           industryType: { from: before.industryType, to: industryType },
           address: { from: before.address, to: address },
+          taxCode: { from: before.taxCode, to: taxCode },
         },
       },
     });

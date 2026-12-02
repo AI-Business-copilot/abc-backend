@@ -73,7 +73,7 @@ export class PurchasesDraftsService {
     const receipt = {
       receiptCode: input.receiptCode, paidAmount: input.paidAmount.toFixed(2),
       ...(body.shiftId === undefined ? {} : { shiftId: uuid(body.shiftId, "shiftId") }),
-      items: input.items.map((item) => ({ ...item, actualCost: item.actualCost.toFixed(2), manufacturingDate: item.manufacturingDate?.toISOString().slice(0, 10), expirationDate: item.expirationDate?.toISOString().slice(0, 10) })),
+      items: input.items.map((item) => ({ ...item, actualCost: item.actualCost.toFixed(2), purchasePrice: item.purchasePrice?.toFixed(2) ?? null, manufacturingDate: item.manufacturingDate?.toISOString().slice(0, 10), expirationDate: item.expirationDate?.toISOString().slice(0, 10) })),
     };
     const expiresAt = Date.now() + 60 * 60 * 1000;
     const token = signDraft({ version: 1, businessId, authUserId, orderId: id, orderFingerprint: orderFingerprint(order), expiresAt, receipt });

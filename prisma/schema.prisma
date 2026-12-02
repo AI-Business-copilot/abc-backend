@@ -16,8 +16,11 @@ model Business {
   phone        String    @db.VarChar(20)
   address      String?   @db.Text
   industryType String    @map("industry_type") @db.VarChar(50)
+  /// The tax code of the business, as it is printed on the disposal dossier for the tax file.
+  taxCode       String?   @map("tax_code") @db.VarChar(30)
   status       String    @default("ACTIVE") @db.VarChar(20)
   createdAt    DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
+  assistantOpenaiEnabled Boolean @default(false) @map("assistant_openai_enabled")
 
   memberships       BusinessMembership[]
   notificationReads NotificationRead[]
@@ -68,6 +71,7 @@ model Business {
   promotionTargets     PromotionTarget[]           @relation("promotion_targets_business_id")
   promotionRedemptions PromotionRedemption[]       @relation("promotion_redemptions_business_id")
   channelDailyMetrics  ChannelDailyProductMetric[] @relation("channel_daily_metrics_business_id")
+  assistantConversations  AssistantConversation[]
 
   // Nhan su, cham cong va tinh luong (HR)
   hrEmployees           Employee[]           @relation("hr_employees_business_id")
@@ -140,6 +144,7 @@ model User {
   lotItemsQuarantined              ProductLotItem[]             @relation("product_lot_items_quarantined_by")
   variantQuarantinesCreated        VariantQuarantine[]          @relation("variant_quarantines_quarantined_by")
   promotionsCreated                Promotion[]                  @relation("promotions_created_by")
+  assistantConversations            AssistantConversation[]
 
   hrEmployees              Employee[]       @relation("hr_employees_user_id")
   hrPayrollPaymentsCreated PayrollPayment[] @relation("hr_payroll_payments_creator")
@@ -147,6 +152,34 @@ model User {
   hrEmployeeDebtsCreated   EmployeeDebt[]   @relation("hr_employee_debts_creator")
 
   @@map("users")
+}
+
+model AssistantConversation {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId String   @map("business_id") @db.Uuid
+  userId     String   @map("user_id") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+  business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  messages   AssistantMessage[]
+
+  @@index([businessId, userId, updatedAt(sort: Desc)])
+  @@map("assistant_conversations")
+}
+
+model AssistantMessage {
+  id                  String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  conversationId      String                @map("conversation_id") @db.Uuid
+  role                String                @db.VarChar(20)
+  content             String                @db.Text
+  requiredPermissions String[]              @map("required_permissions")
+  evidence            Json?
+  createdAt           DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  conversation        AssistantConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@index([conversationId, createdAt, id])
+  @@map("assistant_messages")
 }
 
 /// Read receipts for live operational notifications, scoped to each member and store.
@@ -481,6 +514,9 @@ model SupplierProduct {
   supplierSku         String?  @map("supplier_sku") @db.VarChar(100)
   supplierProductName String?  @map("supplier_product_name") @db.VarChar(255)
   supplyPrice         Decimal  @map("supply_price") @db.Decimal(12, 2)
+  purchaseUnit        String?  @map("purchase_unit") @db.VarChar(50)
+  unitsPerPurchase    Int?     @map("units_per_purchase")
+  purchasePrice       Decimal? @map("purchase_price") @db.Decimal(12, 2)
   minOrderQty         Int      @default(1) @map("min_order_qty")
   orderMultiple       Int      @default(1) @map("order_multiple")
   leadTimeDays        Int?     @map("lead_time_days")
@@ -583,6 +619,8 @@ model ProductLotItem {
   businessId        String    @map("business_id") @db.Uuid
   lotId             String    @map("lot_id") @db.Uuid
   variantId         String    @map("variant_id") @db.Uuid
+  /// The scannable code printed on the label of this lot item. Unique per business.
+  barcode           String?   @map("barcode") @db.VarChar(100)
   manufacturingDate DateTime? @map("manufacturing_date") @db.Date
   expirationDate    DateTime  @map("expiration_date") @db.Date
   /// SQL CHECK (alert_days_before >= 0); can ap dung bang SQL rieng.
@@ -621,6 +659,7 @@ model ProductLotItem {
   @@index([businessId, variantId], map: "idx_product_lot_items_business_variant")
   @@index([lotId], map: "idx_product_lot_items_lot")
   @@index([businessId, shelfCellId], map: "idx_product_lot_items_business_shelf_cell")
+  @@unique([businessId, barcode], map: "uq_product_lot_item_barcode")
   @@map("product_lot_items")
 }
 
@@ -742,7 +781,15 @@ model PurchaseOrderItem {
   receivedQty Int      @default(0) @map("received_qty")
   /// SQL CHECK (unit_price >= 0); can ap dung bang SQL rieng.
   unitPrice   Decimal  @map("unit_price") @db.Decimal(12, 2)
-  /// SQL GENERATED ALWAYS AS (ordered_qty * unit_price) STORED; dbgenerated() chi danh dau gia tri do DB sinh.
+  /// Optional purchase-unit snapshot. Quantities above always remain SKU base units.
+  purchaseUnit     String?  @map("purchase_unit") @db.VarChar(50)
+  purchaseQty      Int?     @map("purchase_qty")
+  unitsPerPurchase Int?     @map("units_per_purchase")
+  purchasePrice    Decimal? @map("purchase_price") @db.Decimal(12, 2)
+  purchaseGroup    String?  @map("purchase_group") @db.VarChar(100)
+  extraQty         Int?     @map("extra_qty")
+  extraPrice       Decimal? @map("extra_price") @db.Decimal(12, 2)
+  /// SQL GENERATED from package value plus extra loose value, otherwise ordered_qty * unit_price.
   subtotal    Decimal? @default(dbgenerated()) @db.Decimal(14, 2)
 
   po                   PurchaseOrder         @relation("purchase_order_items_po_id", fields: [poId], references: [id], onDelete: Cascade, onUpdate: NoAction)
@@ -769,6 +816,8 @@ model PurchaseReceipt {
   /// SQL CHECK (status IN ('RECEIVED', 'CANCELLED')); can ap dung bang SQL rieng.
   status      String    @default("RECEIVED") @db.VarChar(30)
   createdBy   String    @map("created_by") @db.Uuid
+  /// Printable identities captured when receiving; quantities/payments follow the receipt.
+  documentSnapshot Json? @map("document_snapshot") @db.JsonB
 
   business             Business              @relation("purchase_receipts_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   po                   PurchaseOrder?        @relation("purchase_receipts_po_id", fields: [poId], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -791,7 +840,13 @@ model PurchaseReceiptItem {
   receivedQty Int      @map("received_qty")
   /// SQL CHECK (actual_cost >= 0); can ap dung bang SQL rieng.
   actualCost  Decimal  @map("actual_cost") @db.Decimal(12, 2)
-  /// SQL GENERATED ALWAYS AS (received_qty * actual_cost) STORED; dbgenerated() chi danh dau gia tri do DB sinh.
+  /// Actual received packaging, independent of the production lot and of the PO packaging.
+  purchaseUnit     String?  @map("purchase_unit") @db.VarChar(50)
+  purchaseQty      Int?     @map("purchase_qty")
+  unitsPerPurchase Int?     @map("units_per_purchase")
+  purchasePrice    Decimal? @map("purchase_price") @db.Decimal(12, 2)
+  purchaseGroup    String?  @map("purchase_group") @db.VarChar(100)
+  /// SQL GENERATED from purchase quantity/price when present, otherwise received_qty * actual_cost.
   subtotal    Decimal? @default(dbgenerated()) @db.Decimal(14, 2)
 
   receipt PurchaseReceipt    @relation("purchase_receipt_items_receipt_id", fields: [receiptId], references: [id], onDelete: Cascade, onUpdate: NoAction)
@@ -1384,21 +1439,30 @@ model ScrapOrder {
   cancelledBy         String?   @map("cancelled_by") @db.Uuid
   cancelledAt         DateTime? @map("cancelled_at") @db.Timestamptz(6)
   cancelledNote       String?   @map("cancelled_note") @db.VarChar(500)
-  /// The cause of the loss as stated in the disposal dossier (Thông tư 78/2014).
+  /// The cause of the loss as stated in the disposal dossier (Nghị định 320/2025/NĐ-CP).
   /// SQL CHECK (cause_code IN ('EXPIRED', 'DAMAGED_TRANSIT', 'QUALITY_FAIL', 'OLD_STOCK')).
   causeCode           String?   @map("cause_code") @db.VarChar(50)
   /// Reimbursement received from an insurer or a third party. Only the part of the loss that was
-  /// not compensated may be deducted for corporate income tax (Thông tư 96/2015 sửa đổi TT 78/2014).
+  /// not compensated may be deducted for corporate income tax (Nghị định 320/2025/NĐ-CP Điều 9
+  /// khoản 2 điểm i7).
   compensatedAmount   Decimal?  @default(0) @map("compensated_amount") @db.Decimal(12, 2)
   /// The day the goods were physically destroyed. Written when the disposal minutes are confirmed.
   disposalDate        DateTime? @map("disposal_date") @db.Timestamptz(6)
   /// How the goods were destroyed.
-  /// SQL CHECK (disposal_method IN ('INCINERATION', 'BURIAL', 'CHEMICAL', 'CONTRACTOR')).
+  /// SQL CHECK (disposal_method IN ('INCINERATION', 'BURIAL', 'LANDFILL', 'MECHANICAL', 'CHEMICAL', 'CONTRACTOR')).
+  /// CHEMICAL and CONTRACTOR are kept for the orders that were written with them; the server refuses
+  /// them on new requests.
   disposalMethod      String?   @map("disposal_method") @db.VarChar(100)
-  /// Where the goods were destroyed. Required when the method is CONTRACTOR.
+  /// Where the goods were destroyed.
   disposalLocation    String?   @map("disposal_location") @db.VarChar(255)
+  /// The code of the label the staff scanned when the order was raised, like LI-2026-00001.
+  /// Null for orders raised before this column existed, which are approved without a scan.
+  scannedBarcode      String?   @map("scanned_barcode") @db.VarChar(100)
   /// The members of the disposal council, separated by commas. At least two are needed.
   witnessNames        String?   @map("witness_names") @db.VarChar(500)
+  /// The provision already set aside for this loss. The whole amount is subtracted from the
+  /// deductible loss (Nghị định 320/2025/NĐ-CP Điều 9 khoản 2 điểm i7).
+  provisionAmount     Decimal?  @default(0) @map("provision_amount") @db.Decimal(12, 2)
 
   business        Business          @relation("scrap_orders_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   variant         ProductVariant    @relation("scrap_orders_variant_id", fields: [variantId], references: [id], onDelete: Restrict, onUpdate: NoAction)

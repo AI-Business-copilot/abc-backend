@@ -15,6 +15,7 @@ export async function getAccessContext(userId: string) {
               phone: true,
               address: true,
               industryType: true,
+              taxCode: true,
               createdAt: true,
               status: true,
             },

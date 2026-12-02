@@ -10,6 +10,18 @@ export const INSIGHT_TYPES = [
 ] as const;
 export type InsightType = (typeof INSIGHT_TYPES)[number];
 
+/** Owner-facing groups: each one answers a single question and has its own value-at-risk meaning. */
+export const INSIGHT_GROUPS = ["out_of_stock", "expiry", "excess", "declining"] as const;
+export type InsightGroup = (typeof INSIGHT_GROUPS)[number];
+export const INSIGHT_GROUP_TYPES: Record<InsightGroup, readonly InsightType[]> = {
+  out_of_stock: ["STOCKOUT_RISK", "LOW_STOCK"],
+  expiry: ["EXPIRATION_RISK"],
+  excess: ["OVERSTOCK", "SLOW_MOVING"],
+  declining: ["DECLINING_SALES"],
+};
+export const groupOfType = (type: InsightType): InsightGroup =>
+  INSIGHT_GROUPS.find((group) => INSIGHT_GROUP_TYPES[group].includes(type)) ?? "excess";
+
 export const SEVERITIES = ["CRITICAL", "HIGH", "MEDIUM", "LOW"] as const;
 export type Severity = (typeof SEVERITIES)[number];
 

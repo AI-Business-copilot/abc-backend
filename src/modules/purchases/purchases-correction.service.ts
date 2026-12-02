@@ -1,6 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { HttpError } from "../../shared/http/http-error";
-import { money, object, quantity } from "./purchases.input";
+import { money, object, quantity, purchaseLine, purchaseAmount, samePurchaseUnits } from "./purchases.input";
 import { uuid } from "./purchases.query";
 import { actor, atomic, changeDebt } from "./purchases-transaction";
 
@@ -12,8 +12,9 @@ export class PurchasesCorrectionService {
     if (!Array.isArray(body.items) || !body.items.length || body.items.length > 500) throw new HttpError(400, "items must contain 1-500 receipt line corrections.");
     const items = body.items.map((raw) => {
       const item = object(raw);
+      const { qty, price, ...units } = purchaseLine(item, "receivedQty", "actualCost");
       return {
-        id: uuid(item.id, "receiptItemId"), receivedQty: quantity(item.receivedQty), actualCost: money(item.actualCost, "actualCost"),
+        id: uuid(item.id, "receiptItemId"), receivedQty: qty, actualCost: price, ...units,
         expectedReceivedQty: quantity(item.expectedReceivedQty), expectedActualCost: money(item.expectedActualCost, "expectedActualCost"),
       };
     });
@@ -35,8 +36,9 @@ export class PurchasesCorrectionService {
         if (!old || !old.poItemId) throw new HttpError(400, "Receipt item does not belong to this receipt or has no PO line.");
         if (old.receivedQty !== next.expectedReceivedQty || !old.actualCost.eq(next.expectedActualCost)) throw new HttpError(409, "Receipt line changed since it was loaded. Reload before correcting.");
         const deltaQty = next.receivedQty - old.receivedQty;
-        const deltaValue = next.actualCost.mul(next.receivedQty).minus(old.actualCost.mul(old.receivedQty));
-        if (deltaQty === 0 && deltaValue.eq(0) && next.actualCost.eq(old.actualCost)) continue;
+        const deltaValue = purchaseAmount(next, next.receivedQty, next.actualCost).minus(purchaseAmount(old, old.receivedQty, old.actualCost));
+        const unitsChanged = !samePurchaseUnits(old, next);
+        if (deltaQty === 0 && deltaValue.eq(0) && next.actualCost.eq(old.actualCost) && !unitsChanged) continue;
         poDelta.set(old.poItemId, (poDelta.get(old.poItemId) ?? 0) + deltaQty);
         const group = variantChanges.get(old.variantId) ?? { quantity: 0, value: new Prisma.Decimal(0), lines: [] };
         group.quantity += deltaQty; group.value = group.value.plus(deltaValue);
@@ -71,7 +73,9 @@ export class PurchasesCorrectionService {
           await tx.inventoryBalance.update({ where: { id: balance.id }, data: { quantityOnHand: { increment: change.quantity }, updatedAt: new Date() } });
           runningBalance += change.quantity;
           if (runningBalance < 0 || runningBalance > 2_147_483_647) throw new HttpError(409, "Intermediate inventory balance is out of range.");
-          await tx.purchaseReceiptItem.update({ where: { id: change.old.id }, data: { receivedQty: change.next.receivedQty, actualCost: change.next.actualCost } });
+          await tx.purchaseReceiptItem.update({ where: { id: change.old.id }, data: { receivedQty: change.next.receivedQty, actualCost: change.next.actualCost,
+            purchaseUnit: change.next.purchaseUnit, purchaseQty: change.next.purchaseQty, unitsPerPurchase: change.next.unitsPerPurchase,
+            purchasePrice: change.next.purchasePrice, purchaseGroup: change.next.purchaseGroup } });
           await tx.inventoryLedger.create({ data: {
             businessId, variantId, lotItemId: change.old.lotItemId, createdBy,
             transactionType: change.quantity > 0 || (change.quantity === 0 && change.value.gte(0)) ? "STOCK_ADJUSTMENT_IN" : "STOCK_ADJUSTMENT_OUT",

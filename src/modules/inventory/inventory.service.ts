@@ -2,6 +2,7 @@ import { Prisma, StockTransactionType } from "@prisma/client";
 
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import { HttpError } from "../../shared/http/http-error";
+import { generateLotItemBarcode } from "./services/lot-code";
 import { LotStatusService } from "./services/lot-status.service";
 
 const num = (value: unknown) => Number(value ?? 0);
@@ -264,6 +265,11 @@ async function writeItems(
           businessId,
           lotId: lot.id,
           variantId: variant.id,
+          // The code printed on the label of the goods. It is set once, when the lot item is
+          // created, and never changes: a printed label must keep pointing at the same row.
+          // The transaction is passed in, so a lot item created earlier in the same transaction
+          // is taken into account and no code is handed out twice.
+          barcode: await generateLotItemBarcode(businessId, tx),
           manufacturingDate: item.manufacturingDate ? new Date(item.manufacturingDate) : null,
           expirationDate,
           status: calculatedStatus,
@@ -724,6 +730,7 @@ class InventoryService {
         productName: row.template?.name ?? (row.sku || "Sản phẩm"),
         imageUrl: row.template?.imageUrl ?? null,
         unit: row.template?.unitOfMeasure || "cái",
+        unitOfMeasure: row.template?.unitOfMeasure || "cái",
         hasLotTracking: Boolean(row.template?.hasLotTracking),
         categoryId: row.template?.category?.id ?? null,
         categoryName: row.template?.category?.name ?? null,
@@ -762,6 +769,9 @@ class InventoryService {
         id: item.id,
         lotId: item.lot.id,
         lotNumber: item.lot.lotNumber,
+        // The code printed on the label of the goods, so the staff can print the label and
+        // scan it later to fill an audit row.
+        barcode: item.barcode,
         manufacturingDate: item.manufacturingDate,
         expirationDate: item.expirationDate,
         status: item.status,

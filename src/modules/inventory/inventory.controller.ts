@@ -281,8 +281,25 @@ export class InventoryController {
       const businessId = String(res.locals.businessId || "");
       const result = await auditService.reassignAuditItem(
         businessId,
+        authUserId(req),
         String(req.params.id),
         String(req.params.itemId),
+        req.body ?? {},
+      );
+      return res.json(result);
+    } catch (err: any) {
+      return fail(res, err);
+    }
+  }
+
+  /** Owner: put the same two people on many rows at once. */
+  async reassignAuditItems(req: Request, res: Response) {
+    try {
+      const businessId = String(res.locals.businessId || "");
+      const result = await auditService.reassignAuditItems(
+        businessId,
+        authUserId(req),
+        String(req.params.id),
         req.body ?? {},
       );
       return res.json(result);
@@ -550,27 +567,26 @@ export class InventoryController {
     }
   }
 
-  async quarantineLot(req: Request, res: Response) {
+  /**
+   * F07: the lot item a scanned label points at. The staff scan the code printed on the label
+   * of the goods, and the row they are counting comes back ready to fill.
+   */
+  async getLotItemByBarcode(req: Request, res: Response) {
     try {
       const businessId = String(res.locals.businessId || "");
-      const result = await lotService.quarantineLot(
-        businessId,
-        String(req.params.itemId),
-        String(res.locals.userId || ""),
-        req.body ?? {},
-      );
+      const result = await lotService.findLotItemByBarcode(businessId, String(req.params.barcode));
       return res.json(result);
     } catch (err: any) {
       return fail(res, err);
     }
   }
 
-  async quarantineVariant(req: Request, res: Response) {
+  async quarantineLot(req: Request, res: Response) {
     try {
       const businessId = String(res.locals.businessId || "");
-      const result = await lotService.quarantineVariant(
+      const result = await lotService.quarantineLot(
         businessId,
-        String(req.params.variantId),
+        String(req.params.itemId),
         String(res.locals.userId || ""),
         req.body ?? {},
       );
@@ -589,16 +605,6 @@ export class InventoryController {
         String(req.params.itemId),
         req.body ?? {},
       );
-      return res.json(result);
-    } catch (err: any) {
-      return fail(res, err);
-    }
-  }
-
-  async getVariantQuarantine(req: Request, res: Response) {
-    try {
-      const businessId = String(res.locals.businessId || "");
-      const result = await lotService.getVariantQuarantine(businessId, String(req.params.variantId));
       return res.json(result);
     } catch (err: any) {
       return fail(res, err);
@@ -726,7 +732,7 @@ export class InventoryController {
     }
   }
 
-  // F08: the disposal dossier the tax rules ask for (Thông tư 78/2014, amended by Thông tư 96/2015).
+  // F08: the disposal dossier the tax rules ask for (Nghị định 320/2025/NĐ-CP).
 
   /** Staff or owner, while the order is still PENDING. */
   async recordScrapDossier(req: Request, res: Response) {

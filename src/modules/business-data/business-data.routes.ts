@@ -6,7 +6,8 @@ import { requireSupabaseIdentity } from "../../shared/auth/supabase-auth.middlew
 import { businessDataService } from "./business-data.service";
 import { getBusinessMovement } from "./business-movement.service";
 import { getProductPerformance } from "./product-performance.service";
-import { getSimulationBasis, searchSimulationVariants, simulateProfit } from "./profit-simulation.service";
+import { getSalesResults, getSalesTrend } from "./sales-results.service";
+import { getSimulationBasis, searchSimulationCategories, searchSimulationVariants, simulateProfit } from "./profit-simulation.service";
 
 const router = Router();
 router.use(requireSupabaseIdentity, requireBusinessScope);
@@ -22,6 +23,15 @@ router.post(
         req.body?.to,
       ),
     );
+  },
+);
+
+router.get(
+  "/profit-simulation/categories",
+  requirePermission("analytics.read"),
+  requirePermission("finance.read"),
+  async (req, res) => {
+    res.json(await searchSimulationCategories(String(res.locals.businessId), req.query));
   },
 );
 
@@ -58,6 +68,24 @@ router.get(
   requirePermission("finance.read"),
   async (req, res) => {
     res.json(await getBusinessMovement(String(res.locals.businessId), req.query));
+  },
+);
+
+router.get(
+  "/sales-results",
+  requirePermission("analytics.read"),
+  requirePermission("finance.read"),
+  async (req, res) => {
+    res.json(await getSalesResults(String(res.locals.businessId), req.query));
+  },
+);
+
+router.get(
+  "/sales-trend",
+  requirePermission("analytics.read"),
+  requirePermission("finance.read"),
+  async (req, res) => {
+    res.json(await getSalesTrend(String(res.locals.businessId), req.query));
   },
 );
 
