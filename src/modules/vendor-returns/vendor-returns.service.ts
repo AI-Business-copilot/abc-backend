@@ -46,6 +46,7 @@ export class VendorReturnsService {
             OR: [
               { returnCode: { contains: query.search, mode: "insensitive" } },
               { supplier: { name: { contains: query.search, mode: "insensitive" } } },
+              { receipt: { receiptCode: { contains: query.search, mode: "insensitive" } } },
             ],
           }
         : {}),
@@ -66,6 +67,13 @@ export class VendorReturnsService {
               name: true,
               phone: true,
               debtAmount: true,
+            },
+          },
+          receipt: {
+            select: {
+              id: true,
+              receiptCode: true,
+              receivedAt: true,
             },
           },
           createdByUser: {
@@ -146,9 +154,10 @@ export class VendorReturnsService {
         returnCode: vr.returnCode,
         createdAt: vr.createdAt,
         status: vr.status,
-        ...(isStaff ? {} : { totalReturnValue: Number(vr.totalReturnValue) }),
+        ...(isStaff ? {} : { totalReturnValue: Math.round(Number(vr.totalReturnValue)) }),
         supplierId: vr.supplierId,
         receiptId: vr.receiptId,
+        receipt: vr.receipt ?? null,
         supplier: vr.supplier ? {
           ...vr.supplier,
           currentDebt: Number(vr.supplier.debtAmount ?? 0),
@@ -224,6 +233,19 @@ export class VendorReturnsService {
 
         if (!supplier.isActive) {
           throw new HttpError(400, "Nhà cung cấp đã ngừng hoạt động.");
+        }
+
+        if (body.receiptId) {
+          const linkedReceipt = await tx.purchaseReceipt.findFirst({
+            where: { id: body.receiptId, businessId, supplierId: supplier.id },
+            select: { id: true, status: true },
+          });
+          if (!linkedReceipt) {
+            throw new HttpError(404, "Không tìm thấy phiếu nhập gốc thuộc nhà cung cấp đã chọn.");
+          }
+          if (linkedReceipt.status !== "RECEIVED") {
+            throw new HttpError(400, "Chỉ được liên kết với phiếu nhập kho ở trạng thái Đã nhận (RECEIVED).");
+          }
         }
 
         // 2. Validate Items & Stock Lock
@@ -320,7 +342,7 @@ export class VendorReturnsService {
           });
         }
 
-        totalReturnValue = Math.round(totalReturnValue * 100) / 100;
+        totalReturnValue = Math.round(totalReturnValue);
 
         // 3. Generate returnCode
         const timestamp = Date.now().toString().slice(-6);
@@ -443,6 +465,13 @@ export class VendorReturnsService {
             debtAmount: true,
           },
         },
+        receipt: {
+          select: {
+            id: true,
+            receiptCode: true,
+            receivedAt: true,
+          },
+        },
         createdByUser: {
           select: {
             id: true,
@@ -518,6 +547,7 @@ export class VendorReturnsService {
       ...(isStaff ? {} : { totalReturnValue: Number(record.totalReturnValue) }),
       supplierId: record.supplierId,
       receiptId: record.receiptId,
+      receipt: record.receipt ?? null,
       supplier: record.supplier ? {
         ...record.supplier,
         currentDebt: Number(record.supplier.debtAmount ?? 0),

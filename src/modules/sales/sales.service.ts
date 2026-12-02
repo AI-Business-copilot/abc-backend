@@ -131,21 +131,110 @@ export class SalesService {
     // Doanh thu không tính đơn đã hủy. Nếu người dùng chủ động lọc CANCELLED thì vẫn trả đúng tập đó.
     const revenueWhere: Prisma.OrderWhereInput = f.status ? where : { ...where, status: { not: "CANCELLED" } };
     return prisma.$transaction(async tx => {
-      const items = await tx.order.findMany({ where, include, skip: f.skip, take: f.pageSize, orderBy });
+      const orders = await tx.order.findMany({ where, include, skip: f.skip, take: f.pageSize, orderBy });
       const total = await tx.order.count({ where });
       const revenue = await tx.order.aggregate({
         where: revenueWhere,
         _sum: { totalNetAmount: true, discountAmount: true },
         _count: { _all: true },
       });
+
+      const orderIds = orders.map(o => o.id).filter(Boolean);
+      const returnStats = new Map<string, { count: number; amount: number }>();
+      if (orderIds.length && typeof (tx as any).customerReturn?.groupBy === "function") {
+        const grouped = await tx.customerReturn.groupBy({
+          by: ["originalOrderId"],
+          _count: { id: true },
+          _sum: { totalRefundAmount: true },
+          where: { businessId, originalOrderId: { in: orderIds }, status: "COMPLETED" },
+        });
+        for (const row of grouped) {
+          if (row.originalOrderId) {
+            returnStats.set(row.originalOrderId, {
+              count: row._count.id,
+              amount: Math.round(Number(row._sum?.totalRefundAmount ?? 0)),
+            });
+          }
+        }
+      }
+
+      let draftCount = 0;
+      let draftAmount = 0;
+      let completedCount = 0;
+      let completedAmount = 0;
+      let returnedAmount = 0;
+
+      if (typeof (tx.order as any)?.groupBy === "function") {
+        const statusAgg = await (tx.order as any).groupBy({
+          by: ["status"],
+          where,
+          _count: { id: true },
+          _sum: { totalNetAmount: true },
+        });
+        for (const row of statusAgg) {
+          const amt = Math.round(Number(row._sum?.totalNetAmount ?? 0));
+          if (row.status === "DRAFT") {
+            draftCount = row._count?.id ?? 0;
+            draftAmount = amt;
+          } else if (row.status === "COMPLETED") {
+            completedCount = row._count?.id ?? 0;
+            completedAmount = amt;
+          }
+        }
+        if (typeof (tx as any).customerReturn?.aggregate === "function") {
+          const retAgg = await (tx as any).customerReturn.aggregate({
+            _sum: { totalRefundAmount: true },
+            where: {
+              businessId,
+              status: "COMPLETED",
+              originalOrder: where,
+            },
+          });
+          returnedAmount = Math.round(Number(retAgg._sum?.totalRefundAmount ?? 0));
+        }
+      } else {
+        for (const o of orders) {
+          const amt = Math.round(Number(o.totalNetAmount ?? 0));
+          if (o.status === "DRAFT") {
+            draftCount++;
+            draftAmount += amt;
+          } else if (o.status === "COMPLETED") {
+            completedCount++;
+            completedAmount += amt;
+          }
+          returnedAmount += returnStats.get(o.id)?.amount ?? 0;
+        }
+      }
+
       return {
-        items,
+        items: orders.map(o => {
+          const names = (o.orderItems || [])
+            .map((oi: any) => oi.variant?.template?.name)
+            .filter(Boolean) as string[];
+          const totalQty = (o.orderItems || []).reduce((s: number, oi: any) => s + Number(oi.quantity || 0), 0);
+          const preview = names.slice(0, 2).join(", ");
+          const itemsSummary = preview ? `${preview}${names.length > 2 ? ", ..." : ""} (${totalQty} SP)` : `${totalQty} SP`;
+          const stats = returnStats.get(o.id);
+          return {
+            ...o,
+            returnCount: stats?.count ?? 0,
+            returnedAmount: stats?.amount ?? 0,
+            itemsSummary,
+          };
+        }),
         pagination: pagination(f.page, f.pageSize, total),
         summary: {
           orderCount: total,
           revenueOrderCount: revenue._count._all,
           totalNetAmount: (revenue._sum.totalNetAmount ?? zero()).toFixed(2),
           totalDiscountAmount: (revenue._sum.discountAmount ?? zero()).toFixed(2),
+          totalOrders: total,
+          draftCount,
+          draftAmount,
+          completedCount,
+          completedAmount,
+          returnedAmount,
+          netCompletedAmount: Math.max(0, completedAmount - returnedAmount),
         },
       };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
@@ -157,7 +246,34 @@ export class SalesService {
       const order = await tx.order.findFirst({ where: { id, businessId }, include });
       if (!order) throw new HttpError(404, "Order not found.");
       const inventoryLedger = await tx.inventoryLedger.findMany({ where: { businessId, referenceDocType: "ORDER", referenceDocId: id }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] });
-      return { ...order, inventoryLedger };
+      const customerReturns = typeof (tx as any).customerReturn?.findMany === "function"
+        ? await tx.customerReturn.findMany({
+            where: { businessId, originalOrderId: id },
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+            include: {
+              cashier: { select: { id: true, fullName: true, email: true } },
+              orders: { select: { id: true, orderCode: true, totalNetAmount: true, createdAt: true } },
+              customerReturnItems: {
+                include: {
+                  variant: { select: { id: true, sku: true, template: { select: { name: true, unitOfMeasure: true } } } },
+                  lotItem: { select: { id: true, lot: { select: { lotNumber: true } } } },
+                },
+              },
+            },
+          })
+        : [];
+      const exchangeFromReturn = order.exchangeFromReturnId && typeof (tx as any).customerReturn?.findFirst === "function"
+        ? await tx.customerReturn.findFirst({
+            where: { id: order.exchangeFromReturnId, businessId },
+            select: {
+              id: true,
+              returnCode: true,
+              totalRefundAmount: true,
+              originalOrder: { select: { id: true, orderCode: true } },
+            },
+          })
+        : null;
+      return { ...order, inventoryLedger, customerReturns, exchangeFromReturn };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
   }
 

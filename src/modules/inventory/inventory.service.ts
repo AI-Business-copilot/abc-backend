@@ -703,7 +703,7 @@ class InventoryService {
               attributeValue: { select: { value: true } },
             },
           },
-          inventoryBalances: { select: { quantityOnHand: true } },
+          inventoryBalances: { select: { quantityOnHand: true, damagedQuantity: true } },
         },
         orderBy: { sku: "asc" },
         take: limit,
@@ -737,6 +737,7 @@ class InventoryService {
         costPrice: num(row.costPrice),
         basePrice: num(row.basePrice),
         onHand: row.inventoryBalances.reduce((sum, balance) => sum + balance.quantityOnHand, 0),
+        damagedQuantity: row.inventoryBalances.reduce((sum, balance) => sum + (balance.damagedQuantity ?? 0), 0),
         attributeText: row.variantAttributeValues
           .map((value) => value.attributeValue.value)
           .join(" · "),
@@ -750,7 +751,7 @@ class InventoryService {
       where: { businessId, variantId },
       include: {
         lot: { select: { id: true, lotNumber: true } },
-        inventoryBalances: { select: { quantityOnHand: true } },
+        inventoryBalances: { select: { quantityOnHand: true, damagedQuantity: true } },
         // Only orders that keep the lot out of an audit: one waiting for the Owner, and one the
         // Owner rejected. An approved or closed order is settled, so its lot can be counted.
         scrapOrders: {
@@ -764,6 +765,7 @@ class InventoryService {
     });
     const mapped = lotItems.map((item) => {
       const onHand = item.inventoryBalances.reduce((sum, balance) => sum + balance.quantityOnHand, 0);
+      const damagedQuantity = item.inventoryBalances.reduce((sum, balance) => sum + (balance.damagedQuantity ?? 0), 0);
       const scrapOrder = item.scrapOrders[0] ?? null;
       return {
         id: item.id,
@@ -777,6 +779,7 @@ class InventoryService {
         status: item.status,
         quantityOnHand: onHand,
         onHand,
+        damagedQuantity,
         // A lot whose scrap decision is still open cannot be put into an audit: the audit lock
         // would block the scrap approval and the audit application would rewrite the stock the
         // order was judged against.

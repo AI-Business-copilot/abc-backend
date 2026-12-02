@@ -112,6 +112,21 @@ export class PurchasesService {
         ] },
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
       });
+      const vendorReturns = typeof (tx as any).vendorReturn?.findMany === "function"
+        ? await tx.vendorReturn.findMany({
+            where: { businessId, receiptId },
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+            include: {
+              createdByUser: { select: { id: true, fullName: true } },
+              vendorReturnItems: {
+                include: {
+                  variant: { select: { id: true, sku: true, template: { select: { name: true } } } },
+                  lotItem: { select: { lot: { select: { lotNumber: true } } } },
+                },
+              },
+            },
+          })
+        : [];
       return {
         ...receiptResult(row),
         purchaseReceiptItems: row.purchaseReceiptItems.map((item) => ({
@@ -125,6 +140,22 @@ export class PurchasesService {
           subtotal: purchaseAmount(item, item.receivedQty, item.actualCost).toFixed(2),
         })),
         inventoryLedger: ledger,
+        vendorReturns: vendorReturns.map((vr) => ({
+          id: vr.id,
+          returnCode: vr.returnCode,
+          createdAt: vr.createdAt,
+          status: vr.status,
+          totalReturnValue: Math.round(Number(vr.totalReturnValue)),
+          createdByUser: vr.createdByUser,
+          items: vr.vendorReturnItems.map((vi) => ({
+            id: vi.id,
+            returnQty: vi.returnQty,
+            returnUnitPrice: Math.round(Number(vi.returnUnitPrice)),
+            sku: vi.variant?.sku || "",
+            productName: vi.variant?.template?.name || "",
+            lotNumber: vi.lotItem?.lot?.lotNumber || null,
+          })),
+        })),
       };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
   }
