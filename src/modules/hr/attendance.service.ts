@@ -1,3 +1,4 @@
+import ExcelJS from "exceljs";
 import { Prisma } from "@prisma/client";
 
 import { HttpError } from "../../shared/http/http-error";
@@ -6,6 +7,55 @@ import { scheduleEndDate } from "./attendance-calculations";
 import {
   boolean, date, id, integer, isoDate, money, numberArray, oneOf, stringArray, text, time,
 } from "./hr.input";
+
+type ImportKind = "shifts" | "holidays" | "schedules";
+type ImportError = { row: number; message: string };
+
+const normalize = (value: string) =>
+  value.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").trim();
+
+/** Doc gia tri o Excel, ho tro ca date object va cell cong thuc. */
+function cellText(row: ExcelJS.Row, column: number): string {
+  const raw: unknown = row.getCell(column).value;
+  if (raw === null || raw === undefined) return "";
+  if (raw instanceof Date) return raw.toISOString().slice(0, 10);
+  if (typeof raw === "number" && raw >= 0 && raw < 1) {
+    const totalMinutes = Math.round(raw * 24 * 60);
+    return `${String(Math.floor(totalMinutes / 60)).padStart(2, "0")}:${String(totalMinutes % 60).padStart(2, "0")}`;
+  }
+  if (typeof raw === "object") {
+    if ("result" in raw) return String((raw as { result?: unknown }).result ?? "").trim();
+    if ("text" in raw) return String((raw as { text?: unknown }).text ?? "").trim();
+    if ("richText" in raw) {
+      const rich = (raw as { richText?: Array<{ text?: string }> }).richText ?? [];
+      return rich.map((item) => item.text ?? "").join("").trim();
+    }
+    return "";
+  }
+  return String(raw).trim();
+}
+
+function splitList(value: string): string[] {
+  return value.split(/[,;|]+/).map((item) => item.trim()).filter(Boolean);
+}
+
+/** Doc trang thai/cot co-khong tu Excel theo ca chu co dau va khong dau. */
+function isNegativeText(value: string): boolean {
+  const text = normalize(value);
+  return ["0", "false", "inactive", "unpaid"].includes(text)
+    || text.includes("khong")
+    || text.includes("ngung");
+}
+
+const weekdayAliases: Record<string, number> = {
+  cn: 0, "chu nhat": 0, "chua nhat": 0,
+  t2: 1, th2: 1, "thu 2": 1,
+  t3: 2, th3: 2, "thu 3": 2,
+  t4: 3, th4: 3, "thu 4": 3,
+  t5: 4, th5: 4, "thu 5": 4,
+  t6: 5, th6: 5, "thu 6": 5,
+  t7: 6, th7: 6, "thu 7": 6,
+};
 
 function shiftHours(startTime: string, endTime: string) {
   const [startHour, startMinute] = startTime.split(":").map(Number);
@@ -318,8 +368,7 @@ export class AttendanceService {
         const totalHours = shiftHours(startTime, endTime);
         const key = normalize(name);
         if (used.has(key)) throw new HttpError(400, "Ten ca da ton tai.");
-        const activeText = normalize(rawActive);
-        const isActive = !activeText || !["0", "false", "khong", "ngung", "inactive"].includes(activeText);
+        const isActive = !rawActive.trim() || !isNegativeText(rawActive);
         used.add(key);
         accepted.push({ row: index, name, startTime, endTime, totalHours, isActive });
       } catch (error) {
@@ -346,11 +395,11 @@ export class AttendanceService {
   }
 
   async importHolidays(businessId: string, file: Express.Multer.File) {
-    const { sheet, column } = await this.readImportSheet(file, "holidays");
+    const { sheet, column } = await this.readImportSheet(file);
     const columns = {
       name: column(["ten ngay le", "ten", "name"]),
       date: column(["ngay", "ngay le", "date"]),
-      paid: column(["tinh luong", "co luong", "paid", "isPaid"]),
+      paid: column(["tinh luong", "co luong", "paid", "ispaid"]),
     };
     if (!columns.name || !columns.date) throw new HttpError(400, "Thieu cot bat buoc: Ten ngay le hoac Ngay.");
     const existing = await prisma.holiday.findMany({ where: { businessId }, select: { date: true } });
@@ -369,8 +418,7 @@ export class AttendanceService {
         const holidayDate = date(rawDate, "Ngay le")!;
         const key = isoDate(holidayDate);
         if (used.has(key)) throw new HttpError(400, "Ngay le nay da ton tai.");
-        const paidText = normalize(rawPaid);
-        const isPaid = !paidText || !["0", "false", "khong", "ngung", "unpaid"].includes(paidText);
+        const isPaid = !rawPaid.trim() || !isNegativeText(rawPaid);
         used.add(key);
         accepted.push({ row: index, name, date: holidayDate, isPaid });
       } catch (error) {
@@ -394,7 +442,7 @@ export class AttendanceService {
   }
 
   async importSchedules(businessId: string, file: Express.Multer.File) {
-    const { sheet, column } = await this.readImportSheet(file, "schedules");
+    const { sheet, column } = await this.readImportSheet(file);
     const columns = {
       name: column(["ten lich", "ten lich lam viec", "ten", "name"]),
       start: column(["ngay bat dau", "bat dau", "start", "startdate"]),
@@ -466,8 +514,8 @@ export class AttendanceService {
           if (!found) throw new HttpError(400, `Khong tim thay ngay le "${item}".`);
           return found;
         });
-        const statusText = columns.status ? normalize(cellText(row, columns.status)) : "";
-        const status = ["0", "false", "khong", "ngung", "inactive"].includes(statusText) ? "INACTIVE" : "ACTIVE";
+        const statusText = columns.status ? cellText(row, columns.status) : "";
+        const status = statusText.trim() && isNegativeText(statusText) ? "INACTIVE" : "ACTIVE";
         used.add(key);
         accepted.push({
           row: index,

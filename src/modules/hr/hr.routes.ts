@@ -68,6 +68,8 @@ router.post("/schedules", requirePermission("attendance.manage"), hrController.c
 router.patch("/schedules/:id", requirePermission("attendance.manage"), hrController.updateSchedule.bind(hrController));
 router.post("/schedules/:id/assignments", requirePermission("attendance.manage"), hrController.assignSchedule.bind(hrController));
 router.delete("/schedules/:id", requirePermission("attendance.manage"), hrController.removeSchedule.bind(hrController));
+router.get("/attendance/import-template/:kind", requirePermission("employees.read"), hrController.attendanceTemplate.bind(hrController));
+router.post("/attendance/import/:kind", requirePermission("attendance.manage"), workbook, hrController.importAttendance.bind(hrController));
 router.get("/attendance/settings", requirePermission("employees.read"), hrController.attendanceSettings.bind(hrController));
 router.put("/attendance/settings", requirePermission("attendance.manage"), hrController.saveAttendanceSettings.bind(hrController));
 router.get("/attendance/me", hrController.myAttendance.bind(hrController));
