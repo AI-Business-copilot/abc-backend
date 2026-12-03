@@ -1603,6 +1603,20 @@ model AiInsightSettings {
   @@map("ai_insight_settings")
 }
 
+/// A threshold plan the owner saved to apply again later (thresholds only, no closed days). Names are unique per shop, case-insensitively, through a SQL index.
+model AiSettingPlan {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId String   @map("business_id") @db.Uuid
+  name       String   @db.VarChar(50)
+  settings   Json     @db.JsonB
+  createdBy  String?  @map("created_by") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  @@index([businessId], map: "idx_ai_setting_plans_business")
+  @@map("ai_setting_plans")
+}
+
 model AiInsightRun {
   id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   businessId  String    @map("business_id") @db.Uuid
