@@ -7,7 +7,7 @@ import { businessDataService } from "./business-data.service";
 import { getBusinessMovement } from "./business-movement.service";
 import { getProductPerformance } from "./product-performance.service";
 import { getSalesResults, getSalesTrend } from "./sales-results.service";
-import { getSimulationBasis, searchSimulationCategories, searchSimulationVariants, simulateProfit } from "./profit-simulation.service";
+import { getPriceResponse, getSimulationBasis, searchSimulationCategories, searchSimulationVariants, simulateProfit } from "./profit-simulation.service";
 
 const router = Router();
 router.use(requireSupabaseIdentity, requireBusinessScope);
@@ -50,6 +50,15 @@ router.get(
   requirePermission("finance.read"),
   async (req, res) => {
     res.json(await getSimulationBasis(String(res.locals.businessId), req.query));
+  },
+);
+
+router.get(
+  "/profit-simulation/price-response",
+  requirePermission("analytics.read"),
+  requirePermission("finance.read"),
+  async (req, res) => {
+    res.json(await getPriceResponse(String(res.locals.businessId), req.query));
   },
 );
 

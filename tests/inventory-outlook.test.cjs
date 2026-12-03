@@ -81,7 +81,7 @@ test("API uses one tenant-scoped snapshot, filters and counts before pagination"
   assert.deepEqual(result.items.map((item) => item.sku), ["B"]);
   assert.equal(result.summary.byPriority.CRITICAL, 1);
   for (const query of queries) assert.equal(query.where.businessId, "tenant");
-  assert.deepEqual(queries[1].where.status.in, ["OPEN", "ACKNOWLEDGED"]);
+  assert.deepEqual(queries[1].where.status, { not: "RESOLVED" });
   assert.equal(queries[2].where.OR[1].po.is.status, "DRAFT");
   const beyond = await inventoryOutlook("tenant", { page: "99", pageSize: "2" });
   assert.equal(beyond.page, 2);

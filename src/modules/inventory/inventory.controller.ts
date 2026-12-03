@@ -15,6 +15,8 @@ const fail = (res: Response, err: any) => {
 
 const authUserId = (req: Request) => String(req.identity?.id || "");
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /** users.id and business role set by requireBusinessScope. Used for the F08 role and ownership rules. */
 const actorOf = (res: Response) => ({
   userId: String(res.locals.userId || ""),
@@ -543,11 +545,28 @@ export class InventoryController {
   async getExpiringLots(req: Request, res: Response) {
     try {
       const businessId = String(res.locals.businessId || "");
+      const focus = String(req.query.focus || "");
       const result = await lotService.getExpiringLots(businessId, {
         status: (String(req.query.status || "").toUpperCase() as any) || undefined,
         groupBy: String(req.query.groupBy || "") || undefined,
         // Only the lots that sit on this shelf position.
         shelfCellId: String(req.query.shelfCellId || "") || undefined,
+        // A malformed id is ignored, so a bad link still opens the list.
+        focusLotItemId: UUID_PATTERN.test(focus) ? focus : undefined,
+        skip: Math.max(0, Number(req.query.skip) || 0),
+        take: Math.min(100, Math.max(1, Number(req.query.take) || 20)),
+      });
+      return res.json(result);
+    } catch (err: any) {
+      return fail(res, err);
+    }
+  }
+
+  /** Expired lots and lots that can no longer be sold, for the staff to deal with. */
+  async getLotAttention(req: Request, res: Response) {
+    try {
+      const businessId = String(res.locals.businessId || "");
+      const result = await lotService.getLotAttention(businessId, {
         skip: Math.max(0, Number(req.query.skip) || 0),
         take: Math.min(100, Math.max(1, Number(req.query.take) || 20)),
       });

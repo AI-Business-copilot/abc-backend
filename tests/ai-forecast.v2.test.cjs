@@ -2,7 +2,7 @@ require("ts-node/register/transpile-only");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { attachForecasts } = require("../src/modules/ai-forecast/forecast-client");
-const { parseForecastResponseV2 } = require("../src/modules/ai-forecast/forecast-client-v2");
+const { parseForecastResponseV2, parsePriceResponse } = require("../src/modules/ai-forecast/forecast-client-v2");
 const { buildPlan, effectiveDiscount, isClosed } = require("../src/modules/ai-forecast/forecast-context");
 const { quantileSafetyStock } = require("../src/modules/ai-forecast/replenishment");
 const { resolveSettings } = require("../src/modules/ai-insights/settings");
@@ -163,4 +163,25 @@ test("v2 requests carry the plan, realised discounts, closed days and the true a
   assert.equal(sent.plan.find((day) => day.date === "2026-02-10").store_open, false);
   assert.deepEqual(request.body.calibration, { scale: 1.1 });
   assert.equal(result.variants[0].forecast.details.selectionReason, "MODEL");
+});
+
+const priceAnswer = (levels, extra = {}) => ({
+  request_id: "r", as_of: "2026-01-31", api_version: "v2", days: 7, status: "OK", model: "LIGHTGBM_V2", selection_reason: "MODEL", clipped: false,
+  levels: levels.map(([discount, units]) => ({ discount, units, uplift: units / levels[0][1] - 1, low: units * 0.7, high: units * 1.4 })), ...extra,
+});
+
+test("price response is accepted only when it is consistent", () => {
+  const ok = parsePriceResponse(priceAnswer([[0, 10], [0.1, 12], [0.2, 16]]), "r", "2026-01-31", 7);
+  assert.equal(ok.status, "OK");
+  assert.equal(ok.levels[2].units, 16);
+  const bad = (answer, days = 7) => assert.throws(() => parsePriceResponse(answer, "r", "2026-01-31", days), /không hợp lệ/);
+  bad(priceAnswer([[0, 10], [0.2, 16], [0.1, 12]]));            // discounts must ascend
+  bad(priceAnswer([[0, 10], [0.1, 8]]));                          // sales cannot fall as the discount deepens
+  bad(priceAnswer([[0.1, 10], [0.2, 12]]));                       // must include the no-discount reference
+  bad(priceAnswer([[0, 10], [0.1, 12]], { api_version: "v1" }));
+  bad(priceAnswer([[0, 10], [0.1, 12]]), 14);                     // answers a different period
+  bad(priceAnswer([[0, 10], [0.1, 12]], { request_id: "other" }));
+  bad(priceAnswer([[0, 10], [0.1, 12]], { selection_reason: "NOPE" }));
+  assert.deepEqual(parsePriceResponse({ request_id: "r", as_of: "2026-01-31", api_version: "v2", days: 7, status: "UNAVAILABLE", reason: "SHORT_HISTORY" }, "r", "2026-01-31", 7),
+    { status: "UNAVAILABLE", reason: "SHORT_HISTORY" });
 });

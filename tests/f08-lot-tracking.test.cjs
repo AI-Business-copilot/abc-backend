@@ -265,6 +265,81 @@ test("the expiry list can group the variants of one batch and page over batches"
   assert.deepEqual(second.lots[0].items.map((item) => item.id), ["b", "a"]);
 });
 
+test("focusing a lot opens the tab of its own status and the page that holds its product", async () => {
+  const variantOf = (n) => ({ id: `variant-${n}`, sku: `SKU-${n}`, template: { id: `product-${n}`, name: `Sản phẩm ${n}`, imageUrl: null } });
+  state.expiringRows = [
+    lotItemRow({ id: "h1", expirationDate: inDays(120), variantId: "variant-1", variant: variantOf(1) }),
+    lotItemRow({ id: "h2", expirationDate: inDays(100), variantId: "variant-2", variant: variantOf(2) }),
+    lotItemRow({ id: "h3", expirationDate: inDays(90), variantId: "variant-3", variant: variantOf(3) }),
+    lotItemRow({ id: "w1", expirationDate: inDays(30), variantId: "variant-4", variant: variantOf(4) }),
+  ];
+
+  // The caller asks for the default tab, but the lot is healthy and sits on the second page.
+  const result = await lotService.getExpiringLots(BUSINESS, { groupBy: "product", take: 2, focusLotItemId: "h1" });
+  assert.deepEqual(result.focus, { lotItemId: "h1", found: true, status: "HEALTHY", page: 2, productId: "product-1", skuId: "variant-1" });
+  assert.equal(result.total, 3);
+  assert.deepEqual(result.lots.map((product) => product.id), ["product-1"]);
+  assert.equal(result.summary.total, 3);
+
+  const warning = await lotService.getExpiringLots(BUSINESS, { groupBy: "product", take: 2, focusLotItemId: "w1" });
+  assert.equal(warning.focus.status, "WARNING");
+  assert.equal(warning.focus.page, 1);
+});
+
+test("focusing a lot that does not exist, or without product grouping, changes nothing", async () => {
+  state.expiringRows = [lotItemRow({ id: "w1", expirationDate: inDays(30) })];
+
+  const missing = await lotService.getExpiringLots(BUSINESS, { groupBy: "product", focusLotItemId: "nope" });
+  assert.deepEqual(missing.focus, { lotItemId: "nope", found: false });
+  assert.equal(missing.lots.length, 1, "the normal list still opens");
+
+  const flat = await lotService.getExpiringLots(BUSINESS, { focusLotItemId: "w1" });
+  assert.equal(flat.focus, undefined);
+});
+
+test("the attention list holds expired and unsellable lots with stock, and hides scrapped or empty ones", async () => {
+  const withOrder = (status) => [{ id: "order-1", scrapCode: "SC-1", status }];
+  state.expiringRows = [
+    lotItemRow({ id: "today", expirationDate: inDays(0) }),
+    lotItemRow({ id: "overdue", expirationDate: inDays(-9) }),
+    lotItemRow({ id: "unsellable", expirationDate: inDays(3) }),
+    lotItemRow({ id: "waiting", expirationDate: inDays(-2), status: "QUARANTINED", scrapOrders: withOrder("PENDING") }),
+    lotItemRow({ id: "rejected", expirationDate: inDays(-1), status: "QUARANTINED", scrapOrders: withOrder("REJECTED") }),
+    lotItemRow({ id: "empty", expirationDate: inDays(-4), inventoryBalances: [{ quantityOnHand: 0, damagedQuantity: 0 }] }),
+    lotItemRow({ id: "scrapped", expirationDate: inDays(-4), status: "SCRAPPED" }),
+    lotItemRow({ id: "warning", expirationDate: inDays(30) }),
+    lotItemRow({ id: "quarantined-fresh", expirationDate: inDays(3), status: "QUARANTINED" }),
+  ];
+
+  const result = await lotService.getLotAttention(BUSINESS);
+
+  assert.deepEqual(result.items.map((item) => item.lotItemId), ["overdue", "rejected", "today", "unsellable", "waiting"]);
+  const byId = Object.fromEntries(result.items.map((item) => [item.lotItemId, item]));
+  assert.equal(byId.today.kind, "EXPIRED", "a lot that expires today counts as expired");
+  assert.equal(byId.unsellable.kind, "UNSELLABLE");
+  assert.equal(byId.waiting.handling, "PENDING");
+  assert.equal(byId.rejected.handling, "REDO");
+  assert.equal(byId.overdue.handling, "NONE");
+  assert.deepEqual(result.summary, { expired: 4, unsellable: 1, awaitingApproval: 1, needsAction: 4 });
+  assert.equal(result.items.some((item) => "costValue" in item), false, "no cost is returned");
+});
+
+test("the attention list pages over the lots and counts all of them", async () => {
+  state.expiringRows = [
+    lotItemRow({ id: "a", expirationDate: inDays(-3), variant: { id: "variant-1", sku: "SKU-1", template: { id: "p1", name: "A", imageUrl: null } } }),
+    lotItemRow({ id: "b", expirationDate: inDays(-1), variant: { id: "variant-2", sku: "SKU-2", template: { id: "p2", name: "B", imageUrl: null } } }),
+  ];
+
+  const result = await lotService.getLotAttention(BUSINESS, { take: 1 });
+  assert.equal(result.total, 2);
+  assert.deepEqual(result.items.map((item) => item.lotItemId), ["a"]);
+  assert.equal(result.summary.expired, 2, "the summary covers every lot, not just the page");
+
+  const read = call("lotItemFindMany")[1];
+  assert.equal(read.where.businessId, BUSINESS);
+  assert.deepEqual(read.where.status, { not: "SCRAPPED" });
+});
+
 test("quarantine needs a whole positive quantity within the available stock", async () => {
   await rejects(() => lotService.quarantineLot(BUSINESS, "item-1", USER, { quantity: 0 }), 400);
   await rejects(() => lotService.quarantineLot(BUSINESS, "item-1", USER, { quantity: 1.5 }), 400);

@@ -58,14 +58,16 @@ export class PurchasesService {
     const f = filters(query, ORDER_STATUSES);
     const where: Prisma.PurchaseOrderWhereInput = {
       businessId, supplierId: f.supplierId, status: f.status, orderDate: f.dateRange,
+      ...(f.ids ? { id: { in: f.ids } } : {}),
       ...(f.search ? { OR: [
         { poCode: { contains: f.search, mode: "insensitive" } },
         { supplier: { name: { contains: f.search, mode: "insensitive" } } },
         { purchaseOrderItems: { some: { variant: { sku: { contains: f.search, mode: "insensitive" } } } } },
       ] } : {}),
     };
+    // Newest first: within a day the order created last comes first. Rows from before the creation time was kept sort last.
     const [rows, total] = await prisma.$transaction([
-      prisma.purchaseOrder.findMany({ where, include: orderInclude, orderBy: [{ orderDate: "desc" }, { id: "desc" }], skip: f.skip, take: f.pageSize }),
+      prisma.purchaseOrder.findMany({ where, include: orderInclude, orderBy: [{ orderDate: "desc" }, { createdAt: { sort: "desc", nulls: "last" } }, { id: "desc" }], skip: f.skip, take: f.pageSize }),
       prisma.purchaseOrder.count({ where }),
     ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
     return { items: rows.map(orderResult), pagination: pagination(f.page, f.pageSize, total) };

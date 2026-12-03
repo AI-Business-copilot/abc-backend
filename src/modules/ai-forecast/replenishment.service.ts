@@ -6,6 +6,8 @@ import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import { purchasesWriteService } from "../purchases/purchases-write.service";
 import { atomic } from "../purchases/purchases-transaction";
 import { addDays, businessToday } from "../ai-insights/snapshot/build-snapshot";
+import { activeHides, alertHides, hideLookup, type HideRow } from "../ai-insights/alert-hides";
+import { forgetLiveSupply, loadLiveSupply, presentSupply, type LiveSupply } from "../ai-insights/live-supply.service";
 import type { Snapshot } from "../ai-insights/types";
 import type { ReplenishmentSuggestion } from "./replenishment";
 
@@ -42,15 +44,16 @@ export async function persistForecasts(tx: Prisma.TransactionClient, businessId:
 }
 
 /**
- * Syncs suggestions with the latest analysis. A suggestion whose draft PO is still waiting for the owner is left alone;
- * a dismissed one comes back only when its snooze ends or the urgency gets worse.
+ * Syncs suggestions with the latest analysis. A suggestion whose draft PO (an older one, drafts are no longer
+ * created) is still waiting for the owner is left alone. Every other suggestion follows the analysis: a product
+ * that was ordered and is still short comes back as needing an order, and one that is covered is resolved.
+ * Whether the owner hid it is kept apart, in the alert hides, and does not change the suggestion.
  */
 export async function persistReplenishment(
   tx: Prisma.TransactionClient,
   businessId: string,
   runId: string,
   suggestions: ReplenishmentSuggestion[],
-  today: string,
 ) {
   const existing = await tx.aiReplenishmentItem.findMany({ where: { businessId }, include: { po: { select: { status: true } } } });
   const byVariant = new Map(existing.map((row) => [row.variantId, row]));
@@ -81,12 +84,6 @@ export async function persistReplenishment(
       continue;
     }
     if (waitingOnDraft(current)) continue;
-    const snoozeOver = current.snoozeUntil !== null && isoDate(current.snoozeUntil)! <= today;
-    const escalated = (URGENCY_RANK[s.urgency] ?? 0) > (URGENCY_RANK[current.urgency] ?? 0);
-    if (current.status === "DISMISSED" && !snoozeOver && !escalated) {
-      await tx.aiReplenishmentItem.update({ where: { id: current.id }, data });
-      continue;
-    }
     await tx.aiReplenishmentItem.update({
       where: { id: current.id },
       data: { ...data, status: "PENDING", poId: null, snoozeUntil: null, handledBy: null, handledAt: null },
@@ -110,7 +107,32 @@ const include = {
 
 type ItemRow = Prisma.AiReplenishmentItemGetPayload<{ include: typeof include }>;
 
-function present(row: ItemRow) {
+/** The stored calculation with the numbers that move during the day (stock and orders on the way) as they are now. */
+function currentDetails(row: ItemRow, live?: LiveSupply): unknown {
+  if (!live) return row.details;
+  const base = row.details && typeof row.details === "object" && !Array.isArray(row.details) ? row.details as Record<string, unknown> : {};
+  // Without a quantity still to order, the stored calculation no longer describes anything, so it is not carried over.
+  const calculation = live.suggestion ? live.suggestion.details : { target: null, rawNeed: null, reorderPoint: null };
+  return {
+    ...base,
+    ...calculation,
+    stockAvailable: live.stockAvailable,
+    sellableStock: live.sellableStock,
+    onOrder: live.onOrder,
+    incoming: live.incoming,
+    position: live.sellableStock + live.onOrder,
+  };
+}
+
+/**
+ * A suggestion as shown to the owner. With `live`, the quantity, urgency and dates follow the stock and orders as they
+ * are now (a partly ordered product shows only what is still missing); without it the stored values are shown.
+ * The supplier and price stay those of the analysis, which is what an order is checked against.
+ */
+function present(row: ItemRow, hide?: HideRow, live?: LiveSupply) {
+  const suggestion = live ? live.suggestion : null;
+  const qty = live ? suggestion?.suggestedQty ?? 0 : row.suggestedQty;
+  const unitCost = Number(row.unitCost);
   return {
     id: row.id,
     variantId: row.variantId,
@@ -118,22 +140,41 @@ function present(row: ItemRow) {
     productName: row.variant.template?.name ?? row.variant.sku,
     category: row.variant.template?.category?.name ?? null,
     status: row.status,
-    urgency: row.urgency,
-    confidence: row.confidence,
-    suggestedQty: row.suggestedQty,
-    unitCost: Number(row.unitCost),
-    amount: Number(row.amount),
-    orderByDate: isoDate(row.orderByDate),
-    stockoutDate: isoDate(row.stockoutDate),
-    snoozeUntil: isoDate(row.snoozeUntil),
+    urgency: live ? live.severity ?? row.urgency : row.urgency,
+    confidence: live ? suggestion?.confidence ?? row.confidence : row.confidence,
+    suggestedQty: qty,
+    unitCost,
+    amount: live ? Math.round(qty * unitCost * 100) / 100 : Number(row.amount),
+    orderByDate: live ? suggestion?.orderByDate ?? null : isoDate(row.orderByDate),
+    stockoutDate: live ? suggestion?.stockoutDate ?? (live.finding?.metrics.stockoutDate as string | undefined) ?? null : isoDate(row.stockoutDate),
+    /** The day the suggestion shows again while it is hidden; null when it is not hidden. */
+    hiddenUntil: hide?.hiddenUntil ?? null,
+    hideId: hide?.id ?? null,
     supplierId: row.supplier?.id ?? null,
     supplierName: row.supplier?.name ?? null,
     poId: row.po?.id ?? null,
     poCode: row.po?.poCode ?? null,
     poStatus: row.po?.status ?? null,
-    details: row.details,
+    details: currentDetails(row, live),
+    /** The state as it is now; null when it could not be re-evaluated (the stored values are shown). */
+    supply: live ? presentSupply(live) : null,
     updatedAt: row.updatedAt,
   };
+}
+
+type PresentedItem = ReturnType<typeof present>;
+
+/** Whether the product still needs the owner's attention: not covered by stock or orders (stored status when not re-evaluated). */
+const needsAction = (item: PresentedItem) => (item.supply ? item.supply.state !== "COVERED" : item.status === "PENDING");
+
+/** Live values for these products; if they cannot be read the stored ones are shown rather than failing the page. */
+async function liveFor(businessId: string, variantIds: readonly string[]): Promise<Map<string, LiveSupply>> {
+  try {
+    return await loadLiveSupply(businessId, variantIds.map((variantId) => ({ variantId })));
+  } catch (error) {
+    console.error(`Live supply unavailable for business ${businessId}.`, error);
+    return new Map();
+  }
 }
 
 const LIVE_STATUSES = ["PENDING", "ORDERED"];
@@ -155,22 +196,37 @@ function parseRequested(body: Record<string, unknown>): RequestedLine[] {
   return requested;
 }
 
-export interface DraftIssue { id: string; sku: string; level: "error" | "warning"; message: string; status: number }
-interface DraftLine { row: ItemRow; supplierId: string; supplierName: string | null; qty: number; unitPrice: string; leadTime: number }
+/** A line is flagged when the owner orders this many times the suggested quantity or more. */
+export const OVER_SUGGESTION_RATIO = 1.5;
+
+export interface OrderIssue {
+  id: string; sku: string; level: "error" | "warning"; message: string; status: number;
+  /**
+   * OVER_SUGGESTION: far above what is still needed (a warning only). ALREADY_COVERED: the stock and the orders on the
+   * way already cover the need, so ordering again risks overstock; creating needs the owner's confirmation.
+   */
+  code?: "OVER_SUGGESTION" | "ALREADY_COVERED";
+}
+interface OrderLine { row: ItemRow; supplierId: string; supplierName: string | null; qty: number; unitPrice: string; leadTime: number }
 type SupplierReader = { supplierProduct: Pick<Prisma.TransactionClient["supplierProduct"], "findFirst"> };
 
+const needsConfirmation = (issue: OrderIssue) => issue.code === "ALREADY_COVERED";
+const fmtQty = (value: number) => value.toLocaleString("vi-VN", { maximumFractionDigits: 1 });
+
 /**
- * Checks every requested line against the supplier that will receive it. Errors are what creating the draft rejects;
+ * Checks every requested line against the supplier that will receive it. Errors are what creating the order rejects;
  * a different supplier must be ordered from within its own minimum and multiple, while the suggested supplier only warns
- * so the owner can still fine-tune a quantity. Used by both the preview and the real creation so they never disagree.
+ * so the owner can still fine-tune a quantity. The quantity still needed comes from the live stock and orders. Used by
+ * both the preview and the real creation so they never disagree.
  */
-async function resolveDraftLines(db: SupplierReader, businessId: string, rows: ItemRow[], requested: RequestedLine[]) {
-  const lines: DraftLine[] = [];
-  const issues: DraftIssue[] = [];
+async function resolveOrderLines(db: SupplierReader, businessId: string, rows: ItemRow[], requested: RequestedLine[], live: Map<string, LiveSupply>) {
+  const lines: OrderLine[] = [];
+  const issues: OrderIssue[] = [];
   for (const request of requested) {
     const row = rows.find((r) => r.id === request.id)!;
     const sku = row.variant.sku;
-    const add = (level: DraftIssue["level"], message: string, status = 400) => issues.push({ id: row.id, sku, level, message, status });
+    const add = (level: OrderIssue["level"], message: string, status = 400, code?: OrderIssue["code"]) =>
+      issues.push({ id: row.id, sku, level, message, status, ...(code ? { code } : {}) });
     const supplierId = request.supplierId ?? row.supplierId;
     if (!supplierId) { add("error", `Chưa có nhà cung cấp cho ${sku}. Hãy chọn nhà cung cấp trước khi tạo đơn.`); continue; }
     const offer = await db.supplierProduct.findFirst({
@@ -183,25 +239,32 @@ async function resolveDraftLines(db: SupplierReader, businessId: string, rows: I
       add("error", `Giá nhập ${sku} đã thay đổi. Hãy phân tích lại trước khi tạo đơn.`, 409);
       continue;
     }
-    const details = row.details as { leadTimeDays?: number; incoming?: Array<{ overdue?: boolean }> };
+    const details = row.details as { leadTimeDays?: number };
+    const state = live.get(row.variantId);
     const leadTime = sameSupplier ? details.leadTimeDays ?? 3 : offer.leadTimeDays ?? details.leadTimeDays ?? 3;
-    const qty = request.qty ?? row.suggestedQty;
+    // What is still needed now; the quantity of the analysis only when the product could not be re-evaluated.
+    const needed = state ? state.suggestion?.suggestedQty ?? 0 : row.suggestedQty;
+    const qty = request.qty ?? needed;
+    if (qty < 1) { add("error", `${sku}: hàng đang về đã đủ, không còn số lượng gợi ý. Hãy nhập số lượng muốn đặt thêm.`, 409); continue; }
     const minimum = Math.max(1, offer.minOrderQty ?? 1);
     const multiple = Math.max(1, offer.orderMultiple ?? 1);
-    const level: DraftIssue["level"] = sameSupplier ? "warning" : "error";
+    const level: OrderIssue["level"] = sameSupplier ? "warning" : "error";
     if (qty < minimum) add(level, `${sku}: nhà cung cấp yêu cầu đặt tối thiểu ${minimum} sản phẩm.`);
     else if (qty % multiple !== 0) add(level, `${sku}: nhà cung cấp chỉ nhận số lượng theo bội số của ${multiple}.`);
-    if (Number(offer.supplyPrice) === 0) add("warning", `${sku}: giá nhập đang bằng 0; hãy kiểm tra trước khi đặt hàng.`);
-    if (Array.isArray(details.incoming) && details.incoming.some((po) => po?.overdue === true)) {
-      add("warning", `${sku}: có đơn đang về đã quá ngày giao dự kiến.`);
+    if (needed === 0 && state) {
+      add("warning", `${sku}: tồn kho và ${state.onOrder > 0 ? `hàng đang về (${fmtQty(state.onOrder)} sản phẩm)` : "lượng hàng hiện có"} đã đủ cho nhu cầu hiện tại. Đặt thêm có thể gây dư hàng.`, 409, "ALREADY_COVERED");
+    } else if (needed > 0 && qty >= needed * OVER_SUGGESTION_RATIO) {
+      add("warning", `${sku}: bạn đặt ${fmtQty(qty)} sản phẩm, gấp ${fmtQty(qty / needed)} lần mức còn cần (${fmtQty(needed)}). Hãy kiểm tra trước khi đặt.`, 400, "OVER_SUGGESTION");
     }
+    if (Number(offer.supplyPrice) === 0) add("warning", `${sku}: giá nhập đang bằng 0; hãy kiểm tra trước khi đặt hàng.`);
+    if (state?.hasOverdueOrder) add("warning", `${sku}: có đơn đang về đã quá ngày giao dự kiến.`);
     lines.push({ row, supplierId, supplierName: offer.supplier?.name ?? null, qty, unitPrice: offer.supplyPrice.toFixed(2), leadTime });
   }
   return { lines, issues };
 }
 
-function groupBySupplier(lines: DraftLine[]) {
-  const groups = new Map<string, DraftLine[]>();
+function groupBySupplier(lines: OrderLine[]) {
+  const groups = new Map<string, OrderLine[]>();
   for (const line of lines) groups.set(line.supplierId, [...(groups.get(line.supplierId) ?? []), line]);
   return groups;
 }
@@ -223,21 +286,31 @@ async function forecastAvailability(businessId: string) {
 }
 
 export class ReplenishmentService {
+  /**
+   * The products to consider ordering, the ones not hidden first and the ones already covered last. Quantity, urgency
+   * and dates follow the stock and the orders on the way as they are now, so a product that was partly or fully
+   * ordered shows what is still missing. A hidden suggestion is still recalculated and keeps its urgency;
+   * `includeHidden=false` leaves it out.
+   */
   async list(businessId: string, query: Record<string, unknown>) {
-    const status = typeof query.status === "string" && query.status ? query.status : null;
-    if (status && !["PENDING", "ORDERED", "DISMISSED", "RESOLVED"].includes(status)) throw new HttpError(400, "status is invalid.");
-    const [rows, availability] = await Promise.all([
-      prisma.aiReplenishmentItem.findMany({
-        where: { businessId, status: status ? status : { in: LIVE_STATUSES } },
-        include,
-      }),
+    const includeHidden = !["false", "0"].includes(String(query.includeHidden ?? "true"));
+    const today = await businessToday();
+    const [rows, availability, hides] = await Promise.all([
+      prisma.aiReplenishmentItem.findMany({ where: { businessId, status: { in: LIVE_STATUSES } }, include }),
       forecastAvailability(businessId),
+      activeHides(prisma, businessId, today),
     ]);
-    const items = rows
-      .map(present)
-      .sort((a, b) => (URGENCY_RANK[b.urgency] ?? 0) - (URGENCY_RANK[a.urgency] ?? 0) || b.amount - a.amount);
+    const live = await liveFor(businessId, rows.map((row) => row.variantId));
+    const lookup = hideLookup(hides);
+    const rank = (item: PresentedItem) => (!needsAction(item) ? 2 : item.hiddenUntil !== null ? 1 : 0);
+    const all = rows
+      .map((row) => present(row, lookup.forVariant(row.variantId), live.get(row.variantId)))
+      .sort((a, b) => rank(a) - rank(b) ||
+        (URGENCY_RANK[b.urgency] ?? 0) - (URGENCY_RANK[a.urgency] ?? 0) || b.amount - a.amount);
+    const items = includeHidden ? all : all.filter((item) => item.hiddenUntil === null);
 
-    const pending = items.filter((item) => item.status === "PENDING");
+    // Hidden suggestions are left out of the counts, like hidden alerts are on the alerts page; covered ones need nothing.
+    const pending = all.filter((item) => needsAction(item) && item.hiddenUntil === null);
     const byUrgency: Record<string, number> = {};
     for (const item of pending) byUrgency[item.urgency] = (byUrgency[item.urgency] ?? 0) + 1;
     return {
@@ -249,7 +322,9 @@ export class ReplenishmentService {
         pendingCount: pending.length,
         pendingAmount: pending.reduce((sum, item) => sum + item.amount, 0),
         byUrgency,
-        noSupplierCount: pending.filter((item) => !item.supplierId).length,
+        noSupplierCount: pending.filter((item) => !item.supplierId && item.suggestedQty > 0).length,
+        hiddenCount: all.filter((item) => needsAction(item) && item.hiddenUntil !== null).length,
+        coveredCount: all.filter((item) => !needsAction(item)).length,
       },
     };
   }
@@ -283,24 +358,6 @@ export class ReplenishmentService {
     };
   }
 
-  async setStatus(businessId: string, id: string, userId: string, body: Record<string, unknown>) {
-    const status = body.status;
-    if (status !== "DISMISSED" && status !== "PENDING") throw new HttpError(400, "status must be DISMISSED or PENDING.");
-    let snoozeUntil: Date | null = null;
-    if (status === "DISMISSED" && body.snoozeDays !== undefined && body.snoozeDays !== null) {
-      const days = Number(body.snoozeDays);
-      if (!Number.isInteger(days) || days < 1 || days > 365) throw new HttpError(400, "snoozeDays must be between 1 and 365.");
-      snoozeUntil = asDate(addDays(await businessToday(), days));
-    }
-    const result = await prisma.aiReplenishmentItem.updateMany({
-      where: { id, businessId, status: { in: ["PENDING", "DISMISSED"] } },
-      data: { status, snoozeUntil, handledBy: userId, handledAt: new Date() },
-    });
-    if (result.count === 0) throw new HttpError(404, "Suggestion not found or already ordered.");
-    const row = await prisma.aiReplenishmentItem.findUniqueOrThrow({ where: { id }, include });
-    return present(row);
-  }
-
   /** Active suppliers that sell the product of a suggestion, so the owner can order from another one. */
   async suppliers(businessId: string, id: string) {
     const item = await prisma.aiReplenishmentItem.findFirst({ where: { id, businessId }, select: { variantId: true, supplierId: true } });
@@ -325,20 +382,21 @@ export class ReplenishmentService {
     };
   }
 
-  /** Shows what creating the drafts would do, with the same checks, without writing anything. */
-  async previewDraftOrders(businessId: string, body: Record<string, unknown>) {
+  /** Shows what creating the orders would do, with the same checks, without writing anything. */
+  async previewOrders(businessId: string, body: Record<string, unknown>) {
     const requested = parseRequested(body);
     const availability = await forecastAvailability(businessId);
-    if (!availability.ready) throw new HttpError(409, "Dự báo chưa được cập nhật hoặc tạm thời không khả dụng. Hãy phân tích lại trước khi tạo đơn nháp.");
+    if (!availability.ready) throw new HttpError(409, "Dự báo chưa được cập nhật hoặc tạm thời không khả dụng. Hãy phân tích lại trước khi tạo đơn.");
     const today = await businessToday();
     const rows = await prisma.aiReplenishmentItem.findMany({
-      where: { businessId, id: { in: requested.map((r) => r.id) }, status: "PENDING" },
+      where: { businessId, id: { in: requested.map((r) => r.id) }, status: { in: LIVE_STATUSES } },
       include,
     });
     if (rows.length !== requested.length || rows.some((row) => row.runId !== availability.runId)) {
       throw new HttpError(409, "Gợi ý đã cũ hoặc không còn chờ xử lý. Hãy phân tích lại và tải lại trang.");
     }
-    const { lines, issues } = await resolveDraftLines(prisma, businessId, rows, requested);
+    const live = await liveFor(businessId, rows.map((row) => row.variantId));
+    const { lines, issues } = await resolveOrderLines(prisma, businessId, rows, requested, live);
     const groups = [...groupBySupplier(lines)].map(([supplierId, group]) => {
       const items = group.map((line) => ({
         id: line.row.id,
@@ -364,35 +422,50 @@ export class ReplenishmentService {
       issues,
       total: Math.round(groups.reduce((sum, group) => sum + group.total, 0) * 100) / 100,
       canCreate: !issues.some((issue) => issue.level === "error"),
+      /** True when the stock and orders already cover a product; creating then needs `confirmed: true`. */
+      needsConfirmation: issues.some(needsConfirmation),
     };
   }
 
-  /** Creates one draft PO per supplier from the selected suggestions; the owner confirms each draft in Purchases. */
-  async createDraftOrders(businessId: string, authUserId: string, userId: string, body: Record<string, unknown>) {
+  /**
+   * Creates one order per supplier from the selected suggestions, already placed: it counts as goods on the way and
+   * the owner can still edit or cancel it in Purchases until goods are received. Nothing is sent to the supplier.
+   * If the stock and the orders on the way already cover a product, creating needs `confirmed`.
+   */
+  async createOrders(businessId: string, authUserId: string, userId: string, body: Record<string, unknown>) {
     const requested = parseRequested(body);
+    const confirmed = body.confirmed === true;
 
     const availability = await forecastAvailability(businessId);
-    if (!availability.ready) throw new HttpError(409, "Dự báo chưa được cập nhật hoặc tạm thời không khả dụng. Hãy phân tích lại trước khi tạo đơn nháp.");
+    if (!availability.ready) throw new HttpError(409, "Dự báo chưa được cập nhật hoặc tạm thời không khả dụng. Hãy phân tích lại trước khi tạo đơn.");
     const today = await businessToday();
-    return atomic(async (tx) => {
+    const outcome = await atomic(async (tx) => {
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${businessId}), hashtext('ai-insights-persist')) IS NULL AS "locked"`;
       const latestRun = await tx.aiInsightRun.findFirst({ where: { businessId }, orderBy: { startedAt: "desc" } });
       const runSummary = latestRun?.summary as { forecastStatus?: unknown } | null | undefined;
       if (!latestRun || latestRun.id !== availability.runId || latestRun.status !== "SUCCEEDED" ||
           runSummary?.forecastStatus !== "READY" || isoDate(latestRun.dataAsOf) !== addDays(today, -1)) {
-        throw new HttpError(409, "Dự báo đã thay đổi. Hãy tải lại trang trước khi tạo đơn nháp.");
+        throw new HttpError(409, "Dự báo đã thay đổi. Hãy tải lại trang trước khi tạo đơn.");
       }
       const rows = await tx.aiReplenishmentItem.findMany({
-        where: { businessId, id: { in: requested.map((r) => r.id) }, status: "PENDING" },
+        where: { businessId, id: { in: requested.map((r) => r.id) }, status: { in: LIVE_STATUSES } },
         include,
       });
       if (rows.length !== requested.length || rows.some((row) => row.runId !== availability.runId)) {
         throw new HttpError(409, "Gợi ý đã cũ hoặc không còn chờ xử lý. Hãy phân tích lại và tải lại trang.");
       }
 
-      const resolved = await resolveDraftLines(tx, businessId, rows, requested);
+      // Read after the lock, so an order created a moment ago by someone else is already counted as on the way.
+      // Without it the duplicate guard would be blind, so a product that cannot be checked stops the order.
+      const live = await loadLiveSupply(businessId, rows.map((row) => ({ variantId: row.variantId })), { fresh: true });
+      if (rows.some((row) => !live.has(row.variantId))) {
+        throw new HttpError(409, "Chưa kiểm tra được tồn kho và đơn đang về hiện tại. Hãy phân tích lại rồi thử lại.");
+      }
+      const resolved = await resolveOrderLines(tx, businessId, rows, requested, live);
       const blocking = resolved.issues.find((issue) => issue.level === "error");
       if (blocking) throw new HttpError(blocking.status, blocking.message);
+      const covered = resolved.issues.find(needsConfirmation);
+      if (covered && !confirmed) throw new HttpError(409, covered.message);
       const groups = groupBySupplier(resolved.lines);
 
       const created: Array<{ id: string; poCode: string; supplierId: string; lines: number }> = [];
@@ -404,16 +477,21 @@ export class ReplenishmentService {
           orderDate: today,
           expectedDeliveryDate: expected,
           items: group.map((g) => ({ variantId: g.row.variantId, orderedQty: g.qty, unitPrice: g.unitPrice })),
-        }, "DRAFT");
+        }, "ORDERED");
+        // The row only remembers the latest order made from it; whether more is needed is read from the live state.
         const updated = await tx.aiReplenishmentItem.updateMany({
-          where: { businessId, status: "PENDING", runId: latestRun.id, id: { in: group.map((g) => g.row.id) } },
+          where: { businessId, status: { in: LIVE_STATUSES }, runId: latestRun.id, id: { in: group.map((g) => g.row.id) } },
           data: { status: "ORDERED", poId: order.id, handledBy: userId, handledAt: new Date() },
         });
         if (updated.count !== group.length) throw new HttpError(409, "Gợi ý đã thay đổi. Hãy tải lại trang.");
         created.push({ id: order.id, poCode: order.poCode, supplierId, lines: group.length });
       }
+      // The owner acted on these products, so a later alert for them starts out visible.
+      await alertHides.clearForVariants(tx, businessId, rows.map((row) => row.variantId));
       return { orders: created };
     });
+    forgetLiveSupply(businessId);
+    return outcome;
   }
 }
 

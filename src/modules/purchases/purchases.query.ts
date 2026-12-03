@@ -25,6 +25,17 @@ function integer(value: unknown, fallback: number, max: number, name: string) {
   return result;
 }
 
+export const MAX_ORDER_IDS = 20;
+
+/** A comma-separated list of order ids, used to bring forward the orders that were just created. */
+function uuidList(value: unknown, name: string): string[] | undefined {
+  const raw = text(value, name);
+  if (raw === undefined) return undefined;
+  const ids = [...new Set(raw.split(",").map((part) => part.trim()).filter(Boolean))];
+  if (ids.length > MAX_ORDER_IDS) throw new HttpError(400, `${name} can hold at most ${MAX_ORDER_IDS} ids.`);
+  return ids.map((id) => uuid(id, name));
+}
+
 export function filters(query: PurchaseQuery, statuses: readonly string[]) {
   const page = integer(query.page, 1, 1_000_000, "page");
   const pageSize = integer(query.pageSize, 20, 100, "pageSize");
@@ -38,6 +49,7 @@ export function filters(query: PurchaseQuery, statuses: readonly string[]) {
     search: text(query.search, "search"),
     supplierId: query.supplierId === undefined ? undefined : uuid(query.supplierId, "supplierId"),
     poId: query.poId === undefined ? undefined : uuid(query.poId, "poId"),
+    ids: uuidList(query.ids, "ids"),
     dateRange: from || to ? { gte: from, lt: to ? new Date(to.getTime() + 86_400_000) : undefined } : undefined,
   };
 }

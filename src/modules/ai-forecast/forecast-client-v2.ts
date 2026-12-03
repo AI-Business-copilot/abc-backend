@@ -195,3 +195,34 @@ export function toV2Variant(variant: VariantSnapshot, asOf: string, settings: In
     plan: buildPlan(asOf, variant, promotions, closed),
   };
 }
+
+export type PriceResponse =
+  | { status: "UNAVAILABLE"; reason: string }
+  | {
+    status: "OK"; days: 7 | 14 | 28; model: "LIGHTGBM_V2" | "MEAN_28"; selectionReason: SelectionReason; clipped: boolean;
+    levels: Array<{ discount: number; units: number; uplift: number; low: number; high: number }>;
+  };
+
+/** Validates the price-response answer: same request, ascending distinct discounts that include 0, units never falling as the discount deepens. */
+export function parsePriceResponse(value: unknown, requestId: string, asOf: string, days: 7 | 14 | 28): PriceResponse {
+  const body = object(value);
+  if (body.request_id !== requestId || body.as_of !== asOf || body.api_version !== "v2" || body.days !== days) return fail();
+  if (body.status === "UNAVAILABLE") {
+    if (typeof body.reason !== "string") return fail();
+    return { status: "UNAVAILABLE", reason: body.reason };
+  }
+  if (body.status !== "OK" || (body.model !== "LIGHTGBM_V2" && body.model !== "MEAN_28") ||
+      !SELECTION_REASONS.includes(body.selection_reason as SelectionReason) || typeof body.clipped !== "boolean" ||
+      !Array.isArray(body.levels) || body.levels.length < 2 || body.levels.length > 13) return fail();
+  const levels = body.levels.map((entry: unknown) => {
+    const row = object(entry);
+    const discount = nonnegative(row.discount);
+    if (discount > 0.9) return fail();
+    return { discount, units: nonnegative(row.units), uplift: finite(row.uplift), low: nonnegative(row.low), high: nonnegative(row.high) };
+  });
+  for (let index = 1; index < levels.length; index++) {
+    if (levels[index].discount <= levels[index - 1].discount || levels[index].units + EPSILON < levels[index - 1].units) return fail();
+  }
+  if (levels[0].discount !== 0 || levels.some((level) => level.low > level.units + EPSILON || level.high + EPSILON < level.units)) return fail();
+  return { status: "OK", days, model: body.model, selectionReason: body.selection_reason as SelectionReason, clipped: body.clipped, levels };
+}

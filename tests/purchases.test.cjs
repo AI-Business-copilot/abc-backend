@@ -56,6 +56,17 @@ test("list queries scope rows AND counts to business and retain filters", async 
   assert.equal(args.take, 5);
   assert.equal(args.where.OR[2].purchaseOrderItems.some.variant.sku.contains, "SKU");
   assert.deepEqual(calls[1][1].where, args.where);
+  assert.deepEqual(args.orderBy, [{ orderDate: "desc" }, { createdAt: { sort: "desc", nulls: "last" } }, { id: "desc" }]);
+
+  // The orders just created can be fetched by id, so the page can bring them forward.
+  const second = "33333333-3333-4333-8333-333333333333";
+  await service.listOrders(businessId, { ids: `${id}, ${second},${id}` });
+  assert.deepEqual(calls.at(-2)[1].where.id, { in: [id, second] });
+  const many = Array.from({ length: 21 }, (_, index) => `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`).join(",");
+  for (const bad of [{ ids: "nope" }, { ids: many }]) {
+    await assert.rejects(service.listOrders(businessId, bad), (err) => err.statusCode === 400);
+  }
+  calls.length = 2;
   await service.listReceipts(businessId, { poId: id, status: "RECEIVED" });
   assert.equal(calls[2][1].where.poId, id);
   assert.equal(calls[2][1].where.businessId, businessId);

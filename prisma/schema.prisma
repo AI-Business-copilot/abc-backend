@@ -1740,6 +1740,24 @@ model AiReplenishmentItem {
   @@map("ai_replenishment_items")
 }
 
+model AiAlertHide {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId String   @map("business_id") @db.Uuid
+  variantId  String   @map("variant_id") @db.Uuid
+  /// out_of_stock | expiry | excess | declining
+  alertGroup String   @map("alert_group") @db.VarChar(20)
+  /// Only for per-lot alerts (expiry); empty otherwise.
+  lotItemId  String?  @map("lot_item_id") @db.Uuid
+  /// The first day the alert shows again; hidden while today is before it. At most 28 days ahead.
+  hiddenUntil DateTime @map("hidden_until") @db.Date
+  createdBy  String?  @map("created_by") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  // Unique per (business, variant, group, COALESCE(lot item, nil uuid)) through a SQL index.
+  @@index([businessId, hiddenUntil], map: "idx_ai_alert_hides_business")
+  @@map("ai_alert_hides")
+}
+
 model ChannelDailyProductMetric {
   businessId     String   @map("business_id") @db.Uuid
   variantId      String   @map("variant_id") @db.Uuid
