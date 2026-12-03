@@ -37,7 +37,7 @@ export function detectExpirationRisk(snapshot: Snapshot, _settings: InsightSetti
         costPrice: v.costPrice,
       };
 
-      if (lot.daysToExpiry < 0) {
+      if (lot.daysToExpiry <= 0) {
         findings.push({
           ...base,
           severity: "CRITICAL",

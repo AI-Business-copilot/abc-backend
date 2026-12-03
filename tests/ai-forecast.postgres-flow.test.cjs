@@ -65,6 +65,16 @@ test("PostgreSQL and forecast service: analysis to history and draft PO", { skip
       assert.ok(stored.details.drivers.some((driver) => driver.key === "closure"), "the closed range must show up as a driver");
     }
     console.log(`v2 forecast ${stored.model}/${stored.details.selectionReason}, drivers: ${JSON.stringify(stored.details.drivers)}`);
+    // the price table reads one SKU through the real queries and the price-response endpoint
+    const { getPriceResponse } = require("../src/modules/business-data/profit-simulation.service");
+    const curve = await getPriceResponse(businessId, { variantId: variant.id, days: "7" });
+    assert.equal(curve.status, "READY", JSON.stringify(curve));
+    assert.equal(curve.levels[0].discountPercent, 0);
+    assert.ok(curve.levels.length >= 8);
+    for (let index = 1; index < curve.levels.length; index++) assert.ok(curve.levels[index].units >= curve.levels[index - 1].units);
+    assert.ok(curve.levels.at(-1).units > curve.levels[0].units, "a 50% discount must raise expected sales");
+    assert.equal(curve.plannedPromotion, true, "the 20% promotion created above falls inside the period");
+    console.log(`price response ${curve.model}: ${curve.levels.map((l) => `${l.discountPercent}%->${l.units}`).join(" ")}`);
   }
   const history = await forecastHistory(businessId, variant.id);
   const item = history.items.find((row) => row.runId === analysis.runId);

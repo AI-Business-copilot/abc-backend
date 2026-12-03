@@ -191,7 +191,7 @@ export async function inventoryOutlook(businessId: string, query: Record<string,
       summary.forecastStatus === "READY" && date(latest.dataAsOf) === addDays(today, -1));
     const ruleFresh = now.getTime() - latest.finishedAt.getTime() <= STALE_DATA_HOURS * 3_600_000;
     const [insights, suggestions] = await Promise.all([
-      tx.aiInsight.findMany({ where: { businessId, status: { in: ["OPEN", "ACKNOWLEDGED"] } }, select: insightSelect }),
+      tx.aiInsight.findMany({ where: { businessId, status: { not: "RESOLVED" } }, select: insightSelect }),
       tx.aiReplenishmentItem.findMany({
         where: { businessId, OR: [{ status: "PENDING" }, { status: "ORDERED", po: { is: { status: "DRAFT" } } }] },
         select: suggestionSelect,

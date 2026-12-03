@@ -6,7 +6,7 @@ import { detectExpirationRisk } from "./rules/expiration-risk";
 import { detectLowStock } from "./rules/low-stock";
 import { detectOverstock } from "./rules/overstock";
 import { detectSlowMoving } from "./rules/slow-moving";
-import type { Finding, InsightSettings, InsightStatus, Severity, Snapshot } from "./types";
+import type { Finding, InsightSettings, Severity, Snapshot } from "./types";
 
 const SEVERITY_WEIGHT: Record<Severity, number> = { CRITICAL: 100, HIGH: 70, MEDIUM: 40, LOW: 10 };
 const SEVERITY_RANK: Record<Severity, number> = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1 };
@@ -130,27 +130,4 @@ export function analyze(snapshot: Snapshot, settings: InsightSettings): Analysis
     warnings,
     variantsAnalyzed: mature.variants.length,
   };
-}
-
-export interface ExistingInsight {
-  status: string;
-  severity: string;
-  snoozeUntil: Date | string | null;
-}
-
-/**
- * Decides the status of an insight that is detected again.
- * Handled insights stay handled until their snooze ends or the severity gets worse.
- */
-export function nextStatus(existing: ExistingInsight, severity: Severity, today: string): InsightStatus {
-  const current = existing.status as InsightStatus;
-  const escalated = SEVERITY_RANK[severity] > (SEVERITY_RANK[existing.severity as Severity] ?? 0);
-  if (current === "OPEN") return "OPEN";
-  if (current === "RESOLVED") return "OPEN";
-  if (escalated) return "OPEN";
-  if (current === "DISMISSED") {
-    const until = existing.snoozeUntil ? new Date(existing.snoozeUntil).toISOString().slice(0, 10) : null;
-    return until !== null && until <= today ? "OPEN" : "DISMISSED";
-  }
-  return current;
 }

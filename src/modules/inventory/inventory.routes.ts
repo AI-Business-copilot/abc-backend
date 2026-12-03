@@ -80,6 +80,8 @@ router.patch("/audits/:id/apply", requirePermission("inventory.audit.apply"), co
 
 // F08: Lot Tracking & Scrap Management endpoints
 router.get("/lots/expiring", requirePermission("inventory.lot.read"), controller.getExpiringLots.bind(controller));
+// Expired and unsellable lots still in stock. Declared before /lots/:id so "attention" is not read as an id.
+router.get("/lots/attention", requirePermission("inventory.lot.read"), controller.getLotAttention.bind(controller));
 // F07: the lot item a scanned label points at. The code sits on the lot item, so a scan names
 // exactly one audit row. The path is under /lot-items so it cannot be caught by /lots/:id.
 router.get("/lot-items/barcode/:barcode", requirePermission("inventory.read"), controller.getLotItemByBarcode.bind(controller));

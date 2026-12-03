@@ -2,7 +2,11 @@ import { Prisma } from "@prisma/client";
 
 import { HttpError } from "../../shared/http/http-error";
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
-import { addDays } from "../ai-insights/snapshot/build-snapshot";
+import { fetchPriceResponse } from "../ai-forecast/forecast-client";
+import { toV2Variant } from "../ai-forecast/forecast-client-v2";
+import { loadPromotionContext } from "../ai-forecast/forecast-context";
+import { aiInsightsService } from "../ai-insights/ai-insights.service";
+import { addDays, buildSnapshot, businessToday } from "../ai-insights/snapshot/build-snapshot";
 import { SimulationDecimal, analyzeComparison } from "./profit-simulation-analysis";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -283,4 +287,42 @@ export async function simulateProfit(businessId: string, body: unknown) {
     if (body.start !== start) throw new HttpError(400, "Kỳ mô phỏng đã thay đổi. Vui lòng tải lại thông tin SKU.");
     return { variant: { id, sku: variant.sku, name: variant.template.name }, period: { start, end: addDays(start, days - 1), days }, calculatedAt: at, ...result };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+}
+
+/** Discounts offered in the price table. The model was trained on promotions of 10% to 50%, so smaller cuts are not estimated. */
+export const PRICE_RESPONSE_DISCOUNTS = [0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5];
+const round1 = (value: number) => Math.round(value * 10) / 10;
+
+/**
+ * How many units this SKU is expected to sell over the next `days` days at each discount.
+ * Needs a fresh forecast run (so that yesterday's sales are in the metrics) and the v2 forecast service.
+ */
+export async function getPriceResponse(businessId: string, query: Record<string, unknown>) {
+  const id = variantId(query.variantId);
+  const days = horizon(Number(query.days));
+  const today = await businessToday();
+  const [latest, forecast] = await Promise.all([
+    prisma.aiInsightRun.findFirst({ where: { businessId }, orderBy: [{ startedAt: "desc" }, { id: "desc" }],
+      select: { id: true, status: true, dataAsOf: true, finishedAt: true, summary: true } }),
+    prisma.aiForecast.findUnique({ where: { businessId_variantId: { businessId, variantId: id } },
+      select: { runId: true, asOf: true, status: true, model: true, confidence: true, result: true, updatedAt: true } }),
+  ]);
+  const ready = simulationForecast(today, latest, forecast);
+  if (ready.status !== "READY") return { status: "UNAVAILABLE" as const, reason: ready.reason };
+
+  const snapshot = await buildSnapshot(businessId, today, { variantId: id });
+  const variant = snapshot.variants[0];
+  if (!variant) throw new HttpError(404, "Không tìm thấy SKU trong cửa hàng.");
+  const [settings, promotions] = await Promise.all([aiInsightsService.getSettings(businessId), loadPromotionContext(businessId, snapshot.asOf)]);
+  const payload = toV2Variant(variant, snapshot.asOf, settings, promotions);
+  const answer = await fetchPriceResponse(payload, snapshot.asOf, days, PRICE_RESPONSE_DISCOUNTS);
+  if (answer.status !== "OK") return { status: "UNAVAILABLE" as const, reason: "Chưa đủ dữ liệu bán ổn định để ước lượng theo mức giảm giá." };
+  return {
+    status: "READY" as const, start: addDays(today, 1), days, model: answer.model, selectionReason: answer.selectionReason, clipped: answer.clipped,
+    plannedPromotion: payload.plan.slice(1, 1 + days).some((day) => day.discount > 0),
+    levels: answer.levels.map((level) => ({
+      discountPercent: Math.round(level.discount * 100), units: round1(level.units), upliftPercent: Math.round(level.uplift * 100),
+      low: round1(level.low), high: round1(level.high),
+    })),
+  };
 }
