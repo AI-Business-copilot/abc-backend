@@ -223,6 +223,24 @@ test("lists that hold no stock-risk alerts are still ordered and paged by the da
   assert.equal(result.items[0].supply, null);
 });
 
+test("all=true answers with every active alert in screen order, so the screen can filter by itself", async () => {
+  hides = [hideRow({ variantId: "hidden-1" })];
+  activeInsights = [insightRow("hidden-1"), insightRow("a"), { ...insightRow("b"), type: "OVERSTOCK" }, insightRow("c")];
+  const all = await aiInsightsService.list(BUSINESS, { all: "true" });
+  assert.equal(all.truncated, false);
+  assert.equal(all.total, 4);
+  assert.deepEqual(all.items.map((item) => item.id), ["a", "b", "c", "hidden-1"]);
+  assert.equal(all.items[3].hiddenUntil, "2026-12-10");
+  assert.equal(all.items[1].supply, null);
+});
+
+test("all=true sends only the total once there are too many alerts, so the screen pages on the server", async () => {
+  hides = [];
+  activeInsights = Array.from({ length: 501 }, (_, index) => insightRow(`row-${index}`));
+  const all = await aiInsightsService.list(BUSINESS, { all: "1" });
+  assert.deepEqual([all.truncated, all.total, all.items.length], [true, 501, 0]);
+});
+
 test("the summary counts only alerts not hidden and reports the hidden ones apart", async () => {
   hides = [hideRow()];
   groups = {

@@ -108,7 +108,7 @@ test("closed ranges are validated and sorted", () => {
   assert.deepEqual(ok.forecast.closedRanges.map((range) => range.from), ["2026-02-10", "2026-02-20"]);
   assert.equal(ok.forecast.closedRanges[1].note, "Nghỉ");
   assert.deepEqual(resolveSettings({}).forecast.closedRanges, []);
-  const invalid = (ranges) => assert.throws(() => resolveSettings({ forecast: { closedRanges: ranges } }), /closed range|closedRanges|overlap/i);
+  const invalid = (ranges) => assert.throws(() => resolveSettings({ forecast: { closedRanges: ranges } }), /đợt nghỉ|ngày nghỉ/i);
   invalid([{ from: "2026-02-12", to: "2026-02-10" }]);
   invalid([{ from: "2026-02-30", to: "2026-03-01" }]);
   invalid([{ from: "2026-02-10", to: "2026-02-15" }, { from: "2026-02-15", to: "2026-02-18" }]);

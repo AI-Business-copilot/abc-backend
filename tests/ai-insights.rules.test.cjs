@@ -169,9 +169,9 @@ test("scoring ranks by severity then value, and fingerprints are stable", () => 
 test("settings: defaults merge, out-of-range and inconsistent values are rejected", () => {
   assert.equal(resolveSettings({ overstock: { thresholdDays: 90 } }).overstock.thresholdDays, 90);
   assert.equal(resolveSettings({}).declining.periodDays, 14);
-  assert.throws(() => resolveSettings({ minHistoryDays: 0 }), /minHistoryDays/);
-  assert.throws(() => resolveSettings({ declining: { periodDays: "7" } }), /periodDays/);
-  assert.throws(() => resolveSettings({ declining: { mediumPct: 60, highPct: 40 } }), /highPct/);
-  assert.throws(() => resolveSettings({ overstock: { thresholdDays: 30, targetDays: 45 } }), /targetDays/);
-  assert.throws(() => resolveSettings([]), /object/);
+  assert.throws(() => resolveSettings({ minHistoryDays: 0 }), /bán tối thiểu để đánh giá/);
+  assert.throws(() => resolveSettings({ declining: { periodDays: "7" } }), /Độ dài mỗi kỳ/);
+  assert.throws(() => resolveSettings({ declining: { mediumPct: 60, highPct: 40 } }), /“Cao”/);
+  assert.throws(() => resolveSettings({ overstock: { thresholdDays: 30, targetDays: 45 } }), /Mức tồn hợp lý/);
+  assert.throws(() => resolveSettings([]), /không hợp lệ/);
 });

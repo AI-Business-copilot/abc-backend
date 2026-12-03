@@ -105,6 +105,20 @@ async function readLiveSupply(
 const num = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : null);
 const text = (value: unknown) => (typeof value === "string" ? value : null);
 
+// The numbers behind a suggested quantity that an owner can read; model names and formulas stay inside.
+const CALCULATION_NUMBERS = [
+  "dailyRate", "forecast14", "leadTimeDays", "reviewPeriodDays", "protectionDays", "safetyStock", "unsellableLotUnits",
+  "sellableStock", "onOrder", "position", "reorderPoint", "target", "rawNeed", "minOrderQty", "orderMultiple",
+] as const;
+const CALCULATION_TEXT = ["leadTimeSource", "safetyStockSource"] as const;
+
+function presentCalculation(details: Record<string, unknown>) {
+  const result: Record<string, number | string> = {};
+  for (const key of CALCULATION_NUMBERS) { const value = num(details[key]); if (value !== null) result[key] = value; }
+  for (const key of CALCULATION_TEXT) { const value = text(details[key]); if (value !== null) result[key] = value; }
+  return result;
+}
+
 /** What the screens receive: the live state in plain terms, without internal rule fields. */
 export function presentSupply(live: LiveSupply) {
   const metrics = (live.finding?.metrics ?? {}) as Record<string, unknown>;
@@ -148,6 +162,7 @@ export function presentSupply(live: LiveSupply) {
       position: num(details.position),
       reorderPoint: num(details.reorderPoint),
       rawNeed: num(details.rawNeed),
+      calculation: presentCalculation(details),
     },
   };
 }

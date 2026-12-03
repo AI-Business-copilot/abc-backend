@@ -72,6 +72,22 @@ test("an order that arrives in time but leaves the need partly open shows only w
   assert.equal(live.finding.severity, night.finding.severity);
 });
 
+test("the screens get the numbers behind a suggested quantity, without model names or formulas", () => {
+  const v = variant({ incoming: [order(10, 2)], lots: [] });
+  const view = liveSupply.presentSupply({ ...evaluateSupply(v, TODAY, DEFAULT_SETTINGS), today: TODAY, evaluatedAt: "now", forecastAsOf: "2026-12-02" });
+  const { calculation } = view.suggestion;
+  assert.equal(calculation.dailyRate, 3);
+  assert.equal(calculation.leadTimeDays, 5);
+  assert.equal(calculation.leadTimeSource, "SUPPLIER");
+  assert.equal(calculation.reviewPeriodDays, 7);
+  assert.equal(calculation.protectionDays, 12);
+  assert.equal(calculation.onOrder, 10);
+  assert.equal(calculation.position, view.sellableStock + 10);
+  assert.equal(typeof calculation.safetyStockSource, "string");
+  for (const hidden of ["model", "modelVersion", "datasetKind", "formula", "incoming", "noSupplier"]) assert.equal(hidden in calculation, false, hidden);
+  assert.equal(liveSupply.presentSupply({ ...evaluateSupply(variant({ stockAvailable: 500 }), TODAY, DEFAULT_SETTINGS), today: TODAY, evaluatedAt: "now", forecastAsOf: null }).suggestion, null);
+});
+
 test("an order that arrives after the product runs out is late, even though the quantity is enough", () => {
   const live = evaluateSupply(variant({ incoming: [order(40, 10)] }), TODAY, DEFAULT_SETTINGS);
   assert.equal(live.state, "ORDER_LATE");
