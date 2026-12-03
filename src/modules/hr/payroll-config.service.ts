@@ -128,6 +128,9 @@ export class PayrollConfigService {
     ]);
     if (holidayCount !== paidHolidayIds.length) throw new HttpError(400, "Ngay le chon khong hop le.");
     if (employeeCount !== employeeIds.length) throw new HttpError(400, "Nhan vien chon khong hop le.");
+    if (!applyToAll && employeeIds.length === 0) {
+      throw new HttpError(400, "Chon it nhat mot nhan vien ap dung.");
+    }
     const setting = await prisma.$transaction(async (tx) => {
       const row = await tx.payrollSetting.upsert({
         where: { businessId },

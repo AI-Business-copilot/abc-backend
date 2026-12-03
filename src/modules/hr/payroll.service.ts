@@ -130,7 +130,10 @@ export class PayrollService {
         : calculateCommission(template, commissionBase, base);
 
       const selectedAllowances = ((salary?.allowanceIds as string[] | undefined) ?? [])
-        .map((itemId) => allowancesById.get(itemId)).filter((item): item is NonNullable<typeof item> => Boolean(item));
+        .map((itemId) => allowancesById.get(itemId))
+        .filter((item): item is NonNullable<typeof item> => Boolean(item))
+        // Chinh sach da ngung ap dung thi khong duoc cong vao luong, ke ca khi con trong cau hinh cu.
+        .filter((item) => item.isActive);
       const allowanceAmount = sum(selectedAllowances.map((item) =>
         item.amountType === "PERCENT" ? base.mul(dec(item.amount)).div(100)
           : item.applyMode === "PER_DAY" ? dec(item.amount).mul(effectiveDays) : dec(item.amount),
@@ -146,7 +149,9 @@ export class PayrollService {
         return amount.mul(multiplier);
       }));
       const fixedDeductions = ((salary?.deductionIds as string[] | undefined) ?? [])
-        .map((itemId) => deductionsById.get(itemId)).filter((item): item is NonNullable<typeof item> => Boolean(item))
+        .map((itemId) => deductionsById.get(itemId))
+        .filter((item): item is NonNullable<typeof item> => Boolean(item))
+        .filter((item) => item.isActive)
         .filter((item) => item.reasonType === "FIXED");
       const fixedAmount = sum(fixedDeductions.map((item) =>
         item.amountType === "PERCENT" ? base.mul(dec(item.amount)).div(100) : dec(item.amount),
@@ -154,6 +159,7 @@ export class PayrollService {
       const attendanceDeductions = ((salary?.deductionIds as string[] | undefined) ?? [])
         .map((itemId) => deductionsById.get(itemId))
         .filter((item): item is NonNullable<typeof item> => Boolean(item))
+        .filter((item) => item.isActive)
         .filter((item) => item.reasonType === "LATE" || item.reasonType === "EARLY")
         .flatMap((deduction) => employeeAttendance
           .filter((record) => record.checkOutAt !== null)
