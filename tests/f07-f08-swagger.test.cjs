@@ -21,6 +21,7 @@ const isF07F08 = (routePath) =>
   /^\/lots\/\{[^}]+\}$/.test(routePath) ||
   routePath.endsWith("/quarantine") ||
   routePath.endsWith("/shelf") ||
+  routePath.endsWith("/scrap-task") ||
   routePath.startsWith("/shelves") ||
   routePath.startsWith("/scrap-orders") ||
   routePath === "/scrap-statistics" ||

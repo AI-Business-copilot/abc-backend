@@ -3,6 +3,7 @@ import type { Request, Response } from "express";
 import { inventoryService, auditService } from "./inventory.service";
 import { LotService } from "./services/lot.service";
 import { ScrapService } from "./services/scrap.service";
+import { scrapTaskService } from "./services/scrap-task.service";
 import { ScrapImageService } from "./services/scrap-image.service";
 import { AuditImageService } from "./services/audit-image.service";
 import { LotStatusService } from "./services/lot-status.service";
@@ -604,6 +605,37 @@ export class InventoryController {
         businessId,
         String(req.params.itemId),
         req.body ?? {},
+      );
+      return res.json(result);
+    } catch (err: any) {
+      return fail(res, err);
+    }
+  }
+
+  /** Owner only: hands an expired lot to one employee, who then files the scrap order. */
+  async assignScrapTask(req: Request, res: Response) {
+    try {
+      const businessId = String(res.locals.businessId || "");
+      const result = await scrapTaskService.assignScrapTask(
+        businessId,
+        actorOf(res),
+        // The lot item is named by the path; the body only carries who it is given to.
+        { ...(req.body ?? {}), lotItemId: String(req.params.itemId) },
+      );
+      return res.json(result);
+    } catch (err: any) {
+      return fail(res, err);
+    }
+  }
+
+  /** Owner only: takes the task back, so any employee may file the order again. */
+  async unassignScrapTask(req: Request, res: Response) {
+    try {
+      const businessId = String(res.locals.businessId || "");
+      const result = await scrapTaskService.unassignScrapTask(
+        businessId,
+        actorOf(res),
+        String(req.params.itemId),
       );
       return res.json(result);
     } catch (err: any) {

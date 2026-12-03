@@ -42,6 +42,10 @@ interface LotItemRow {
   shelfCell: LotItemShelfCell | null;
   inventoryBalances: Array<{ quantityOnHand: number; damagedQuantity: number }>;
   scrapOrders: Array<{ id: string; scrapCode: string; status: string }>;
+  /** The employee the Owner handed the lot over to, when the lot carries a task. */
+  scrapAssignedToUserId: string | null;
+  scrapAssignedAt: Date | null;
+  scrapAssignedToUser: { id: string; fullName: string } | null;
 }
 
 /** One variant inside a batch, with the status calculated for today. */
@@ -75,6 +79,15 @@ export interface LotItemWithStatus {
    * rejected or cancelled order is settled, so any staff member can file a fresh order.
    */
   scrapOrderBlocksNew: boolean;
+  /**
+   * The employee the Owner handed this lot over to, or null when nobody was given the lot.
+   * A lot with a task is reserved for that employee: only they file the scrap order.
+   */
+  scrapTask: {
+    assignedToUserId: string;
+    assignedToUserName: string;
+    assignedAt: string | null;
+  } | null;
 }
 
 /** A batch header together with every variant it contains. */
@@ -188,6 +201,14 @@ export class LotService {
       // Only a PENDING order blocks a new one. A rejected or cancelled order is settled, so
       // the lot stays quarantined and any staff member can file a fresh order.
       scrapOrderBlocksNew: scrapOrder?.status === "PENDING",
+      // The task the Owner put on this lot, or null when nobody was given the lot.
+      scrapTask: item.scrapAssignedToUserId
+        ? {
+            assignedToUserId: item.scrapAssignedToUserId,
+            assignedToUserName: item.scrapAssignedToUser?.fullName ?? "",
+            assignedAt: item.scrapAssignedAt?.toISOString() ?? null,
+          }
+        : null,
     };
   }
 
@@ -222,6 +243,10 @@ export class LotService {
         orderBy: { createdAt: "desc" },
         take: 1,
       },
+      // The task the Owner put on this lot: the employee who files the scrap order.
+      scrapAssignedToUserId: true,
+      scrapAssignedAt: true,
+      scrapAssignedToUser: { select: { id: true, fullName: true } },
     } satisfies Prisma.ProductLotItemSelect;
   }
 
