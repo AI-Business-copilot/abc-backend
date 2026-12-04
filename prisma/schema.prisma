@@ -665,6 +665,7 @@ model ProductLotItem {
   aiInsights           AiInsight[]           @relation("ai_insights_lot_item_id")
   promotionTargets     PromotionTarget[]     @relation("promotion_targets_lot_item_id")
 
+  @@unique([businessId, id], map: "uq_product_lot_items_tenant_id")
   @@unique([businessId, lotId, variantId], map: "uq_product_lot_item")
   @@unique([businessId, barcode], map: "uq_product_lot_item_barcode")
   @@index([businessId, status], map: "idx_product_lot_items_business_status")

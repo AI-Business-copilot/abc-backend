@@ -1,3 +1,4 @@
+import ExcelJS from "exceljs";
 import { Prisma } from "@prisma/client";
 
 import { HttpError } from "../../shared/http/http-error";
@@ -6,6 +7,41 @@ import { scheduleEndDate } from "./attendance-calculations";
 import {
   boolean, date, id, integer, isoDate, money, numberArray, oneOf, stringArray, text, time,
 } from "./hr.input";
+
+type ImportKind = "shifts" | "holidays" | "schedules";
+type ImportError = { row: number; message: string };
+
+const normalize = (value: string) =>
+  value.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").trim();
+
+/** Thu trong tuan theo getUTCDay(): 0 la Chu nhat. */
+const weekdayAliases: Record<string, number> = {
+  cn: 0, "chu nhat": 0, sun: 0, sunday: 0,
+  t2: 1, "thu 2": 1, "thu hai": 1, mon: 1, monday: 1,
+  t3: 2, "thu 3": 2, "thu ba": 2, tue: 2, tuesday: 2,
+  t4: 3, "thu 4": 3, "thu tu": 3, wed: 3, wednesday: 3,
+  t5: 4, "thu 5": 4, "thu nam": 4, thursday: 4,
+  t6: 5, "thu 6": 5, "thu sau": 5, fri: 5, friday: 5,
+  t7: 6, "thu 7": 6, "thu bay": 6, sat: 6, saturday: 6,
+};
+
+function splitList(value: string): string[] {
+  return value.split(/[,;\n]+/).map((item) => item.trim()).filter(Boolean);
+}
+
+function cellText(row: ExcelJS.Row, column: number | undefined): string {
+  if (!column) return "";
+  const value = row.getCell(column).value;
+  if (value === null || value === undefined) return "";
+  if (value instanceof Date) return value.toISOString().slice(0, 10);
+  if (typeof value === "object") {
+    if ("richText" in value) return value.richText.map((part) => part.text).join("").trim();
+    if ("text" in value) return String(value.text).trim();
+    if ("result" in value && value.result !== undefined && value.result !== null) return String(value.result).trim();
+    return "";
+  }
+  return String(value).trim();
+}
 
 function shiftHours(startTime: string, endTime: string) {
   const [startHour, startMinute] = startTime.split(":").map(Number);
@@ -268,7 +304,8 @@ export class AttendanceService {
   }
 
   // === Import Excel ===
-  private async readImportSheet(file: Express.Multer.File) {
+  private async readImportSheet(file: Express.Multer.File, kind: ImportKind = "shifts") {
+    const noun = { shifts: "ca lam viec", holidays: "ngay le", schedules: "lich lam viec" }[kind];
     const workbook = new ExcelJS.Workbook();
     try {
       await workbook.xlsx.load(file.buffer as unknown as Parameters<typeof workbook.xlsx.load>[0]);
@@ -276,8 +313,8 @@ export class AttendanceService {
       throw new HttpError(400, "Khong doc duoc file. Hay dung mau Excel .xlsx.");
     }
     const sheet = workbook.worksheets[0];
-    if (!sheet || sheet.rowCount < 2) throw new HttpError(400, "File can co tieu de o dong dau va it nhat mot dong du lieu.");
-    if (sheet.rowCount > 1001) throw new HttpError(400, "Moi file toi da 1000 dong du lieu.");
+    if (!sheet || sheet.rowCount < 2) throw new HttpError(400, `File can co tieu de o dong dau va it nhat mot ${noun}.`);
+    if (sheet.rowCount > 1001) throw new HttpError(400, `Moi file toi da 1000 ${noun}.`);
     const headers = Array.from(
       { length: Math.max(sheet.columnCount, 8) },
       (_, index) => normalize(cellText(sheet.getRow(1), index + 1)),

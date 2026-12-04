@@ -533,6 +533,7 @@ export class LotService {
        * still work on. Without it, every lot is returned.
        */
       actor?: LotVisibilityActor;
+      /**
        * Open the list on this lot item. With groupBy "product" the status is taken from the lot
        * itself, whatever status was asked for, and the page is the one that holds its product.
        */

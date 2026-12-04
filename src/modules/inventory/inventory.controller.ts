@@ -559,6 +559,8 @@ export class InventoryController {
         focusLotItemId: UUID_PATTERN.test(focus) ? focus : undefined,
         skip: Math.max(0, Number(req.query.skip) || 0),
         take: Math.min(100, Math.max(1, Number(req.query.take) || 20)),
+        // Without an actor the list is not narrowed down.
+        actor: scopeAll ? undefined : actorOf(res),
       });
       return res.json(result);
     } catch (err: any) {
@@ -573,8 +575,6 @@ export class InventoryController {
       const result = await lotService.getLotAttention(businessId, {
         skip: Math.max(0, Number(req.query.skip) || 0),
         take: Math.min(100, Math.max(1, Number(req.query.take) || 20)),
-        // Without an actor the list is not narrowed down.
-        actor: scopeAll ? undefined : actorOf(res),
       });
       return res.json(result);
     } catch (err: any) {
