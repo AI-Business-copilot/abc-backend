@@ -47,6 +47,9 @@ const resetState = () => {
       quarantineQty: 3,
       // The code printed on the label of this lot item.
       barcode: "LI-2026-00001",
+      // The employee the Owner handed the lot over to. Null when nobody was given the lot.
+      scrapAssignedToUserId: null,
+      scrapAssignedAt: null,
       // The lot is expired, so it can be scrapped: F08 only scraps goods that cannot be sold.
       expirationDate: new Date("2020-01-01T00:00:00Z"),
       variant: { id: VARIANT, costPrice: new Prisma.Decimal("10"), isLockedForAudit: false },
@@ -91,6 +94,8 @@ const resetState = () => {
     sourceGroups: [],
     lossAggregate: { _sum: { totalLossValue: null } },
     variantLock: { isLockedForAudit: false },
+    // The membership of the employee the Owner hands a lot over to.
+    membership: { role: { code: "STAFF" } },
   };
 };
 
@@ -147,7 +152,15 @@ const db = {
     },
     update: async (args) => {
       calls.push(["lotItemUpdate", args]);
+      // The row really changes, so a later call sees what an earlier one wrote.
+      Object.assign(state.lotItem, args?.data ?? {});
       return state.lotItem;
+    },
+  },
+  businessMembership: {
+    findFirst: async (args) => {
+      calls.push(["membershipFindFirst", args]);
+      return state.membership;
     },
   },
   inventoryBalance: {
@@ -214,6 +227,7 @@ require.cache[storagePath] = {
 
 const { ScrapService, REJECTION_REASON_CODES } = require("../src/modules/inventory/services/scrap.service.ts");
 const { ScrapImageService, MAX_IMAGES_PER_ORDER } = require("../src/modules/inventory/services/scrap-image.service.ts");
+const { scrapTaskService } = require("../src/modules/inventory/services/scrap-task.service.ts");
 const { assertOwner, assertStaff, assertUuid } = require("../src/modules/inventory/services/scrap-access.ts");
 
 const service = new ScrapService();
@@ -592,4 +606,95 @@ test("a SKU locked for a stock audit cannot be quarantined, scrapped or have a s
     409,
   );
   assert.equal(uploads.length, 0, "no photo is uploaded for a locked SKU");
+});
+
+test("a lot the Owner handed to one employee is reserved for that employee", async () => {
+  state.lotItem = { ...state.lotItem, scrapAssignedToUserId: STAFF };
+
+  // Another employee cannot file the order for a lot that was given away.
+  await rejects(
+    () => service.createScrapOrder(BUSINESS, { userId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", role: "STAFF" }, { lotItemId: LOT_ITEM, ...dossier }, [{ buffer: jpeg }]),
+    403,
+  );
+  assert.equal(calls.some(([key]) => key === "orderCreate"), false, "no order is created");
+
+  // The employee the lot was given to files it, and the task is done afterwards.
+  state.lastScrapCode = { scrapCode: "SCRAP-2026-00001" };
+  await service.createScrapOrder(BUSINESS, staffActor, { lotItemId: LOT_ITEM, ...dossier }, [{ buffer: jpeg }]);
+  const quarantine = call("lotItemUpdate")[1].data;
+  assert.equal(quarantine.scrapAssignedToUserId, null, "the task is cleared when the order exists");
+});
+
+test("a lot nobody was given can still be scrapped by any employee", async () => {
+  state.lotItem = { ...state.lotItem, scrapAssignedToUserId: null };
+  state.lastScrapCode = { scrapCode: "SCRAP-2026-00001" };
+
+  await service.createScrapOrder(
+    BUSINESS,
+    { userId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", role: "STAFF" },
+    { lotItemId: LOT_ITEM, ...dossier },
+    [{ buffer: jpeg }],
+  );
+  assert.equal(calls.some(([key]) => key === "orderCreate"), true, "the order is created");
+});
+
+test("only the Owner can hand a lot over, and only to an employee", async () => {
+  // A staff member cannot put the lot on someone's desk.
+  await rejects(
+    () => scrapTaskService.assignScrapTask(BUSINESS, staffActor, { lotItemId: LOT_ITEM, assignedToUserId: STAFF }),
+    403,
+  );
+
+  // No employee chosen.
+  await rejects(
+    () => scrapTaskService.assignScrapTask(BUSINESS, ownerActor, { lotItemId: LOT_ITEM, assignedToUserId: "" }),
+    400,
+  );
+
+  // The Owner settles the order himself, so he is never the one who files it.
+  state.membership = { role: { code: "OWNER" } };
+  await rejects(
+    () => scrapTaskService.assignScrapTask(BUSINESS, ownerActor, { lotItemId: LOT_ITEM, assignedToUserId: OWNER }),
+    400,
+  );
+});
+
+test("the Owner hands an expired lot over to an employee", async () => {
+  const task = await scrapTaskService.assignScrapTask(BUSINESS, ownerActor, {
+    lotItemId: LOT_ITEM,
+    assignedToUserId: STAFF,
+  });
+
+  const data = call("lotItemUpdate")[1].data;
+  assert.equal(data.scrapAssignedToUserId, STAFF);
+  assert.equal(data.scrapAssignedBy, OWNER);
+  assert.ok(data.scrapAssignedAt instanceof Date);
+  assert.equal(task.assignedToUserId, STAFF);
+
+  // The Owner takes the task back, so any employee may file the order again.
+  await scrapTaskService.unassignScrapTask(BUSINESS, ownerActor, LOT_ITEM);
+  const removed = calls.filter(([key]) => key === "lotItemUpdate").pop()[1].data;
+  assert.equal(removed.scrapAssignedToUserId, null);
+  assert.equal(removed.scrapAssignedBy, null);
+  assert.equal(removed.scrapAssignedAt, null);
+});
+
+test("a lot that still has shelf life is not handed over", async () => {
+  state.lotItem = { ...state.lotItem, expirationDate: new Date("2027-01-01T00:00:00Z") };
+
+  await rejects(
+    () => scrapTaskService.assignScrapTask(BUSINESS, ownerActor, { lotItemId: LOT_ITEM, assignedToUserId: STAFF }),
+    409,
+  );
+  assert.equal(calls.some(([key]) => key === "lotItemUpdate"), false, "no task is written");
+});
+
+test("a lot that already has an order waiting for review is not handed over", async () => {
+  state.existingScrapOrder = { scrapCode: "SCRAP-TEST", status: "PENDING" };
+
+  await rejects(
+    () => scrapTaskService.assignScrapTask(BUSINESS, ownerActor, { lotItemId: LOT_ITEM, assignedToUserId: STAFF }),
+    409,
+  );
+  assert.equal(calls.some(([key]) => key === "lotItemUpdate"), false, "no task is written");
 });

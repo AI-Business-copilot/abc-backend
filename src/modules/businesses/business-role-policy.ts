@@ -13,6 +13,7 @@ export const RESERVED_BUSINESS_ROLE_PERMISSION_CODES = new Set([
   "inventory.audit.apply",
   "inventory.audit.approve",
   "inventory.scrap.approve",
+  "inventory.scrap.assign",
 ]);
 
 export function isAssignableBusinessPermission(permission: { code: string; scope: string }) {

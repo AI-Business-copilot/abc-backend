@@ -26,6 +26,15 @@ export interface LotItemShelfCell {
   shelf: { id: string; code: string; name: string | null };
 }
 
+/**
+ * The employee asking for the lot list. The list is narrowed down to the lots this person may
+ * still work on, so a lot that belongs to a colleague does not show up in their list.
+ */
+export interface LotVisibilityActor {
+  userId: string;
+  role: string;
+}
+
 /** Raw row shape shared by every query that returns a lot item with its status inputs. */
 interface LotItemRow {
   id: string;
@@ -41,7 +50,11 @@ interface LotItemRow {
   variant: LotItemVariant;
   shelfCell: LotItemShelfCell | null;
   inventoryBalances: Array<{ quantityOnHand: number; damagedQuantity: number }>;
-  scrapOrders: Array<{ id: string; scrapCode: string; status: string }>;
+  scrapOrders: Array<{ id: string; scrapCode: string; status: string; createdBy: string }>;
+  /** The employee the Owner handed the lot over to, when the lot carries a task. */
+  scrapAssignedToUserId: string | null;
+  scrapAssignedAt: Date | null;
+  scrapAssignedToUser: { id: string; fullName: string } | null;
 }
 
 /** One variant inside a batch, with the status calculated for today. */
@@ -69,12 +82,21 @@ export interface LotItemWithStatus {
    * The scrap order already raised for this lot item, in any status. It is the audit trail and
    * the link the staff need, so it always points at the newest order.
    */
-  scrapOrder: { id: string; scrapCode: string; status: string } | null;
+  scrapOrder: { id: string; scrapCode: string; status: string; createdBy: string } | null;
   /**
    * True when the newest scrap order still blocks a new one. Only a PENDING order does: a
    * rejected or cancelled order is settled, so any staff member can file a fresh order.
    */
   scrapOrderBlocksNew: boolean;
+  /**
+   * The employee the Owner handed this lot over to, or null when nobody was given the lot.
+   * A lot with a task is reserved for that employee: only they file the scrap order.
+   */
+  scrapTask: {
+    assignedToUserId: string;
+    assignedToUserName: string;
+    assignedAt: string | null;
+  } | null;
 }
 
 /** A batch header together with every variant it contains. */
@@ -231,6 +253,14 @@ export class LotService {
       // Only a PENDING order blocks a new one. A rejected or cancelled order is settled, so
       // the lot stays quarantined and any staff member can file a fresh order.
       scrapOrderBlocksNew: scrapOrder?.status === "PENDING",
+      // The task the Owner put on this lot, or null when nobody was given the lot.
+      scrapTask: item.scrapAssignedToUserId
+        ? {
+            assignedToUserId: item.scrapAssignedToUserId,
+            assignedToUserName: item.scrapAssignedToUser?.fullName ?? "",
+            assignedAt: item.scrapAssignedAt?.toISOString() ?? null,
+          }
+        : null,
     };
   }
 
@@ -259,12 +289,17 @@ export class LotService {
       },
       inventoryBalances: { select: { quantityOnHand: true, damagedQuantity: true } },
       // The newest scrap order of the lot, in any status: it is the audit trail, and only a
-      // PENDING one blocks a new order.
+      // PENDING one blocks a new order. `createdBy` tells who filed it, so the list can hide
+      // the lots that are waiting on somebody else.
       scrapOrders: {
-        select: { id: true, scrapCode: true, status: true },
+        select: { id: true, scrapCode: true, status: true, createdBy: true },
         orderBy: { createdAt: "desc" },
         take: 1,
       },
+      // The task the Owner put on this lot: the employee who files the scrap order.
+      scrapAssignedToUserId: true,
+      scrapAssignedAt: true,
+      scrapAssignedToUser: { select: { id: true, fullName: true } },
     } satisfies Prisma.ProductLotItemSelect;
   }
 
@@ -453,6 +488,32 @@ export class LotService {
   }
 
   /**
+   * The lots one employee may still work on.
+   *
+   * A lot that was handed to somebody else, or that is waiting for the decision of another
+   * employee, is not that employee's business: it is hidden from the list so nobody starts a
+   * second order for the same goods. The employee the lot was handed to, and the employee who
+   * filed the pending order, keep seeing it. The Owner sees everything, because he hands the
+   * lots over and settles the orders.
+   *
+   * The per-status counts are counted before this filter, so the numbers on the screen stay the
+   * real totals of the shop.
+   */
+  private filterVisibleLots(items: LotItemWithStatus[], actor?: LotVisibilityActor): LotItemWithStatus[] {
+    // The Owner works on the whole shop, and a caller without an actor asks for everything.
+    if (!actor || actor.role === "OWNER") return items;
+
+    return items.filter((item) => {
+      // The task on the lot: it belongs to the employee it was given to.
+      if (item.scrapTask && item.scrapTask.assignedToUserId !== actor.userId) return false;
+      // An order waiting for the Owner: it belongs to the employee who filed it.
+      const order = item.scrapOrder;
+      if (order && order.status === "PENDING" && order.createdBy !== actor.userId) return false;
+      return true;
+    });
+  }
+
+  /**
    * Get lot items by status for expiry monitoring
    * Filters by calculated or database status.
    * Pass groupBy "lot" to page over batches instead of items: one row per lot number, each holding its variants.
@@ -468,6 +529,10 @@ export class LotService {
       /** Only the lots that sit on this shelf position. */
       shelfCellId?: string;
       /**
+       * The employee asking for the list. The list is narrowed down to the lots this person may
+       * still work on. Without it, every lot is returned.
+       */
+      actor?: LotVisibilityActor;
        * Open the list on this lot item. With groupBy "product" the status is taken from the lot
        * itself, whatever status was asked for, and the page is the one that holds its product.
        */
@@ -509,10 +574,14 @@ export class LotService {
       }
     }
 
+    // The counts are counted over every lot of the shop, so the numbers on the screen stay the
+    // real totals. Only the list is narrowed down to the lots this person may still work on.
+    const visible = this.filterVisibleLots(matching, filters?.actor);
+
     if (filters?.groupBy === "product") {
       return {
-        lots: this.groupByProduct(matching).slice(skip, skip + take),
-        total: this.countProducts(matching),
+        lots: this.groupByProduct(visible).slice(skip, skip + take),
+        total: this.countProducts(visible),
         summary,
         ...(focus ? { focus } : {}),
       };
@@ -520,15 +589,15 @@ export class LotService {
 
     if (filters?.groupBy !== "lot") {
       return {
-        lots: matching.slice(skip, skip + take),
-        total: matching.length,
+        lots: visible.slice(skip, skip + take),
+        total: visible.length,
         summary,
       };
     }
 
     // Items arrive sorted by expiry, so each batch's items keep that order.
     const batches = new Map<string, ExpiringLotBatch>();
-    for (const item of matching) {
+    for (const item of visible) {
       let batch = batches.get(item.lotId);
       if (!batch) {
         batch = { id: item.lotId, lotNumber: item.lotNumber, items: [] };

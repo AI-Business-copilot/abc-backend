@@ -19,6 +19,17 @@ export function assertOwner(actor: ScrapActor): void {
   }
 }
 
+/**
+ * The employee the Owner handed the lot over to. A lot nobody was given can be scrapped by any
+ * employee, as before; a lot that was given is reserved for the employee it was given to, so
+ * the photos of the order always come from the person who was sent to the goods.
+ */
+export function assertScrapTaskHolder(actor: ScrapActor, assignedToUserId: string | null): void {
+  if (assignedToUserId && assignedToUserId !== actor.userId) {
+    throw new HttpError(403, "Lô hàng này đã được giao cho nhân viên khác lập phiếu hủy.");
+  }
+}
+
 /** Rejects malformed ids early so they become a 4xx instead of a database cast error. */
 export function assertUuid(value: unknown, label: string, status = 404): string {
   if (typeof value !== "string" || !UUID_PATTERN.test(value)) {
