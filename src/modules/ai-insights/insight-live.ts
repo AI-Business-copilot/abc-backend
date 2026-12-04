@@ -86,6 +86,17 @@ export async function countOpenInsights(businessId: string, hides: readonly Hide
   return others + stockRows.filter((row) => !live.get(row.id)?.covered).length;
 }
 
+const demandOf = (row: StoredInsight) => {
+  // A low-stock alert carries the sales averages a stock-only read does not have.
+  if (row.type !== "LOW_STOCK") return undefined;
+  const metrics = asRecord(row.metrics);
+  return {
+    avgDaily30: typeof metrics.avgDaily30 === "number" ? metrics.avgDaily30 : undefined,
+    sold30: typeof metrics.sold30 === "number" ? metrics.sold30 : undefined,
+    possibleStockoutBias: typeof metrics.possibleStockoutBias === "boolean" ? metrics.possibleStockoutBias : undefined,
+  };
+};
+
 /**
  * Live view of the stock-risk alerts among these rows, by row id. Alerts whose product cannot be re-evaluated
  * (an out-of-date forecast, an inactive product) are left out, so callers keep what was stored for them.
@@ -95,21 +106,18 @@ export async function liveInsightsFor(businessId: string, rows: readonly StoredI
   const stockRows = rows.filter((row) => isStockRiskType(row.type));
   if (!stockRows.length) return result;
 
-  // A low-stock alert carries the sales averages a stock-only read does not have.
-  const demand = new Map<string, { avgDaily30?: number; sold30?: number; possibleStockoutBias?: boolean }>();
-  for (const row of stockRows) {
-    if (row.type !== "LOW_STOCK") continue;
-    const metrics = asRecord(row.metrics);
-    demand.set(row.variantId, {
-      avgDaily30: typeof metrics.avgDaily30 === "number" ? metrics.avgDaily30 : undefined,
-      sold30: typeof metrics.sold30 === "number" ? metrics.sold30 : undefined,
-      possibleStockoutBias: typeof metrics.possibleStockoutBias === "boolean" ? metrics.possibleStockoutBias : undefined,
-    });
-  }
+  const demand = new Map<string, ReturnType<typeof demandOf>>();
+  for (const row of stockRows) if (row.type === "LOW_STOCK") demand.set(row.variantId, demandOf(row));
   const live = await loadLiveSupply(businessId, [...new Set(stockRows.map((row) => row.variantId))].map((variantId) => ({ variantId, demand: demand.get(variantId) })));
   for (const row of stockRows) {
     const supply = live.get(row.variantId);
     if (supply) result.set(row.id, overlayInsight(row, supply));
   }
   return result;
+}
+
+/** The live stock picture behind one stock-risk alert; undefined when the product cannot be re-evaluated now. */
+export async function liveSupplyOf(businessId: string, row: StoredInsight): Promise<LiveSupply | undefined> {
+  const live = await loadLiveSupply(businessId, [{ variantId: row.variantId, demand: demandOf(row) }]);
+  return live.get(row.variantId);
 }

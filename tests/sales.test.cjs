@@ -19,7 +19,10 @@ const tx = {
     count: async ({ where }) => { seen.push(['customerCount', where]); return state.customer ? 1 : 0; },
     create: async ({ data }) => state.customer = { id: oid, ...data },
   },
-  productVariant: { findFirst: async ({ where }) => where.businessId === bid && where.id === vid ? state.variant : null },
+  productVariant: {
+    findFirst: async ({ where }) => where.businessId === bid && where.id === vid ? state.variant : null,
+    findMany: async ({ where }) => where.businessId === bid && where.id.in.includes(vid) ? [state.variant] : [],
+  },
   inventoryBalance: {
     findMany: async ({ where }) => { seen.push(['stock', where]); return state.balances.filter(b => where.lotItemId === null ? b.lotItemId === null : b.lotItem && b.lotItem.expirationDate >= where.lotItem.is.expirationDate.gte); },
     update: async ({ where, data }) => Object.assign(state.balances.find(b => b.id === where.id), data),
@@ -172,6 +175,82 @@ test('FEFO skips expired and damaged stock, splits lots, and reallocates at paym
   assert.equal(result.orderPayments[0].paymentMethod, 'BANK_TRANSFER');
   assert.equal(state.cashTransactions.length, 0);
 });
+const lotStock = () => {
+  state.variant.template.hasLotTracking = true;
+  const lot = (id, expires, qty, damaged = 0) => ({ id, lotItemId: id, lotItem: { expirationDate: new Date(expires) }, quantityOnHand: qty, damagedQuantity: damaged });
+  // 3 units at 50: 2 sellable ones come from the lot that expires first, then 1 from the later lot.
+  state.balances = [lot('late', '2099-12-01', 5), lot('early', '2099-01-01', 3, 1)];
+};
+const lotPromo = (overrides = {}) => ({
+  id: '99999999-9999-4999-8999-999999999999', businessId: bid, name: 'Giảm lô', discountType: 'PERCENTAGE', discountValue: D(30), scope: 'LOT',
+  minOrderAmount: null, startsAt: new Date('2020-01-01T00:00:00.000Z'), endsAt: new Date('2099-01-01T00:00:00.000Z'), priority: 0,
+  updatedAt: new Date('2026-11-07T10:00:00.000Z'), usageLimit: null, targets: [{ targetType: 'LOT', lotItemId: 'early', categoryId: null, productTemplateId: null }], ...overrides,
+});
+const storePromo = () => ({
+  id: '77777777-7777-4777-8777-777777777777', businessId: bid, name: '10% off', discountType: 'PERCENTAGE', discountValue: D(10), scope: 'STORE',
+  minOrderAmount: null, startsAt: new Date('2020-01-01T00:00:00.000Z'), endsAt: new Date('2099-01-01T00:00:00.000Z'), priority: 0,
+  updatedAt: new Date('2026-11-07T10:00:00.000Z'), targets: [], usageLimit: null,
+});
+
+test('a lot promotion discounts only the units sold from its lot and is recorded on that line', async () => {
+  lotStock(); state.promotions = [lotPromo()];
+  const created = await draft();
+  assert.equal(created.discountAmount.toString(), '30');
+  assert.equal(created.totalNetAmount.toString(), '120');
+  assert.equal(created.promotionId, undefined, 'no order-level promotion');
+  assert.equal(created.promotionSnapshot.name, 'Giảm lô');
+  assert.equal(created.promotionSnapshot.lotDiscounts[0].lotItemId, 'early');
+
+  const result = await pay({ amount: '120' });
+  assert.deepEqual(result.orderItems.map(l => [l.lotItemId, l.quantity, l.discountAmount.toString(), l.promotionId ?? null]), [['early', 2, '30', lotPromo().id], ['late', 1, '0', null]]);
+  assert.equal(state.redemptions.length, 0, 'a lot promotion is not an order-level use');
+});
+
+test('a lot promotion replaces the order-level discount on its units, never stacks with it', async () => {
+  lotStock(); state.promotions = [storePromo(), lotPromo()];
+  const created = await draft();
+  // The 10% store promotion gives 15 over 3 units (10 on the 2 early ones, 5 on the late one); the lot's 30% gives 30 on the early ones.
+  assert.equal(created.discountAmount.toString(), '35');
+  assert.equal(created.promotionSnapshot.name, '10% off + Giảm lô');
+  assert.equal(created.promotionId, storePromo().id);
+
+  const result = await pay({ amount: '115' });
+  assert.deepEqual(result.orderItems.map(l => [l.lotItemId, l.discountAmount.toString(), l.promotionId ?? null]), [['early', '30', lotPromo().id], ['late', '5', null]]);
+  assert.equal(state.redemptions.length, 1);
+  assert.equal(state.redemptions[0].discountAmount.toString(), '5', 'only what the order-level promotion gave counts as its use');
+});
+
+test('a lot promotion does nothing when the sale does not reach its lot', async () => {
+  lotStock(); state.promotions = [lotPromo({ targets: [{ targetType: 'LOT', lotItemId: 'late', categoryId: null, productTemplateId: null }] })];
+  const created = await draft({ items: [{ variantId: vid, quantity: 2 }] });
+  assert.equal(created.discountAmount.toString(), '0');
+  assert.equal(created.promotionSnapshot, null);
+});
+
+test('payment is refused when a lot promotion was edited, or the sale now comes from other lots', async () => {
+  lotStock(); state.promotions = [lotPromo()];
+  await draft();
+  state.promotions[0].discountValue = D(40); state.promotions[0].updatedAt = new Date('2026-11-07T10:05:00.000Z');
+  await assert.rejects(pay({ amount: '120' }), status(409));
+  assert.equal(state.order.status, 'DRAFT');
+
+  lotStock(); state.promotions = [lotPromo()]; state.redemptions = [];
+  await draft();
+  state.balances.find(b => b.id === 'early').quantityOnHand = 1; // its last sellable unit is gone: the whole sale now comes from the later lot
+  await assert.rejects(pay({ amount: '120' }), status(409));
+  assert.equal(state.order.status, 'DRAFT'); assert.equal(state.order.orderPayments.length, 0);
+});
+
+test('the price preview shows the lot discount, and still prices a cart the stock cannot cover', async () => {
+  lotStock(); state.promotions = [lotPromo()];
+  const preview = await service.previewPromotion(bid, { items: [{ variantId: vid, quantity: 3 }] });
+  assert.deepEqual([preview.totalGrossAmount, preview.discountAmount, preview.totalNetAmount, preview.promotion.name], ['150.00', '30.00', '120.00', 'Giảm lô']);
+  assert.deepEqual(preview.lineDiscounts, { [vid]: '30.00' });
+  const tooMany = await service.previewPromotion(bid, { items: [{ variantId: vid, quantity: 50 }] });
+  assert.equal(tooMany.discountAmount, '0.00');
+  assert.equal(tooMany.promotion, null);
+});
+
 test('stock changed after draft blocks payment and rolls back draft lines', async () => {
   await draft(); state.balances[0].quantityOnHand = 4;
   await assert.rejects(pay(), status(409));

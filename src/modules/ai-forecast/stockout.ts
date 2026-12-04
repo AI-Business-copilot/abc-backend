@@ -10,11 +10,14 @@ export interface Arrival {
   qty: number;
 }
 
+/** Days from today until an order arrives; one already past its date is assumed to land tomorrow at the earliest. */
+export const arrivalOffset = (arrivalDate: string, today: string) => Math.max(1, dayDiff(today, arrivalDate));
+
 /** Days from today until each open PO arrives. Overdue POs are assumed to land tomorrow at the earliest. */
 export function arrivalsFrom(incoming: IncomingSupply[], today: string): Arrival[] {
   return incoming
     .filter((po) => po.qty > 0)
-    .map((po) => ({ offset: Math.max(1, dayDiff(today, po.arrivalDate)), qty: po.qty }))
+    .map((po) => ({ offset: arrivalOffset(po.arrivalDate, today), qty: po.qty }))
     .sort((a, b) => a.offset - b.offset);
 }
 
@@ -25,23 +28,47 @@ export interface StockoutProjection {
   firstArrivalOffset: number | null;
 }
 
-/** Walks day by day: demand is taken at the end of each day, arrivals are added at the start of theirs. */
+const ratesFor = (demand: number | readonly number[], horizonDays: number) =>
+  typeof demand === "number" ? Array(horizonDays).fill(demand) as number[] : demand;
+
+/**
+ * The stock at the end of each day, walking day by day: demand is taken at the end of each day, arrivals are added at
+ * the start of theirs. Sales that stock cannot meet are lost, so the level never goes below zero. The first day the
+ * level would have gone below zero is the stockout day.
+ */
+export function projectStockLevels(
+  stock: number,
+  demand: number | readonly number[],
+  arrivals: Arrival[],
+  horizonDays = PROJECTION_DAYS,
+): StockoutProjection & { levels: number[] } {
+  const firstArrivalOffset = arrivals.length ? arrivals[0].offset : null;
+  const rates = ratesFor(demand, horizonDays);
+  const days = Math.min(horizonDays, rates.length);
+  const levels: number[] = [];
+  let stockoutOffset: number | null = stock <= 0 && rates[0] > 0 ? 0 : null;
+  let level = Math.max(0, stock);
+  for (let day = 0; day < days; day++) {
+    for (const arrival of arrivals) if (arrival.offset === day) level += arrival.qty;
+    level -= rates[day];
+    if (level < 0) {
+      if (stockoutOffset === null) stockoutOffset = day;
+      level = 0;
+    }
+    levels.push(level);
+  }
+  return { stockoutOffset, firstArrivalOffset, levels };
+}
+
+/** The first day stock runs out, if it does within the horizon. */
 export function projectStockout(
   stock: number,
   demand: number | readonly number[],
   arrivals: Arrival[],
   horizonDays = PROJECTION_DAYS,
 ): StockoutProjection {
-  const firstArrivalOffset = arrivals.length ? arrivals[0].offset : null;
-  const rates = typeof demand === "number" ? Array(horizonDays).fill(demand) as number[] : demand;
-  if (stock <= 0 && rates[0] > 0) return { stockoutOffset: 0, firstArrivalOffset };
-  let level = stock;
-  for (let day = 0; day < Math.min(horizonDays, rates.length); day++) {
-    for (const arrival of arrivals) if (arrival.offset === day) level += arrival.qty;
-    level -= rates[day];
-    if (level < 0) return { stockoutOffset: day, firstArrivalOffset };
-  }
-  return { stockoutOffset: null, firstArrivalOffset };
+  const { stockoutOffset, firstArrivalOffset } = projectStockLevels(stock, demand, arrivals, horizonDays);
+  return { stockoutOffset, firstArrivalOffset };
 }
 
 export type RiskLevel = "CRITICAL" | "HIGH" | "MEDIUM" | null;

@@ -6,6 +6,7 @@ import { filters, pagination, text, uuid } from "../purchases/purchases.query";
 import { actor, atomic } from "../purchases/purchases-transaction";
 import { promotionsService } from "../promotions/promotions.service";
 import type { PromotionCartLine } from "../promotions/promotion-calculator";
+import type { LotSegment } from "../promotions/lot-promotion";
 
 const include = { orderItems: { include: { lotItem: { include: { lot: true } }, variant: { select: { sku: true, template: { select: { id: true, name: true, categoryId: true } } } } } }, orderPayments: true, customer: true, cashier: { select: { id: true, fullName: true, email: true } } } as const;
 const zero = () => new Prisma.Decimal(0);
@@ -64,6 +65,23 @@ export async function allocateStock(tx: Prisma.TransactionClient, businessId: st
   return { variant, allocations };
 }
 
+/** Which lots a line will come from, as the parts the promotions are priced on. */
+const lotSegments = (allocations: Array<{ balance: { lotItemId: string | null }; quantity: number }>): LotSegment[] =>
+  allocations.map(({ balance, quantity }) => ({ lotItemId: balance.lotItemId, quantity }));
+
+/**
+ * The same split for a price shown before the stock is committed. If the stock cannot be taken right now the line is
+ * priced with no lot, so the cart still shows a price while the cashier is still building it.
+ */
+async function previewSegments(tx: Prisma.TransactionClient, businessId: string, variantId: string, requested: number): Promise<LotSegment[]> {
+  try {
+    return lotSegments((await allocateStock(tx, businessId, variantId, requested)).allocations);
+  } catch (error) {
+    if (error instanceof HttpError && error.statusCode === 409) return [{ lotItemId: null, quantity: requested }];
+    throw error;
+  }
+}
+
 export class SalesService {
   async previewPromotion(businessId: string, value: unknown) {
     const body = object(value);
@@ -90,13 +108,15 @@ export class SalesService {
         };
       });
       const gross = cart.reduce((sum, line) => sum.plus(line.unitPrice.mul(line.quantity)), zero());
-      const promotion = await promotionsService.bestForCart(tx, businessId, cart);
+      const segments = new Map<string, LotSegment[]>();
+      for (const line of cart) segments.set(line.variantId, await previewSegments(tx, businessId, line.variantId, line.quantity));
+      const pricing = await promotionsService.priceCart(tx, businessId, cart, segments);
       return {
         totalGrossAmount: gross.toFixed(2),
-        discountAmount: promotion?.discountAmount.toFixed(2) ?? "0.00",
-        totalNetAmount: gross.minus(promotion?.discountAmount ?? zero()).toFixed(2),
-        promotion: promotion ? { id: promotion.promotion.id, name: promotion.promotion.name } : null,
-        lineDiscounts: Object.fromEntries([...(promotion?.lineDiscounts ?? new Map())].map(([id, amount]) => [id, amount.toFixed(2)])),
+        discountAmount: pricing.total.toFixed(2),
+        totalNetAmount: gross.minus(pricing.total).toFixed(2),
+        promotion: pricing.label && pricing.promotionId ? { id: pricing.promotionId, name: pricing.label } : null,
+        lineDiscounts: Object.fromEntries([...pricing.lineDiscounts].map(([id, amount]) => [id, amount.toFixed(2)])),
       };
     });
   }
@@ -367,9 +387,11 @@ export class SalesService {
       if (customerId && !await tx.customer.findFirst({ where: { id: customerId, businessId } })) throw new HttpError(404, "Customer not found.");
       const items = [];
       const cart: PromotionCartLine[] = [];
+      const segments = new Map<string, LotSegment[]>();
       let total = zero();
       for (const line of lines.sort((a, b) => a.variantId.localeCompare(b.variantId))) {
-        const { variant } = await allocateStock(tx, businessId, line.variantId, line.quantity);
+        const { variant, allocations } = await allocateStock(tx, businessId, line.variantId, line.quantity);
+        segments.set(line.variantId, lotSegments(allocations));
         const subtotal = money(variant.basePrice.mul(line.quantity).toFixed(2), "subtotal");
         total = total.plus(subtotal);
         items.push({ ...line, unitPrice: variant.basePrice, unitCost: variant.costPrice, subtotal });
@@ -381,11 +403,11 @@ export class SalesService {
         });
       }
       money(total.toFixed(2), "totalGrossAmount");
-      const promotion = await promotionsService.bestForCart(tx, businessId, cart);
-      const discountAmount = promotion?.discountAmount ?? zero();
+      const pricing = await promotionsService.priceCart(tx, businessId, cart, segments);
+      const discountAmount = pricing.total;
       const discountedItems = items.map(item => ({
         ...item,
-        discountAmount: promotion?.lineDiscounts.get(item.variantId) ?? zero(),
+        discountAmount: pricing.lineDiscounts.get(item.variantId) ?? zero(),
       }));
       const totalNetAmount = total.minus(discountAmount);
       money(totalNetAmount.toFixed(2), "totalNetAmount");
@@ -400,8 +422,8 @@ export class SalesService {
           totalGrossAmount: total,
           discountAmount,
           totalNetAmount,
-          promotionId: promotion?.promotion.id,
-          promotionSnapshot: promotionsService.snapshot(promotion) ?? Prisma.DbNull,
+          promotionId: pricing.orderLevel && pricing.plan.orderLevelAmount.gt(0) ? pricing.orderLevel.promotion.id : undefined,
+          promotionSnapshot: (pricing.snapshot as Prisma.InputJsonValue | null) ?? Prisma.DbNull,
           orderItems: { create: discountedItems },
         },
         include,
@@ -437,42 +459,40 @@ export class SalesService {
         quantity: line.quantity,
         unitPrice: line.unitPrice,
       }));
-      const promotion = await promotionsService.bestForCart(tx, businessId, cart);
-      await promotionsService.assertSnapshotStillValid(tx, businessId, promotion, order.promotionSnapshot);
-      if (!order.discountAmount.eq(promotion?.discountAmount ?? zero())) {
+      // The stock is allocated before the price is worked out, because a lot promotion discounts only the units that come from its lot.
+      const sortedLines = [...order.orderItems].sort((a, b) => a.variantId.localeCompare(b.variantId));
+      const stock = new Map<string, Awaited<ReturnType<typeof allocateStock>>>();
+      for (const line of sortedLines) stock.set(line.variantId, await allocateStock(tx, businessId, line.variantId, line.quantity));
+      const pricing = await promotionsService.priceCart(tx, businessId, cart, new Map([...stock].map(([variantId, { allocations }]) => [variantId, lotSegments(allocations)])));
+      await promotionsService.assertPricingStillValid(tx, businessId, pricing, order.promotionSnapshot);
+      if (!order.discountAmount.eq(pricing.total)) {
         throw new HttpError(409, "The order discount no longer matches its promotion. Reload the order before charging the customer.");
       }
-      const discountByVariant = new Map(order.orderItems.map(line => [line.variantId, line.discountAmount]));
       let cogs = zero();
       await tx.orderItem.deleteMany({ where: { orderId: id } });
-      for (const line of [...order.orderItems].sort((a, b) => a.variantId.localeCompare(b.variantId))) {
-        const { variant, allocations } = await allocateStock(tx, businessId, line.variantId, line.quantity);
-        const lineDiscount = discountByVariant.get(line.variantId) ?? zero();
-        let remainingDiscount = lineDiscount;
+      for (const line of sortedLines) {
+        const { variant, allocations } = stock.get(line.variantId)!;
+        const discounts = pricing.segmentsByVariant.get(line.variantId) ?? [];
         for (const [allocationIndex, { balance, quantity }] of allocations.entries()) {
           const cost = variant.costPrice.mul(quantity);
           cogs = cogs.plus(cost);
           money(cogs.toFixed(2), "totalCogsAmount");
           const balanceAfter = balance.quantityOnHand - quantity;
-          const allocatedDiscount = allocationIndex === allocations.length - 1
-            ? remainingDiscount
-            : Prisma.Decimal.min(
-                remainingDiscount,
-                lineDiscount.mul(quantity).div(line.quantity).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP),
-              );
-          remainingDiscount = remainingDiscount.minus(allocatedDiscount);
+          const part = discounts[allocationIndex];
           await tx.inventoryBalance.update({ where: { id: balance.id }, data: { quantityOnHand: balanceAfter, updatedAt: new Date(), outOfStockSince: balanceAfter === 0 ? new Date() : null } });
-          await tx.orderItem.create({ data: { orderId: id, variantId: variant.id, lotItemId: balance.lotItemId, quantity, unitPrice: line.unitPrice, unitCost: variant.costPrice, discountAmount: allocatedDiscount, subtotal: line.unitPrice.mul(quantity) } });
+          await tx.orderItem.create({ data: { orderId: id, variantId: variant.id, lotItemId: balance.lotItemId, quantity, unitPrice: line.unitPrice, unitCost: variant.costPrice, discountAmount: part?.amount ?? zero(), subtotal: line.unitPrice.mul(quantity), ...(part?.lotPromotionId ? { promotionId: part.lotPromotionId } : {}) } });
           await tx.inventoryLedger.create({ data: { businessId, variantId: variant.id, lotItemId: balance.lotItemId, transactionType: "POS_SALE", quantityChanged: -quantity, balanceAfter, unitCost: variant.costPrice, totalCostValue: cost.negated(), referenceDocType: "ORDER", referenceDocId: id, createdBy: userId } });
         }
       }
-      if (promotion) {
+      // Only what the order-level promotion actually gave counts as a use of it; a lot promotion that replaced it on every part leaves it unused.
+      const orderLevelUsed = pricing.orderLevel !== null && pricing.plan.orderLevelAmount.gt(0);
+      if (pricing.orderLevel && orderLevelUsed) {
         await tx.promotionRedemption.create({
           data: {
             businessId,
-            promotionId: promotion.promotion.id,
+            promotionId: pricing.orderLevel.promotion.id,
             orderId: id,
-            discountAmount: promotion.discountAmount,
+            discountAmount: pricing.plan.orderLevelAmount,
           },
         });
       }

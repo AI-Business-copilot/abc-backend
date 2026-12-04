@@ -297,3 +297,102 @@ test("a failed live read is not served again", async (t) => {
   await assert.rejects(liveSupply.loadLiveSupply("failing-shop", [{ variantId: "v" }]), /database busy/);
   assert.equal(reads, 2);
 });
+
+// ---- stock projection (the line drawn on the evidence screen) ----
+const { projectStockLevels, projectStockout, arrivalsFrom } = require("../src/modules/ai-forecast/stockout");
+
+// The walk as it was before the levels were exposed: it must still give the same stockout day.
+function referenceStockout(stock, rates, arrivals, horizon = 28) {
+  if (stock <= 0 && rates[0] > 0) return 0;
+  let level = stock;
+  for (let day = 0; day < Math.min(horizon, rates.length); day++) {
+    for (const arrival of arrivals) if (arrival.offset === day) level += arrival.qty;
+    level -= rates[day];
+    if (level < 0) return day;
+  }
+  return null;
+}
+
+test("exposing the daily stock levels does not change the stockout day the alerts use", () => {
+  let seed = 7;
+  const random = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  for (let run = 0; run < 300; run++) {
+    const stock = Math.floor(random() * 60);
+    const rates = Array.from({ length: 28 }, () => Math.round(random() * 40) / 10);
+    const arrivals = Array.from({ length: Math.floor(random() * 3) }, () => ({ offset: 1 + Math.floor(random() * 25), qty: 1 + Math.floor(random() * 30) })).sort((a, b) => a.offset - b.offset);
+    assert.equal(projectStockout(stock, rates, arrivals).stockoutOffset, referenceStockout(stock, rates, arrivals), `run ${run}`);
+    const { levels, stockoutOffset } = projectStockLevels(stock, rates, arrivals);
+    assert.equal(levels.length, 28);
+    assert.ok(levels.every((level) => level >= 0), "stock never goes below zero");
+    if (stockoutOffset !== null && stockoutOffset > 0) assert.ok(levels[stockoutOffset - 1] >= 0);
+  }
+});
+
+const projectionOf = (v) => evaluateSupply(v, TODAY, DEFAULT_SETTINGS).projection;
+
+test("the projected stock reaches zero on the day the alert names, and sales lost while out of stock are not counted back", () => {
+  const v = variant();
+  const live = evaluateSupply(v, TODAY, DEFAULT_SETTINGS);
+  const projection = live.projection;
+  assert.equal(projection.basis, "FORECAST");
+  assert.deepEqual(projection.stock.slice(0, 5), [7, 4, 1, 0, 0]);
+  assert.equal(projection.stockoutOffset, live.finding.metrics.stockoutInDays);
+  assert.equal(projection.stock.length, 28);
+  assert.equal(projection.demand.length, 28);
+  assert.equal(projection.leadTimeDays, 5);
+});
+
+test("the stock jumps on the day an order arrives, a late order counts as tomorrow, and each order is listed", () => {
+  const onTime = projectionOf(variant({ incoming: [order(10, 2)] }));
+  assert.deepEqual(onTime.arrivals, [{ offset: 2, poCode: "PO-10", qty: 10, overdue: false }]);
+  assert.deepEqual(onTime.stock.slice(0, 4), [7, 4, 11, 8]);
+  const late = projectionOf(variant({ incoming: [order(4, -3)] }));
+  assert.deepEqual(late.arrivals, [{ offset: 1, poCode: "PO-4", qty: 4, overdue: true }]);
+  assert.equal(late.stock[1], 8, "10 - 3 = 7 today, then the late order lands at the start of tomorrow: 7 + 4 - 3");
+});
+
+test("the line with the suggested order adds it on the day the lead time ends, and is absent without a suggestion", () => {
+  const v = variant();
+  const live = evaluateSupply(v, TODAY, DEFAULT_SETTINGS);
+  const { withOrder } = live.projection;
+  assert.equal(withOrder.qty, live.suggestion.suggestedQty);
+  assert.equal(withOrder.arrivalOffset, 5);
+  assert.deepEqual(withOrder.stock.slice(3, 6), [0, 0, withOrder.qty - 3]);
+  assert.equal(projectionOf(variant({ stockAvailable: 500 })).withOrder, null);
+});
+
+test("it counts all stock, as the alert does, and carries the safety stock when the suggestion has one", () => {
+  const withLots = variant({ stockAvailable: 10, lots: [{ lotItemId: "l", lotNumber: "L", expirationDate: addDays(TODAY, 2), quantity: 6, alertDaysBefore: 30, status: "ACTIVE" }] });
+  assert.equal(projectionOf(withLots).stock[0], 7);
+  assert.equal(typeof projectionOf(variant()).safetyStock, "number");
+  assert.equal(projectionOf(variant({ safetyStockQty: 4, stockAvailable: 500 })).safetyStock, 4);
+});
+
+test("without a forecast it walks with the sales average, and without either there is nothing to draw", () => {
+  const average = projectionOf(variant({ forecast: undefined }));
+  assert.equal(average.basis, "AVERAGE");
+  assert.ok(average.demand.every((value) => value === 3));
+  assert.equal(projectionOf(variant({ forecast: undefined, avgDaily30: 0 })), null);
+  assert.equal(projectionOf(variant({ forecast: forecast({ status: "INSUFFICIENT_DATA", dailyRates: [] }) , avgDaily30: 0 })), null);
+});
+
+test("the list payload stays light: the projection is only served by its own endpoint", async (t) => {
+  const view = liveSupply.presentSupply({ ...evaluateSupply(variant(), TODAY, DEFAULT_SETTINGS), today: TODAY, evaluatedAt: "now", forecastAsOf: "2026-12-02" });
+  assert.equal("projection" in view, false);
+
+  const original = db.aiInsight.findFirst;
+  t.after(() => { db.aiInsight.findFirst = original; });
+  db.aiInsight.findFirst = async ({ where }) => where.id === "alert" ? { id: "alert", type: "STOCKOUT_RISK", variantId: "v1", severity: "HIGH", valueAtRisk: null, priorityScore: 70, metrics: {} }
+    : where.id === "slow" ? { id: "slow", type: "SLOW_MOVING", variantId: "v1", severity: "LOW", valueAtRisk: null, priorityScore: 10, metrics: {} } : null;
+  t.mock.method(liveSupply, "loadLiveSupply", async () => new Map([["v1", liveOf(variant({ incoming: [order(10, 2)] }))]]));
+
+  const result = await aiInsightsService.stockProjection(BUSINESS, "alert");
+  assert.equal(result.startDate, TODAY);
+  assert.deepEqual(result.projection.arrivals.map((entry) => entry.poCode), ["PO-10"]);
+  await assert.rejects(aiInsightsService.stockProjection(BUSINESS, "slow"), /Only stock alerts/);
+  await assert.rejects(aiInsightsService.stockProjection(BUSINESS, "missing"), /not found/);
+
+  liveSupply.loadLiveSupply.mock.restore();
+  t.mock.method(liveSupply, "loadLiveSupply", async () => new Map());
+  assert.deepEqual(await aiInsightsService.stockProjection(BUSINESS, "alert"), { startDate: null, evaluatedAt: null, forecastAsOf: null, projection: null });
+});

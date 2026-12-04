@@ -179,6 +179,46 @@ export class VendorReturnsService {
     };
   }
 
+  /**
+   * Where a lot came from and what is on hand of it now, so a return slip can be filled in from the lot alone.
+   * The supplier comes from the latest received receipt of the lot; a lot with no receipt (opening stock) has none.
+   */
+  async lotSource(businessId: string, lotItemId: string) {
+    const lot = await prisma.productLotItem.findFirst({
+      where: { id: lotItemId, businessId },
+      select: {
+        id: true,
+        variantId: true,
+        expirationDate: true,
+        lot: { select: { lotNumber: true } },
+        variant: { select: { sku: true, costPrice: true, template: { select: { name: true } } } },
+      },
+    });
+    if (!lot) throw new HttpError(404, "Không tìm thấy lô hàng.");
+
+    const [balance, line] = await Promise.all([
+      prisma.inventoryBalance.findFirst({ where: { businessId, variantId: lot.variantId, lotItemId: lot.id }, select: { quantityOnHand: true } }),
+      prisma.purchaseReceiptItem.findFirst({
+        where: { lotItemId: lot.id, receipt: { businessId, status: "RECEIVED" } },
+        orderBy: { receipt: { receivedAt: "desc" } },
+        select: { actualCost: true, receipt: { select: { id: true, receiptCode: true, supplier: { select: { id: true, name: true, isActive: true } } } } },
+      }),
+    ]);
+
+    return {
+      lotItemId: lot.id,
+      lotNumber: lot.lot.lotNumber,
+      variantId: lot.variantId,
+      sku: lot.variant.sku,
+      productName: lot.variant.template.name,
+      expirationDate: lot.expirationDate ? lot.expirationDate.toISOString().slice(0, 10) : null,
+      quantityOnHand: balance?.quantityOnHand ?? 0,
+      unitCost: Number(lot.variant.costPrice),
+      supplier: line ? { id: line.receipt.supplier.id, name: line.receipt.supplier.name, isActive: line.receipt.supplier.isActive } : null,
+      receipt: line ? { id: line.receipt.id, code: line.receipt.receiptCode, unitCost: Number(line.actualCost) } : null,
+    };
+  }
+
   async getSuppliers(businessId: string) {
     const suppliers = await prisma.supplier.findMany({
       where: { businessId, isActive: true },

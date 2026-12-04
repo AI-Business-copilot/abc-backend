@@ -663,6 +663,7 @@ model ProductLotItem {
   stockAuditItems      StockAuditItem[]      @relation("stock_audit_items_lot_item_id")
   scrapOrders          ScrapOrder[]          @relation("scrap_orders_lot_item_id")
   aiInsights           AiInsight[]           @relation("ai_insights_lot_item_id")
+  promotionTargets     PromotionTarget[]     @relation("promotion_targets_lot_item_id")
 
   @@unique([businessId, lotId, variantId], map: "uq_product_lot_item")
   @@unique([businessId, barcode], map: "uq_product_lot_item_barcode")
@@ -1144,8 +1145,11 @@ model OrderItem {
   discountAmount Decimal @default(0) @map("discount_amount") @db.Decimal(12, 2)
   /// SQL CHECK (subtotal >= 0); can ap dung bang SQL rieng.
   subtotal       Decimal @db.Decimal(12, 2)
+  /// The promotion behind this line's discount when it comes from a lot promotion; null for no discount or an order-level one.
+  promotionId    String? @map("promotion_id") @db.Uuid
 
   order               Order                @relation("order_items_order_id", fields: [orderId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  promotion           Promotion?           @relation("order_items_promotion_id", fields: [promotionId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   variant             ProductVariant       @relation("order_items_variant_id", fields: [variantId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   lotItem             ProductLotItem?      @relation("order_items_lot_item_id", fields: [lotItemId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   customerReturnItems CustomerReturnItem[] @relation("customer_return_items_order_item_id")
@@ -1561,6 +1565,7 @@ model Promotion {
   targets     PromotionTarget[]     @relation("promotion_targets_promotion_id")
   redemptions PromotionRedemption[] @relation("promotion_redemptions_promotion_id")
   orders      Order[]               @relation("orders_promotion_id")
+  orderItems  OrderItem[]           @relation("order_items_promotion_id")
 
   @@unique([businessId, id], map: "uq_promotions_business_id")
   @@index([businessId, status, startsAt, endsAt], map: "idx_promotions_business_status_dates")
@@ -1574,11 +1579,14 @@ model PromotionTarget {
   targetType        String  @map("target_type") @db.VarChar(20)
   categoryId        String? @map("category_id") @db.Uuid
   productTemplateId String? @map("product_template_id") @db.Uuid
+  /// Set on a target of a LOT promotion: the one lot item whose units get the discount.
+  lotItemId         String? @map("lot_item_id") @db.Uuid
 
   business        Business         @relation("promotion_targets_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   promotion       Promotion        @relation("promotion_targets_promotion_id", fields: [businessId, promotionId], references: [businessId, id], onDelete: Cascade, onUpdate: NoAction)
   category        Category?        @relation("promotion_targets_category_id", fields: [businessId, categoryId], references: [businessId, id], onDelete: Restrict, onUpdate: NoAction)
   productTemplate ProductTemplate? @relation("promotion_targets_product_template_id", fields: [businessId, productTemplateId], references: [businessId, id], onDelete: Restrict, onUpdate: NoAction)
+  lotItem         ProductLotItem?  @relation("promotion_targets_lot_item_id", fields: [businessId, lotItemId], references: [businessId, id], onDelete: Cascade, onUpdate: NoAction)
 
   @@index([businessId, promotionId], map: "idx_promotion_targets_business_promotion")
   @@map("promotion_targets")
@@ -1626,6 +1634,22 @@ model AiSettingPlan {
 
   @@index([businessId], map: "idx_ai_setting_plans_business")
   @@map("ai_setting_plans")
+}
+
+/// Expiry thresholds of one SKU, in days before a lot expires; an empty field falls back to the shop's setting. Checked by SQL constraints and by the service.
+model SkuExpiryThreshold {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId    String   @map("business_id") @db.Uuid
+  variantId     String   @map("variant_id") @db.Uuid
+  planDays      Int?     @map("plan_days")
+  discountDays  Int?     @map("discount_days")
+  clearanceDays Int?     @map("clearance_days")
+  updatedBy     String?  @map("updated_by") @db.Uuid
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  @@unique([businessId, variantId], map: "uq_sku_expiry_thresholds_variant")
+  @@map("sku_expiry_thresholds")
 }
 
 model AiInsightRun {

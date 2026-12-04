@@ -82,6 +82,9 @@ test("levels that are equal or reversed are refused, and the message names both 
   assert.throws(() => resolveSettings({ stockout: { highSlackDays: 7, mediumSlackDays: 7 } }), /“Trung bình” \(7\) phải lớn hơn số ngày báo “Cao” \(7\)/);
   assert.throws(() => resolveSettings({ overstock: { thresholdDays: 60, targetDays: 60 } }), /nhỏ hơn ngưỡng báo tồn nhiều/);
   assert.throws(() => resolveSettings({ minHistoryDays: 40, slowMoving: { noSaleDays: 30 } }), /không được ít hơn số ngày bán tối thiểu/);
+  assert.throws(() => resolveSettings({ expiry: { planDays: 90, discountDays: 90 } }), /Số ngày nên giảm giá \(90\) phải nhỏ hơn số ngày bắt đầu lên kế hoạch \(90\)/);
+  assert.throws(() => resolveSettings({ expiry: { discountDays: 30, clearanceDays: 30 } }), /Số ngày cần xả hàng \(30\) phải nhỏ hơn số ngày nên giảm giá \(30\)/);
+  assert.deepEqual(resolveSettings({ expiry: { planDays: 365, discountDays: 120, clearanceDays: 45 } }).expiry, { planDays: 365, discountDays: 120, clearanceDays: 45 });
   const conflicts = settingConflicts({ ...DEFAULT_SETTINGS, declining: { ...DEFAULT_SETTINGS.declining, mediumPct: 60, highPct: 60 } });
   assert.deepEqual(conflicts[0].fields, ["declining.mediumPct", "declining.highPct"]);
 });
@@ -121,6 +124,8 @@ test("stored settings that break the rules are brought back one threshold at a t
   assert.ok(fixed.stockout.mediumSlackDays > fixed.stockout.highSlackDays);
   assert.equal(fixed.forecast.serviceLevelPct, 90);
   assert.deepEqual(settingConflicts(fixed), []);
+  assert.deepEqual(normalizeSettings({ expiry: { planDays: 40, discountDays: 300, clearanceDays: 200 } }).settings.expiry, { planDays: 40, discountDays: 39, clearanceDays: 38 });
+  assert.deepEqual(normalizeSettings({}).settings.expiry, { planDays: 180, discountDays: 90, clearanceDays: 30 }, "settings saved before the stages existed get the defaults");
   assert.ok(adjusted.includes("minHistoryDays") && adjusted.includes("overstock.targetDays"));
   assert.deepEqual(normalizeSettings(DEFAULT_SETTINGS).adjusted, []);
   assert.deepEqual(normalizeSettings(undefined).settings, DEFAULT_SETTINGS);

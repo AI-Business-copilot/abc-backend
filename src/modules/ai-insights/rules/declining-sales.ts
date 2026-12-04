@@ -33,6 +33,8 @@ export function detectDecliningSales(snapshot: Snapshot, settings: InsightSettin
         dropPct: Number(dropPct.toFixed(1)),
         stockAvailable: v.stockAvailable,
         possibleStockoutBias: v.possibleStockoutBias,
+        mediumPct,
+        highPct,
       },
     });
   }
