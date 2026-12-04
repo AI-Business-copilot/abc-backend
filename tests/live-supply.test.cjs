@@ -57,7 +57,7 @@ test("a product with nothing on the way needs an order, and the live view agrees
   assert.equal(live.severity, "CRITICAL");
   assert.equal(live.finding.severity, night.finding.severity);
   assert.equal(live.suggestion.suggestedQty, night.suggestion.suggestedQty);
-  assert.equal(live.suggestion.suggestedQty, 29);
+  assert.equal(live.suggestion.suggestedQty, 26, "21 sold after it lands + 4.4 reserve; the 10 in stock are gone by then");
   assert.equal(live.onOrder, 0);
 });
 
@@ -67,7 +67,7 @@ test("an order that arrives in time but leaves the need partly open shows only w
   const night = nightly(v);
   assert.equal(live.state, "ORDER_PARTIAL");
   assert.equal(live.onOrder, 10);
-  assert.equal(live.suggestion.suggestedQty, 19, "29 needed in total, 10 already on the way");
+  assert.equal(live.suggestion.suggestedQty, 21, "the order of 10 lands before the new one, so 5 are left when it lands");
   assert.equal(live.suggestion.suggestedQty, night.suggestion.suggestedQty);
   assert.equal(live.finding.severity, night.finding.severity);
 });
@@ -83,7 +83,15 @@ test("the screens get the numbers behind a suggested quantity, without model nam
   assert.equal(calculation.protectionDays, 12);
   assert.equal(calculation.onOrder, 10);
   assert.equal(calculation.position, view.sellableStock + 10);
-  assert.equal(typeof calculation.safetyStockSource, "string");
+  assert.equal(calculation.landsInDays, 5);
+  assert.equal(calculation.safetyMethod, "SPREAD");
+  assert.equal(calculation.importance, "B");
+  assert.equal(calculation.serviceLevelPct, 90);
+  assert.equal(calculation.safetyWindowDays, 12);
+  assert.equal(calculation.safetyUsedManual, false);
+  assert.equal(calculation.safetyStock, calculation.safetyAuto);
+  assert.ok(calculation.stockWhenLands <= view.sellableStock + 10);
+  assert.equal(calculation.demandAfterLanding, 21);
   for (const hidden of ["model", "modelVersion", "datasetKind", "formula", "incoming", "noSupplier"]) assert.equal(hidden in calculation, false, hidden);
   assert.equal(liveSupply.presentSupply({ ...evaluateSupply(variant({ stockAvailable: 500 }), TODAY, DEFAULT_SETTINGS), today: TODAY, evaluatedAt: "now", forecastAsOf: null }).suggestion, null);
 });
@@ -155,7 +163,7 @@ test("an alert takes the live numbers when the same kind of alert still holds, a
   assert.equal(view.metrics.stockAvailable, 10, "the stored stock is replaced by the live stock");
   assert.equal(view.covered, false);
   assert.equal(view.supply.state, "NEEDS_ORDER");
-  assert.equal(view.supply.suggestion.qty, 29);
+  assert.equal(view.supply.suggestion.qty, 26);
   assert.ok(view.priorityScore >= 100, "critical outranks high with the same value share");
 });
 
@@ -244,15 +252,15 @@ test("the suggestion list shows what is still missing, puts covered products las
   const list = await replenishmentService.list(BUSINESS, {});
   assert.deepEqual(list.items.map((item) => item.id), ["fresh", "partial", "covered"]);
   const [fresh, partial, covered] = list.items;
-  assert.equal(fresh.suggestedQty, 29);
-  assert.equal(partial.suggestedQty, 19, "an earlier order of 10 is already counted");
-  assert.equal(partial.amount, 190);
+  assert.equal(fresh.suggestedQty, 26);
+  assert.equal(partial.suggestedQty, 21, "an earlier order of 10 lands first and is counted");
+  assert.equal(partial.amount, 210);
   assert.equal(partial.details.onOrder, 10);
   assert.equal(partial.supply.state, "ORDER_PARTIAL");
   assert.equal(covered.suggestedQty, 0);
   assert.equal(covered.supply.state, "COVERED");
   assert.equal(list.summary.pendingCount, 2);
-  assert.equal(list.summary.pendingAmount, 290 + 190);
+  assert.equal(list.summary.pendingAmount, 260 + 210);
   assert.equal(list.summary.coveredCount, 1);
 });
 

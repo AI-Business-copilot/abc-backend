@@ -1,4 +1,5 @@
 import type { ForecastResult } from "../ai-forecast/forecast";
+import type { Importance } from "../ai-forecast/safety-stock";
 
 export const INSIGHT_TYPES = [
   "LOW_STOCK",
@@ -52,6 +53,10 @@ export interface SupplyProfile {
   orderMultiple: number;
   leadTimeDays: number;
   leadTimeSource: "SUPPLIER" | "HISTORY" | "VARIANT";
+  /** Spread (standard deviation, days) of this supplier's past delivery times; null until enough receipts have been seen. */
+  leadTimeSpreadDays: number | null;
+  /** How many past receipts the observed delivery times come from. */
+  leadTimeReceipts: number;
   reviewPeriodDays: number;
   /** True when the product has no active supplier, so a PO cannot be drafted without choosing one. */
   noSupplier: boolean;
@@ -105,6 +110,8 @@ export interface VariantSnapshot {
   supply?: SupplyProfile;
   /** Set by attachForecasts before analysis. */
   forecast?: ForecastResult;
+  /** How much the product matters to the shop's profit (A best sellers .. C), from the last 60 days; B when it cannot be told. */
+  importance?: Importance;
 }
 
 export interface Snapshot {

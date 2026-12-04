@@ -1,8 +1,9 @@
 import { addDays, daysBetween } from "../ai-insights/snapshot/build-snapshot";
-import { SERVICE_LEVEL_Z } from "../ai-insights/settings";
 import type { InsightSettings, Severity, VariantSnapshot } from "../ai-insights/types";
-import type { ForecastResult, QuantileBand } from "./forecast";
-import { arrivalsFrom, assessRisk, projectStockout } from "./stockout";
+import { computeSafetyStock, safetyDetails } from "./safety-stock";
+import { arrivalsFrom, assessRisk, projectStockLevels, projectStockout } from "./stockout";
+
+export { quantileSafetyStock } from "./safety-stock";
 
 export interface ReplenishmentSuggestion {
   variantId: string;
@@ -19,42 +20,6 @@ export interface ReplenishmentSuggestion {
 }
 
 const round = (value: number, digits = 2) => Number(value.toFixed(digits));
-
-const BAND_LEVELS: Array<[key: keyof QuantileBand, level: number]> = [
-  ["p05", 0.05], ["p10", 0.1], ["p25", 0.25], ["p50", 0.5], ["p75", 0.75], ["p90", 0.9], ["p95", 0.95],
-];
-
-/** Interpolates a window's demand quantile at the requested service level; null above the largest published level. */
-function bandAt(band: QuantileBand, level: number): number | null {
-  if (level > BAND_LEVELS[BAND_LEVELS.length - 1][1] || level < BAND_LEVELS[0][1]) return null;
-  for (let index = 1; index < BAND_LEVELS.length; index++) {
-    const [lowKey, low] = BAND_LEVELS[index - 1];
-    const [highKey, high] = BAND_LEVELS[index];
-    if (level <= high) return band[lowKey] + (band[highKey] - band[lowKey]) * ((level - low) / (high - low));
-  }
-  return null;
-}
-
-/**
- * Safety stock from the calibrated demand distribution: the service-level quantile of lead-time demand minus its mean.
- * The 7/14/28-day windows are interpolated on sqrt(days), the scaling of independent daily demand.
- */
-export function quantileSafetyStock(forecast: ForecastResult, leadTime: number, serviceLevelPct: number): number | null {
-  const quantiles = forecast.details?.quantiles;
-  if (!quantiles || forecast.details?.selectionReason !== "MODEL") return null;
-  const level = serviceLevelPct / 100;
-  const points: Array<[days: number, extra: number]> = [];
-  for (const [window, days] of [["d7", 7], ["d14", 14], ["d28", 28]] as const) {
-    const quantile = bandAt(quantiles[window], level);
-    if (quantile === null) return null;
-    points.push([days, Math.max(0, quantile - forecast.totals[window])]);
-  }
-  if (leadTime <= 7) return points[0][1] * Math.sqrt(Math.max(leadTime, 0) / 7);
-  if (leadTime >= 28) return points[2][1] * Math.sqrt(leadTime / 28);
-  const [[d0, e0], [d1, e1]] = leadTime <= 14 ? [points[0], points[1]] : [points[1], points[2]];
-  const share = (Math.sqrt(leadTime) - Math.sqrt(d0)) / (Math.sqrt(d1) - Math.sqrt(d0));
-  return e0 + (e1 - e0) * share;
-}
 
 /** Rounds up to at least the minimum order and to a whole multiple (supplier multiple / pack size). */
 export function roundOrderQty(raw: number, minOrderQty: number, orderMultiple: number): number {
@@ -83,11 +48,15 @@ export function unsellableLotUnits(v: VariantSnapshot, today: string, dailyRates
 }
 
 /**
- * II03: order-up-to replenishment.
- *   target   = forecast demand over (lead time + review period) + safety stock
- *   position = sellable stock + goods already on order
- *   quantity = target - position, rounded to the supplier's minimum and multiple.
- * Only products whose position is at or below the reorder point (demand over lead time + safety stock),
+ * II03: order-up-to replenishment, counted from the day the order would land.
+ *   An order placed today lands after the lead time (day `a`). Orders are repeated every review period, so what it has to
+ *   cover is the demand from day `a` to the day the next order lands, plus the safety stock:
+ *     target   = forecast demand over the review period after it lands + safety stock
+ *     on hand  = stock projected for day `a` (sales that stock cannot meet are lost) + goods landing in that period
+ *     quantity = target - on hand, rounded to the supplier's minimum and multiple.
+ *   While stock lasts until the order lands this equals "demand over (lead time + review period) + safety - (stock + on order)";
+ *   it differs only when stock runs out first, where the sales lost meanwhile are not ordered again.
+ * Only products whose position (stock + on order) is at or below the reorder point (demand over the lead time + safety stock),
  * or that are at stockout risk, get a suggestion.
  */
 export function suggestReplenishment(v: VariantSnapshot, today: string, settings: InsightSettings): ReplenishmentSuggestion | null {
@@ -97,12 +66,16 @@ export function suggestReplenishment(v: VariantSnapshot, today: string, settings
 
   const rate = forecast.dailyRate;
   const leadTime = supply.leadTimeDays;
-  const protectionDays = leadTime + supply.reviewPeriodDays;
-  if (protectionDays > forecast.dailyRates.length) return null;
-  const z = SERVICE_LEVEL_Z[settings.forecast.serviceLevelPct] ?? SERVICE_LEVEL_Z[90];
-  const configuredSafety = v.safetyStockQty > 0;
-  const modelSafety = configuredSafety ? null : quantileSafetyStock(forecast, leadTime, settings.forecast.serviceLevelPct);
-  const safetyStock = configuredSafety ? v.safetyStockQty : modelSafety ?? z * forecast.dailySigma * Math.sqrt(leadTime);
+  const review = supply.reviewPeriodDays;
+  const protectionDays = leadTime + review;
+  const lands = Math.max(1, leadTime);
+  if (lands + review > forecast.dailyRates.length) return null;
+
+  const safety = computeSafetyStock({
+    forecast, leadTimeDays: leadTime, reviewPeriodDays: review, baseServiceLevelPct: settings.forecast.serviceLevelPct,
+    importance: v.importance ?? "B", leadTimeSpreadDays: supply.leadTimeSpreadDays ?? null, leadTimeReceipts: supply.leadTimeReceipts ?? 0,
+    manualMin: v.safetyStockQty,
+  });
 
   const unsellable = unsellableLotUnits(v, today, forecast.dailyRates);
   const sellableStock = Math.max(0, v.stockAvailable - unsellable);
@@ -110,14 +83,18 @@ export function suggestReplenishment(v: VariantSnapshot, today: string, settings
   const incomingQty = incoming.reduce((sum, po) => sum + po.qty, 0);
   const position = sellableStock + incomingQty;
 
-  const demandThrough = (days: number) => forecast.dailyRates.slice(0, days).reduce((sum, value) => sum + value, 0);
-  const reorderPoint = demandThrough(leadTime) + safetyStock;
+  const demandBetween = (from: number, to: number) => forecast.dailyRates.slice(from, to).reduce((sum, value) => sum + value, 0);
+  const reorderPoint = demandBetween(0, leadTime) + safety.value;
   const arrivals = arrivalsFrom(incoming, today);
   const risk = assessRisk(projectStockout(sellableStock, forecast.dailyRates, arrivals), arrivals, leadTime, settings.stockout);
   if (position > reorderPoint && !risk.level) return null;
 
-  const target = demandThrough(protectionDays) + safetyStock;
-  const rawNeed = target - position;
+  const { levels } = projectStockLevels(sellableStock, forecast.dailyRates, arrivals);
+  const stockWhenLands = levels[lands - 1] ?? sellableStock;
+  const landingInPeriod = arrivals.filter((arrival) => arrival.offset >= lands && arrival.offset < lands + review).reduce((sum, arrival) => sum + arrival.qty, 0);
+  const demandAfterLanding = demandBetween(lands, lands + review);
+  const target = demandAfterLanding + safety.value;
+  const rawNeed = target - stockWhenLands - landingInPeriod;
   if (rawNeed <= 0) return null;
 
   const suggestedQty = roundOrderQty(rawNeed, supply.minOrderQty, supply.orderMultiple);
@@ -136,7 +113,7 @@ export function suggestReplenishment(v: VariantSnapshot, today: string, settings
     orderByDate,
     stockoutDate,
     details: {
-      formula: "qty = forecast(leadTime + reviewPeriod) + safetyStock - (sellableStock + onOrder), rounded up to min order and multiple",
+      formula: "qty = forecast(review period after landing) + safetyStock - (stock projected when the order lands + goods landing in that period), rounded up to min order and multiple",
       dailyRate: round(rate, 3),
       forecast14: round(forecast.totals.d14, 1),
       model: forecast.model,
@@ -145,10 +122,9 @@ export function suggestReplenishment(v: VariantSnapshot, today: string, settings
       wape: forecast.wape === null ? null : round(forecast.wape, 3),
       leadTimeDays: leadTime,
       leadTimeSource: supply.leadTimeSource,
-      reviewPeriodDays: supply.reviewPeriodDays,
+      reviewPeriodDays: review,
       protectionDays,
-      safetyStock: round(safetyStock, 1),
-      safetyStockSource: configuredSafety ? "PRODUCT_SETTING" : `${modelSafety === null ? "AUTO" : "AUTO_QUANTILE"}_${settings.forecast.serviceLevelPct}PCT`,
+      ...safetyDetails(safety),
       stockAvailable: v.stockAvailable,
       unsellableLotUnits: unsellable,
       sellableStock,
@@ -156,6 +132,10 @@ export function suggestReplenishment(v: VariantSnapshot, today: string, settings
       incoming,
       position,
       reorderPoint: round(reorderPoint, 1),
+      landsInDays: lands,
+      stockWhenLands: round(stockWhenLands, 1),
+      landingInPeriod,
+      demandAfterLanding: round(demandAfterLanding, 1),
       target: round(target, 1),
       rawNeed: round(rawNeed, 1),
       minOrderQty: supply.minOrderQty,
