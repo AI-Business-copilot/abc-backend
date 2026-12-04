@@ -544,6 +544,9 @@ export class InventoryController {
   async getExpiringLots(req: Request, res: Response) {
     try {
       const businessId = String(res.locals.businessId || "");
+      // `scope=all` asks for every lot of the shop, including the ones another employee has
+      // taken. The alerts screen uses it, because it is a heads-up list and not a work queue.
+      const scopeAll = String(req.query.scope || "") === "all";
       const result = await lotService.getExpiringLots(businessId, {
         status: (String(req.query.status || "").toUpperCase() as any) || undefined,
         groupBy: String(req.query.groupBy || "") || undefined,
@@ -551,6 +554,8 @@ export class InventoryController {
         shelfCellId: String(req.query.shelfCellId || "") || undefined,
         skip: Math.max(0, Number(req.query.skip) || 0),
         take: Math.min(100, Math.max(1, Number(req.query.take) || 20)),
+        // Without an actor the list is not narrowed down.
+        actor: scopeAll ? undefined : actorOf(res),
       });
       return res.json(result);
     } catch (err: any) {
