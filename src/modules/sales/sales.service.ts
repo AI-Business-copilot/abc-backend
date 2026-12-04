@@ -43,6 +43,15 @@ export async function allocateStock(tx: Prisma.TransactionClient, businessId: st
   const variant = await tx.productVariant.findFirst({ where: { id: variantId, businessId }, include: { template: true } });
   if (!variant?.isActive) throw new HttpError(404, "Active SKU not found in this business.");
   if (variant.isLockedForAudit) throw new HttpError(409, "SKU is locked for stock audit.");
+  if (!variant.template.hasLotTracking) {
+    // SKU không theo lô giữ hàng cách ly ở cấp variant, nên phải chặn bán cả SKU
+    // cho tới khi số hàng đó được hủy.
+    const quarantined = await tx.variantQuarantine.findFirst({
+      where: { businessId, variantId, quarantineQty: { gt: 0 } },
+      select: { id: true },
+    });
+    if (quarantined) throw new HttpError(409, `SKU ${variant.sku} has quarantined goods that must be scrapped before it can be sold.`);
+  }
   const today = new Date(new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10));
   const balances = await tx.inventoryBalance.findMany({
     where: { businessId, variantId, ...(variant.template.hasLotTracking

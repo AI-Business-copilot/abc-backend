@@ -88,6 +88,11 @@ router.get("/lot-items/barcode/:barcode", requirePermission("inventory.read"), c
 router.get("/lots/:id", requirePermission("inventory.lot.read"), controller.getLot.bind(controller));
 router.post("/lots/:lotId/items/:itemId/quarantine", requirePermission("inventory.scrap.create"), controller.quarantineLot.bind(controller));
 
+// Hàng không theo lô thì cách ly ở cấp SKU. Bỏ cách ly khi kiểm tra lại thấy hàng còn dùng được.
+router.post("/variants/:variantId/quarantine", requirePermission("inventory.scrap.create"), controller.quarantineVariant.bind(controller));
+router.delete("/variants/:variantId/quarantine", requirePermission("inventory.scrap.create"), controller.releaseVariantQuarantine.bind(controller));
+router.get("/variants/:variantId/quarantine", requirePermission("inventory.lot.read"), controller.getVariantQuarantine.bind(controller));
+
 // F08: the shelves and the positions on them. Reading the shelves is part of the lot list,
 // so it needs the same permission as reading the lots.
 router.get("/shelves", requirePermission("inventory.lot.read"), controller.listShelves.bind(controller));

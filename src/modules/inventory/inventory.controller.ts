@@ -615,6 +615,47 @@ export class InventoryController {
     }
   }
 
+  /** Cách ly một số lượng hàng của SKU không theo lô, chờ lập phiếu hủy. */
+  async quarantineVariant(req: Request, res: Response) {
+    try {
+      const result = await lotService.quarantineVariant(
+        String(res.locals.businessId || ""),
+        String(req.params.variantId),
+        String(res.locals.userId || ""),
+        req.body ?? {},
+      );
+      return res.json(result);
+    } catch (err: any) {
+      return fail(res, err);
+    }
+  }
+
+  /** Trạng thái cách ly cấp SKU; null khi SKU đang bán bình thường. */
+  async getVariantQuarantine(req: Request, res: Response) {
+    try {
+      const result = await lotService.getVariantQuarantine(
+        String(res.locals.businessId || ""),
+        String(req.params.variantId),
+      );
+      return res.json(result);
+    } catch (err: any) {
+      return fail(res, err);
+    }
+  }
+
+  /** Bỏ cách ly: hàng kiểm tra lại thấy còn dùng được thì trả về kệ. */
+  async releaseVariantQuarantine(req: Request, res: Response) {
+    try {
+      const result = await lotService.releaseVariantQuarantine(
+        String(res.locals.businessId || ""),
+        String(req.params.variantId),
+      );
+      return res.json(result);
+    } catch (err: any) {
+      return fail(res, err);
+    }
+  }
+
   /** Put a lot item on a shelf. The cell is created when it does not exist yet. */
   async assignLotItemShelf(req: Request, res: Response) {
     try {
