@@ -22,6 +22,8 @@ export interface LeadTimeHistory {
   /** Median days from order date to receipt. */
   medianDays: number;
   receipts: number;
+  /** Standard deviation of those days; null when there are too few receipts to tell. */
+  spreadDays?: number | null;
 }
 
 export const MIN_HISTORY_RECEIPTS = 2;
@@ -61,6 +63,8 @@ export function resolveSupply(
     orderMultiple: lcmCapped(chosen?.orderMultiple ?? 1, variant.packSize, multiple),
     leadTimeDays,
     leadTimeSource,
+    leadTimeSpreadDays: observed?.spreadDays ?? null,
+    leadTimeReceipts: observed?.receipts ?? 0,
     reviewPeriodDays: variant.reviewPeriodDays,
     noSupplier: chosen === null,
   };
