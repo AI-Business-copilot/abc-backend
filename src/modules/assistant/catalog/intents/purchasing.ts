@@ -17,7 +17,8 @@ const toOrder: Intent = {
   keywords: ["cần nhập", "nhập thêm", "đặt hàng", "nhập hàng", "gợi ý nhập"],
   async run(_ctx, slots) {
     const data = await replenishmentService.list(_ctx.businessId, {});
-    const pending = data.items.filter((entry) => entry.status === "PENDING");
+    // Products still short once the stock and the orders on the way are counted, with the quantity still missing.
+    const pending = data.items.filter((entry) => (entry.supply ? entry.suggestedQty > 0 : entry.status === "PENDING"));
     const basis = { sources: ["Gợi ý nhập hàng từ phân tích tồn kho và dự báo"], period: data.forecastAsOf ? `Dữ liệu bán đến hết ${fullDay(data.forecastAsOf)}` : undefined, notes: data.forecastReady ? [] : ["Dự báo chưa sẵn sàng nên một số gợi ý có thể chưa đầy đủ."] };
     const actions = [{ label: "Mở Gợi ý nhập hàng", to: "/app/replenishment" }];
     if (!pending.length) return { headline: "Hiện chưa có mã hàng nào cần nhập thêm.", tone: "good", empty: true, basis, actions };
@@ -41,12 +42,22 @@ const suggestion: Intent = {
     const target = await variantName(ctx.businessId, slots.item!);
     const data = await replenishmentService.list(ctx.businessId, {});
     const entry = data.items.find((row) => row.variantId === target.id);
-    const basis = { sources: ["Gợi ý nhập hàng từ phân tích tồn kho và dự báo"], notes: ["Số lượng gợi ý = nhu cầu trong thời gian đặt và chờ hàng + tồn an toàn − (tồn bán được + hàng đang về)."] };
+    const basis = { sources: ["Gợi ý nhập hàng từ phân tích tồn kho và dự báo"], notes: ["Số lượng gợi ý = nhu cầu trong thời gian đặt và chờ hàng + tồn an toàn − (tồn bán được + hàng đang về). Tồn và đơn đang về được đọc tại thời điểm hỏi."] };
     const actions = [{ label: "Xem căn cứ gợi ý", to: `/app/replenishment?variant=${target.id}` }];
     if (!entry) return { headline: `${target.label} hiện chưa có gợi ý nhập: tồn và hàng đang về được đánh giá là đủ cho thời gian tới.`, tone: "good", empty: true, basis, actions };
-    const ordered = entry.status === "ORDERED";
+    const supply = entry.supply;
+    if (supply?.state === "COVERED") {
+      const reason = supply.onOrder > 0 ? `hàng đang về ${int(supply.onOrder)} cái đã đủ cho thời gian tới` : "tồn kho đủ cho thời gian tới";
+      return { headline: `${target.label} hiện không cần nhập thêm: ${reason}.`, tone: "good", empty: true, basis, actions };
+    }
+    if (supply && entry.suggestedQty === 0) {
+      const timing = supply.state === "ORDER_LATE" ? "nhưng về sau ngày dự kiến hết hàng" : "nhưng về sát ngày dự kiến hết hàng";
+      return { headline: `${target.label} đã có ${int(supply.onOrder)} cái đang về, ${timing}. Hãy xác nhận ngày giao với nhà cung cấp.`, tone: "warn", basis, actions };
+    }
+    const ordered = supply ? false : entry.status === "ORDERED";
+    const partly = supply && supply.onOrder > 0 ? ` (đã đặt ${int(supply.onOrder)} cái, đây là phần còn thiếu)` : "";
     return {
-      headline: ordered ? `${target.label} đã có đơn nhập${entry.poCode ? ` ${entry.poCode}` : ""}.` : `Nên cân nhắc nhập ${int(entry.suggestedQty)} cái ${target.label}${entry.supplierName ? ` từ ${entry.supplierName}` : ""}${entry.orderByDate ? `, đặt trước ${fullDay(entry.orderByDate)}` : ""}.`,
+      headline: ordered ? `${target.label} đã có đơn nhập${entry.poCode ? ` ${entry.poCode}` : ""}.` : `Nên cân nhắc nhập ${int(entry.suggestedQty)} cái ${target.label}${partly}${entry.supplierName ? ` từ ${entry.supplierName}` : ""}${entry.orderByDate ? `, đặt trước ${fullDay(entry.orderByDate)}` : ""}.`,
       tone: ordered ? "info" : entry.urgency === "CRITICAL" ? "bad" : "warn",
       kpis: [{ label: "Nên nhập", value: `${int(entry.suggestedQty)} cái` }, { label: "Ước tính chi phí", value: compact(entry.amount) }, { label: "Mức độ", value: URGENCY[entry.urgency] ?? entry.urgency }, { label: "Có thể hết hàng", value: entry.stockoutDate ? fullDay(entry.stockoutDate) : "Chưa xác định" }],
       basis, actions,

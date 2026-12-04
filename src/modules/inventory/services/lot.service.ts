@@ -134,10 +134,53 @@ export interface ExpiringProductGroup {
   skus: ExpiringProductSku[];
 }
 
+/**
+ * Where a lot asked for by id sits in the product list. The status says which tab holds it and
+ * the page says which page of that tab, so the screen can open on the right row.
+ */
+export interface LotFocus {
+  lotItemId: string;
+  found: boolean;
+  status?: LotStatusName;
+  page?: number;
+  productId?: string;
+  skuId?: string;
+}
+
 export interface ExpiringLotsResult {
   lots: LotItemWithStatus[] | ExpiringLotBatch[] | ExpiringProductGroup[];
   total: number;
   summary: Record<string, number>;
+  /** Present only when the caller asked for one lot with focusLotItemId. */
+  focus?: LotFocus;
+}
+
+/** EXPIRED: the expiry date is today or earlier. UNSELLABLE: not expired yet, but within the days the system no longer allows selling. */
+export type LotAttentionKind = "EXPIRED" | "UNSELLABLE";
+/** NONE: no scrap order yet. PENDING: waiting for the Owner. REDO: the last order was rejected or cancelled. */
+export type LotAttentionHandling = "NONE" | "PENDING" | "REDO";
+
+export interface LotAttentionItem {
+  lotItemId: string;
+  lotId: string;
+  lotNumber: string;
+  productId: string;
+  productName: string;
+  variantId: string;
+  sku: string;
+  expirationDate: Date;
+  daysUntilExpiry: number;
+  kind: LotAttentionKind;
+  quantity: number;
+  shelfCell: LotItemShelfCell | null;
+  handling: LotAttentionHandling;
+  scrapOrder: { id: string; scrapCode: string; status: string } | null;
+}
+
+export interface LotAttentionResult {
+  items: LotAttentionItem[];
+  total: number;
+  summary: { expired: number; unsellable: number; awaitingApproval: number; needsAction: number };
 }
 
 /**
@@ -410,7 +453,7 @@ export class LotService {
     businessId: string,
     status?: LotStatusName,
     shelfCellId?: string,
-  ): Promise<{ matching: LotItemWithStatus[]; summary: Record<string, number> }> {
+  ): Promise<{ matching: LotItemWithStatus[]; allItems: LotItemWithStatus[]; summary: Record<string, number> }> {
     const wanted: LotStatusName[] = status ? [status] : DEFAULT_EXPIRING_STATUSES;
 
     const rows = await prisma.productLotItem.findMany({
@@ -441,7 +484,7 @@ export class LotService {
       summary[item.effectiveStatus.toLowerCase()]++;
     }
 
-    return { matching, summary };
+    return { matching, allItems, summary };
   }
 
   /**
@@ -490,6 +533,10 @@ export class LotService {
        * still work on. Without it, every lot is returned.
        */
       actor?: LotVisibilityActor;
+       * Open the list on this lot item. With groupBy "product" the status is taken from the lot
+       * itself, whatever status was asked for, and the page is the one that holds its product.
+       */
+      focusLotItemId?: string;
     },
   ): Promise<ExpiringLotsResult> {
     if (filters?.status && !ALL_LOT_STATUSES.includes(filters.status)) {
@@ -497,12 +544,35 @@ export class LotService {
     }
 
     const take = filters?.take || 20;
-    const skip = filters?.skip || 0;
-    const { matching, summary } = await this.loadExpiringItems(
-      businessId,
-      filters?.status,
-      filters?.shelfCellId,
-    );
+    let skip = filters?.skip || 0;
+    const loaded = await this.loadExpiringItems(businessId, filters?.status, filters?.shelfCellId);
+    let { matching } = loaded;
+    const { summary } = loaded;
+
+    let focus: LotFocus | undefined;
+    if (filters?.groupBy === "product" && filters.focusLotItemId) {
+      const target = loaded.allItems.find((item) => item.id === filters.focusLotItemId);
+      if (!target) {
+        focus = { lotItemId: filters.focusLotItemId, found: false };
+      } else {
+        // The lot is shown under the tab of its own status: the alert that pointed here may
+        // have been raised for another status, or be out of date.
+        matching = loaded.allItems.filter((item) => item.effectiveStatus === target.effectiveStatus);
+        summary.total = matching.length;
+        const products = this.groupByProduct(matching);
+        const index = products.findIndex((product) => product.id === target.variant.template.id);
+        const page = Math.floor(Math.max(0, index) / take) + 1;
+        skip = (page - 1) * take;
+        focus = {
+          lotItemId: target.id,
+          found: true,
+          status: target.effectiveStatus as LotStatusName,
+          page,
+          productId: target.variant.template.id,
+          skuId: target.variant.id,
+        };
+      }
+    }
 
     // The counts are counted over every lot of the shop, so the numbers on the screen stay the
     // real totals. Only the list is narrowed down to the lots this person may still work on.
@@ -513,6 +583,7 @@ export class LotService {
         lots: this.groupByProduct(visible).slice(skip, skip + take),
         total: this.countProducts(visible),
         summary,
+        ...(focus ? { focus } : {}),
       };
     }
 
@@ -546,6 +617,79 @@ export class LotService {
       lots: grouped.slice(skip, skip + take),
       total: grouped.length,
       summary,
+    };
+  }
+
+  /**
+   * The lots the staff have to deal with now: expired lots that still have stock, plus lots the
+   * system no longer allows selling. It reads the lots directly, so it is always as current as
+   * the lot list and does not depend on an analysis run.
+   *
+   * A lot whose scrap order is waiting for the Owner stays in the list, marked PENDING, so the
+   * staff can see it has been handled. Scrapped lots drop out. No cost is returned: staff do not
+   * read finance data.
+   */
+  async getLotAttention(
+    businessId: string,
+    options: { skip?: number; take?: number } = {},
+  ): Promise<LotAttentionResult> {
+    const take = Math.min(100, Math.max(1, options.take || 20));
+    const skip = Math.max(0, options.skip || 0);
+
+    const rows = await prisma.productLotItem.findMany({
+      where: {
+        businessId,
+        status: { not: "SCRAPPED" },
+        variant: { template: { hasLotTracking: true } },
+        OR: [{ expirationDate: { lte: new Date() } }, { status: "UNUSABLE" }],
+      },
+      select: this.itemSelect(),
+      orderBy: { expirationDate: "asc" },
+    });
+
+    const all: LotAttentionItem[] = [];
+    for (const row of rows) {
+      const item = this.toItemView(row);
+      if (item.onHand <= 0 || item.effectiveStatus === "SCRAPPED") continue;
+      const expired = item.daysUntilExpiry <= 0;
+      if (!expired && item.effectiveStatus !== "UNUSABLE") continue;
+
+      const orderStatus = item.scrapOrder?.status;
+      all.push({
+        lotItemId: item.id,
+        lotId: item.lotId,
+        lotNumber: item.lotNumber,
+        productId: item.variant.template.id,
+        productName: item.variant.template.name,
+        variantId: item.variant.id,
+        sku: item.variant.sku,
+        expirationDate: item.expirationDate,
+        daysUntilExpiry: item.daysUntilExpiry,
+        kind: expired ? "EXPIRED" : "UNSELLABLE",
+        quantity: item.onHand,
+        shelfCell: item.shelfCell,
+        handling: orderStatus === "PENDING" ? "PENDING" : orderStatus === "REJECTED" || orderStatus === "CANCELLED" ? "REDO" : "NONE",
+        scrapOrder: item.scrapOrder,
+      });
+    }
+
+    // Lots nobody has handled come first, then the longest overdue.
+    all.sort((a, b) => {
+      const waitingA = a.handling === "PENDING" ? 1 : 0;
+      const waitingB = b.handling === "PENDING" ? 1 : 0;
+      return waitingA - waitingB || a.daysUntilExpiry - b.daysUntilExpiry || a.productName.localeCompare(b.productName);
+    });
+
+    const awaitingApproval = all.filter((item) => item.handling === "PENDING").length;
+    return {
+      items: all.slice(skip, skip + take),
+      total: all.length,
+      summary: {
+        expired: all.filter((item) => item.kind === "EXPIRED").length,
+        unsellable: all.filter((item) => item.kind === "UNSELLABLE").length,
+        awaitingApproval,
+        needsAction: all.length - awaitingApproval,
+      },
     };
   }
 

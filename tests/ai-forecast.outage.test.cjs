@@ -15,6 +15,7 @@ test("outage preserves existing forecast-dependent alerts while independent aler
   const original = prisma.$transaction;
   prisma.$transaction = async (fn) => fn({
     $queryRaw: async () => [],
+    aiAlertHide: { findMany: async () => [] },
     aiInsightRun: {
       findFirst: async () => ({ id: "run", status: "RUNNING" }),
       update: async () => ({}),
@@ -85,6 +86,7 @@ test("failure to mark success rolls back staged findings and forecasts", async (
     staged = [];
     const value = await fn({
       $queryRaw: async () => [],
+      aiAlertHide: { findMany: async () => [] },
       aiInsightRun: {
         findFirst: async () => ({ id: "run", status: "RUNNING" }),
         update: async () => { throw new Error("status write failed"); },
@@ -156,12 +158,13 @@ test("unavailable forecasts remain visible as stale and cannot create draft orde
   });
   forecasts.findFirst = async () => ({ asOf: new Date("2025-01-27T00:00:00Z") });
   suggestions.findMany = async () => [];
-  t.after(() => { [runs.findFirst, forecasts.findFirst, suggestions.findMany] = previous; });
+  prisma.aiAlertHide = { findMany: async () => [] };
+  t.after(() => { [runs.findFirst, forecasts.findFirst, suggestions.findMany] = previous; delete prisma.aiAlertHide; });
   const result = await replenishmentService.list("business", {});
   assert.equal(result.forecastReady, false);
   assert.equal(result.forecastAsOf, "2025-01-27");
   await assert.rejects(
-    replenishmentService.createDraftOrders("business", "auth", "user", { items: [{ id: "item" }] }),
+    replenishmentService.createOrders("business", "auth", "user", { items: [{ id: "item" }] }),
     /không khả dụng/,
   );
 });

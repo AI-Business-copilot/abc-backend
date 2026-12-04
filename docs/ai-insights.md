@@ -387,6 +387,15 @@ Số lượng bán có thể nhập tay hoặc lấy tổng dự báo ngày đ�
 
 Giới hạn cho mỗi kịch bản: số lượng 0–1.000.000; giá bán và giá vốn 0–10.000.000.000; giảm giá 0–100%; chi phí vận hành cả kỳ 0–1.000.000.000.000. Giá trị là chuỗi thập phân không âm, tối đa hai chữ số lẻ. Để trống chi phí nghĩa là chưa có giả định, không phải 0.
 
+### Bảng "Giảm bao nhiêu thì bán thêm bao nhiêu?" – `getPriceResponse`
+
+Các gợi ý "Giảm giá 5%/10%" chỉ đổi mức giảm và giữ nguyên số lượng, nên không cho biết giảm có lợi hay không. Bảng này dùng dịch vụ dự báo v2 (`POST /v2/forecasts:price-response`, chỉ khi `FORECAST_SERVICE_API=v2`) để ước lượng số bán của **một SKU** trong kỳ 7/14/28 ngày kể từ ngày mai nếu giảm giá đồng đều cả kỳ ở các mức 0, 10, 15, 20, 25, 30, 40 và 50%. API `GET /api/business-data/profit-simulation/price-response?variantId=...&days=7|14|28` (cùng quyền `analytics.read` và `finance.read`) trả `levels` gồm số bán dự kiến, mức tăng so với không giảm và khoảng 80% (đã hiệu chuẩn, gần đúng vì kỳ bắt đầu ngày mai).
+
+- **Điều kiện:** cần lần phân tích gần nhất đã sẵn sàng và có dự báo cho SKU (cùng điều kiện với dự báo của kịch bản), để doanh số hôm qua đã nằm trong bảng số liệu. Thiếu điều kiện trả `UNAVAILABLE` kèm lý do; giao diện vẫn cho nhập tay số lượng.
+- **Cách tính:** dựng lại đúng dữ liệu của lần dự báo cho riêng SKU đó (`buildSnapshot` có tham số `variantId` để không đọc cả cửa hàng), kế hoạch khuyến mãi và ngày nghỉ hiện có; trong kỳ, mức giảm đồng đều thay cho khuyến mãi đang lên kế hoạch (giao diện báo nếu có). SKU bán chậm hoặc ít ngày bán ổn định dùng mức bán nền là trung bình 28 ngày, chỉ phần tăng do giảm giá lấy từ mô hình.
+- **Lợi nhuận gộp ước tính** tính ở trình duyệt: `min(số bán, tồn có thể bán + đang về) × (giá × (1 − mức giảm) − giá vốn)`; hàng "Lợi nhuận cao nhất" được đánh dấu và nút "Thử mức này" điền mức giảm và số lượng vào kịch bản.
+- **Độ tin cậy:** mô hình chỉ thấy khuyến mãi từ 10% đến 50% khi huấn luyện nên không ước lượng dưới 10% (thử nghiệm: mức 5% bị đoán cao gấp đôi). Trên dữ liệu kiểm tra, mức tăng trung bình theo dự đoán sát mức tăng thật ở 10–40% (giảm 20%: +62% so với +65%) nhưng thấp hơn ở 50% (+203% so với +263%), và độ nhạy từng SKU chỉ được nắm một phần (tương quan giữa các SKU khoảng 0,2): đây là mức tăng điển hình, không phải độ co giãn riêng của mặt hàng, và chưa được đo bằng dữ liệu bán thật. Giao diện ghi rõ điều này.
+
 Tính bằng Decimal: tiền hàng = lượng × giá; giảm giá = lượng × giá × tỷ lệ / 100; giá vốn = lượng × giá vốn/đơn vị. Làm tròn từng khoản tiền đến hai chữ số theo HALF_UP; doanh thu sau giảm giá = tiền hàng − giảm giá; lợi nhuận gộp = doanh thu sau giảm giá − giá vốn. Kết quả sau chi phí chỉ tính khi đã nhập chi phí; chênh lệch sau chi phí chỉ tính nếu cả hai kịch bản đều có chi phí. Tỷ lệ thay đổi chỉ tính khi giá trị cơ sở dương.
 
 Đây là mô phỏng theo giả định, không bao gồm trả hàng, thuế hay chi phí chưa nhập; kết quả sau chi phí không phải lợi nhuận ròng. Forecast và giá tại thời điểm đọc không bảo đảm còn phù hợp khi người dùng ra quyết định.

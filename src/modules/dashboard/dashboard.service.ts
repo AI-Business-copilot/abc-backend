@@ -1,6 +1,9 @@
 import { Prisma } from "@prisma/client";
 
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
+import { activeHides } from "../ai-insights/alert-hides";
+import { countOpenInsights } from "../ai-insights/insight-live";
+import { businessToday } from "../ai-insights/snapshot/build-snapshot";
 
 export class DashboardService {
   async getOwnerMetrics(businessId: string, period = "30d") {
@@ -182,9 +185,9 @@ export class DashboardService {
     });
 
     // Open AI Insights count
-    const openAiInsightsCount = await prisma.aiInsight.count({
-      where: { businessId, status: { in: ["OPEN", "ACKNOWLEDGED"] } },
-    });
+    // Alerts the owner has hidden for a while do not count as open findings, nor do stock-risk alerts that stock or
+    // orders on the way already cover.
+    const openAiInsightsCount = await countOpenInsights(businessId, await activeHides(prisma, businessId, await businessToday()));
 
     return {
       financials: {

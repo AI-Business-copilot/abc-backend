@@ -1614,6 +1614,20 @@ model AiInsightSettings {
   @@map("ai_insight_settings")
 }
 
+/// A threshold plan the owner saved to apply again later (thresholds only, no closed days). Names are unique per shop, case-insensitively, through a SQL index.
+model AiSettingPlan {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId String   @map("business_id") @db.Uuid
+  name       String   @db.VarChar(50)
+  settings   Json     @db.JsonB
+  createdBy  String?  @map("created_by") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  @@index([businessId], map: "idx_ai_setting_plans_business")
+  @@map("ai_setting_plans")
+}
+
 model AiInsightRun {
   id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   businessId  String    @map("business_id") @db.Uuid
@@ -1749,6 +1763,24 @@ model AiReplenishmentItem {
   @@unique([businessId, variantId], map: "uq_ai_replenishment_variant")
   @@index([businessId, status, urgency], map: "idx_ai_replenishment_status")
   @@map("ai_replenishment_items")
+}
+
+model AiAlertHide {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId String   @map("business_id") @db.Uuid
+  variantId  String   @map("variant_id") @db.Uuid
+  /// out_of_stock | expiry | excess | declining
+  alertGroup String   @map("alert_group") @db.VarChar(20)
+  /// Only for per-lot alerts (expiry); empty otherwise.
+  lotItemId  String?  @map("lot_item_id") @db.Uuid
+  /// The first day the alert shows again; hidden while today is before it. At most 28 days ahead.
+  hiddenUntil DateTime @map("hidden_until") @db.Date
+  createdBy  String?  @map("created_by") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  // Unique per (business, variant, group, COALESCE(lot item, nil uuid)) through a SQL index.
+  @@index([businessId, hiddenUntil], map: "idx_ai_alert_hides_business")
+  @@map("ai_alert_hides")
 }
 
 model ChannelDailyProductMetric {

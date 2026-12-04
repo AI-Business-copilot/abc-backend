@@ -6,19 +6,19 @@ import { businessDataService } from "../business-data/business-data.service";
 import { attachForecasts } from "../ai-forecast/forecast-client";
 import { loadPromotionContext } from "../ai-forecast/forecast-context";
 import { persistForecasts, persistReplenishment } from "../ai-forecast/replenishment.service";
-import { analyze, nextStatus } from "./engine";
-import { DEFAULT_SETTINGS, resolveSettings } from "./settings";
+import { analyze } from "./engine";
+import { alertHides, activeHides, hideLookup, insightHiddenWhere, type HideRow } from "./alert-hides";
+import { loadInsightSettings, saveInsightSettings, type SaveOptions } from "./settings-store";
+import { isStockRiskType, liveInsightsFor, STOCK_RISK_TYPES, type LiveInsight, type StoredInsight } from "./insight-live";
 import { addDays, buildSnapshot, businessToday, windowStart } from "./snapshot/build-snapshot";
 import {
   INSIGHT_GROUPS,
   INSIGHT_GROUP_TYPES,
-  INSIGHT_STATUSES,
   INSIGHT_TYPES,
   SEVERITIES,
   groupOfType,
   type InsightGroup,
   type InsightSettings,
-  type InsightStatus,
   type InsightType,
   type Severity,
 } from "./types";
@@ -47,34 +47,62 @@ const insightInclude = {
   lotItem: { select: { expirationDate: true, lot: { select: { lotNumber: true } } } },
 } satisfies Prisma.AiInsightInclude;
 
+/** Largest number of alerts returned at once for the screen to filter itself. */
+export const MAX_ALL_INSIGHTS = 500;
+
+interface Entry { row: { priorityScore: number; lastDetectedAt: Date }; hide?: HideRow; live?: LiveInsight }
+
+/** Not hidden first, then hidden, then the ones stock or orders already cover; by priority and recency within each. */
+function orderEntries<T extends Entry>(entries: T[]): T[] {
+  const rank = (entry: Entry) => (entry.live?.covered ? 2 : entry.hide ? 1 : 0);
+  return entries.sort((a, b) => rank(a) - rank(b) ||
+    (b.live?.priorityScore ?? b.row.priorityScore) - (a.live?.priorityScore ?? a.row.priorityScore) ||
+    b.row.lastDetectedAt.getTime() - a.row.lastDetectedAt.getTime());
+}
+
 export class AiInsightsService {
   async getSettings(businessId: string): Promise<InsightSettings> {
-    const row = await prisma.aiInsightSettings.findUnique({ where: { businessId } });
-    if (!row) return DEFAULT_SETTINGS;
-    try {
-      const settings = resolveSettings(row.settings);
-      return { ...settings, forecast: { ...settings.forecast, minSeriesDays: Math.max(28, settings.forecast.minSeriesDays) } };
-    } catch {
-      return DEFAULT_SETTINGS;
-    }
+    return loadInsightSettings(businessId);
   }
 
-  async updateSettings(businessId: string, userId: string, input: unknown) {
-    const settings = resolveSettings(input, DEFAULT_SETTINGS);
-    if (settings.forecast.minSeriesDays < 28) throw new HttpError(400, "forecast.minSeriesDays must be at least 28.");
-    await prisma.aiInsightSettings.upsert({
-      where: { businessId },
-      create: { businessId, settings: settings as unknown as Prisma.InputJsonValue, updatedBy: userId },
-      update: { settings: settings as unknown as Prisma.InputJsonValue, updatedBy: userId, updatedAt: new Date() },
-    });
-    return settings;
+  async updateSettings(businessId: string, userId: string, input: unknown, options?: SaveOptions) {
+    return (await saveInsightSettings(businessId, userId, input, options)).settings;
   }
 
+  /**
+   * Every active alert in one answer, in the order the screen shows them (not hidden first, then hidden, then the ones
+   * stock or orders already cover), so the screen can filter, search and page without asking again. When there are more
+   * than `MAX_ALL_INSIGHTS`, only the total comes back with `truncated`, and the screen asks for pages instead.
+   */
+  private async listAll(businessId: string) {
+    const where: Prisma.AiInsightWhereInput = { businessId, status: { not: "RESOLVED" } };
+    const total = await prisma.aiInsight.count({ where });
+    if (total > MAX_ALL_INSIGHTS) return { page: 1, pageSize: MAX_ALL_INSIGHTS, total, items: [], truncated: true };
+    const [rows, hides, freshness] = await Promise.all([
+      prisma.aiInsight.findMany({ where, include: insightInclude }),
+      businessToday().then((today) => activeHides(prisma, businessId, today)),
+      this.freshness(businessId),
+    ]);
+    const live = await this.liveSafely(businessId, rows);
+    const lookup = hideLookup(hides);
+    const entries = orderEntries(rows.map((row) => ({ row, hide: lookup.forInsight(row), live: live.get(row.id) })));
+    return {
+      page: 1, pageSize: Math.max(1, entries.length), total: entries.length, truncated: false,
+      items: entries.map((entry) => presentInsight(entry.row, freshness, entry.hide, entry.live)),
+    };
+  }
+
+  /**
+   * Alerts that are still active, the ones not hidden first and the hidden ones after them.
+   * A hidden alert is still recalculated like any other; it only moves to the end of the list.
+   * `includeHidden=false` leaves the hidden ones out. `all=true` returns everything at once (see `listAll`).
+   */
   async list(businessId: string, query: Record<string, unknown>) {
+    if (["true", "1"].includes(String(query.all))) return this.listAll(businessId);
     const type = pick<InsightType>(query.type, INSIGHT_TYPES, "type");
     const group = pick<InsightGroup>(query.group, INSIGHT_GROUPS, "group");
     const severity = pick<Severity>(query.severity, SEVERITIES, "severity");
-    const status = pick<InsightStatus>(query.status, INSIGHT_STATUSES, "status");
+    const includeHidden = !["false", "0"].includes(String(query.includeHidden ?? "true"));
     const page = positiveInt(query.page, 1, 100_000);
     const pageSize = positiveInt(query.pageSize, 25, 100);
     const groupTypes = group ? INSIGHT_GROUP_TYPES[group] : undefined;
@@ -84,38 +112,89 @@ export class AiInsightsService {
     if (search !== undefined && (typeof search !== "string" || search.length > 100)) throw new HttpError(400, "search is invalid.");
     const needle = search?.trim();
 
-    const where: Prisma.AiInsightWhereInput = {
+    const baseWhere: Prisma.AiInsightWhereInput = {
       businessId,
       ...(typeFilter ? { type: typeFilter } : {}),
-      ...(severity ? { severity } : {}),
       ...(needle ? { variant: { OR: [
         { sku: { contains: needle, mode: "insensitive" } },
         { template: { name: { contains: needle, mode: "insensitive" } } },
       ] } } : {}),
-      status: status ?? { in: ["OPEN", "ACKNOWLEDGED"] },
+      status: { not: "RESOLVED" },
     };
+    const where: Prisma.AiInsightWhereInput = severity ? { ...baseWhere, severity } : baseWhere;
+    const orderBy: Prisma.AiInsightOrderByWithRelationInput[] = [{ priorityScore: "desc" }, { lastDetectedAt: "desc" }];
+    const skip = (page - 1) * pageSize;
 
-    const [total, rows, freshness] = await Promise.all([
-      prisma.aiInsight.count({ where }),
-      prisma.aiInsight.findMany({
-        where,
-        include: insightInclude,
-        orderBy: [{ priorityScore: "desc" }, { lastDetectedAt: "desc" }],
-        skip: (page - 1) * pageSize,
-        take: pageSize,
-      }),
-      this.freshness(businessId),
-    ]);
-    return { page, pageSize, total, items: rows.map((row) => presentInsight(row, freshness)) };
+    const today = await businessToday();
+    const hides = await activeHides(prisma, businessId, today);
+    const hiddenWhere = insightHiddenWhere(hides);
+
+    // Stock-risk alerts follow the stock and orders as they are now, so their severity, and with it their order,
+    // can differ from what was stored: those lists are sorted and paged here instead of in the database.
+    const candidateTypes: readonly string[] = typeFilter ? (typeof typeFilter === "string" ? [typeFilter] : [...typeFilter.in]) : INSIGHT_TYPES;
+    if (candidateTypes.some(isStockRiskType)) {
+      const all = await prisma.aiInsight.findMany({ where: baseWhere, include: insightInclude });
+      const [freshness, live] = await Promise.all([this.freshness(businessId), this.liveSafely(businessId, all)]);
+      const lookup = hideLookup(hides);
+      const decorated = orderEntries(all
+        .map((row) => ({ row, hide: lookup.forInsight(row), live: live.get(row.id) }))
+        .filter((entry) => (includeHidden || !entry.hide) && (!severity || (entry.live?.severity ?? entry.row.severity) === severity)));
+              return {
+        page, pageSize, total: decorated.length,
+        items: decorated.slice(skip, skip + pageSize).map((entry) => presentInsight(entry.row, freshness, entry.hide, entry.live)),
+      };
+    }
+
+    let total: number;
+    let rows: InsightRow[];
+    if (!hiddenWhere) {
+      [total, rows] = await Promise.all([
+        prisma.aiInsight.count({ where }),
+        prisma.aiInsight.findMany({ where, include: insightInclude, orderBy, skip, take: pageSize }),
+      ]);
+    } else {
+      // The visible alerts come first and the hidden ones follow, so a page can span both.
+      const visibleWhere: Prisma.AiInsightWhereInput = { AND: [where, { NOT: hiddenWhere }] };
+      const hiddenOnly: Prisma.AiInsightWhereInput = { AND: [where, hiddenWhere] };
+      const [visibleCount, hiddenCount] = await Promise.all([
+        prisma.aiInsight.count({ where: visibleWhere }),
+        includeHidden ? prisma.aiInsight.count({ where: hiddenOnly }) : Promise.resolve(0),
+      ]);
+      total = visibleCount + hiddenCount;
+      rows = skip < visibleCount
+        ? await prisma.aiInsight.findMany({ where: visibleWhere, include: insightInclude, orderBy, skip, take: pageSize })
+        : [];
+      const missing = pageSize - rows.length;
+      if (includeHidden && missing > 0) {
+        rows = [...rows, ...await prisma.aiInsight.findMany({
+          where: hiddenOnly, include: insightInclude, orderBy, skip: Math.max(0, skip - visibleCount), take: missing,
+        })];
+      }
+    }
+    const freshness = await this.freshness(businessId);
+    const lookup = hideLookup(hides);
+    return { page, pageSize, total, items: rows.map((row) => presentInsight(row, freshness, lookup.forInsight(row))) };
   }
 
   async get(businessId: string, id: string) {
-    const [row, freshness] = await Promise.all([
+    const [row, freshness, hides] = await Promise.all([
       prisma.aiInsight.findFirst({ where: { id, businessId }, include: insightInclude }),
       this.freshness(businessId),
+      businessToday().then((today) => activeHides(prisma, businessId, today)),
     ]);
     if (!row) throw new HttpError(404, "Insight not found.");
-    return presentInsight(row, freshness);
+    const live = await this.liveSafely(businessId, [row]);
+    return presentInsight(row, freshness, hideLookup(hides).forInsight(row), live.get(row.id));
+  }
+
+  /** The live view of stock-risk alerts; if it cannot be read, the stored alerts are shown rather than failing the page. */
+  private async liveSafely(businessId: string, rows: readonly StoredInsight[]): Promise<Map<string, LiveInsight>> {
+    try {
+      return await liveInsightsFor(businessId, rows);
+    } catch (error) {
+      console.error(`Live stock view unavailable for business ${businessId}.`, error);
+      return new Map();
+    }
   }
 
   /** What "current" means for a finding: produced by the latest successful run, which is recent and (for forecast-based rules) has a ready forecast. */
@@ -138,15 +217,52 @@ export class AiInsightsService {
   }
 
   async summary(businessId: string) {
-    const [groups, latestRun] = await Promise.all([
-      prisma.aiInsight.groupBy({
-        by: ["type", "severity"],
-        where: { businessId, status: { in: ["OPEN", "ACKNOWLEDGED"] } },
-        _count: { _all: true },
-        _sum: { valueAtRisk: true },
+    const today = await businessToday();
+    const hides = await activeHides(prisma, businessId, today);
+    const hiddenWhere = insightHiddenWhere(hides);
+    const stockTypes = [...STOCK_RISK_TYPES];
+    const active: Prisma.AiInsightWhereInput = { businessId, status: { not: "RESOLVED" }, type: { notIn: stockTypes } };
+    const countBy = (where: Prisma.AiInsightWhereInput) => prisma.aiInsight.groupBy({
+      by: ["type", "severity"],
+      where,
+      _count: { _all: true },
+      _sum: { valueAtRisk: true },
+    });
+    type Bucket = { type: string; severity: string; count: number; value: number };
+    const toBuckets = (rows: Array<{ type: string; severity: string; _count: { _all: number }; _sum: { valueAtRisk: unknown } }>): Bucket[] =>
+      rows.map((row) => ({ type: row.type, severity: row.severity, count: row._count._all, value: Number(row._sum.valueAtRisk ?? 0) }));
+    // Hidden alerts are left out of the counts and reported on their own, so hiding really quiets the page
+    // without hiding that something urgent is still there.
+    const [visibleRows, hiddenRows, stockRows, latestRun] = await Promise.all([
+      countBy(hiddenWhere ? { AND: [active, { NOT: hiddenWhere }] } : active),
+      hiddenWhere ? countBy({ AND: [active, hiddenWhere] }) : Promise.resolve([]),
+      prisma.aiInsight.findMany({
+        where: { businessId, status: { not: "RESOLVED" }, type: { in: stockTypes } },
+        select: { id: true, type: true, severity: true, valueAtRisk: true, priorityScore: true, variantId: true, lotItemId: true, metrics: true },
       }),
       prisma.aiInsightRun.findFirst({ where: { businessId }, orderBy: { startedAt: "desc" } }),
     ]);
+    const groups = toBuckets(visibleRows);
+    const hiddenGroups = toBuckets(hiddenRows);
+    // Stock-risk alerts are counted as they stand now; the ones already covered by stock or orders on the way are
+    // reported on their own and are not an open problem.
+    const live = await this.liveSafely(businessId, stockRows);
+    const lookup = hideLookup(hides);
+    let covered = 0;
+    for (const row of stockRows) {
+      const view = live.get(row.id);
+      if (view?.covered) { covered += 1; continue; }
+      const bucket: Bucket = {
+        type: row.type, severity: view?.severity ?? row.severity, count: 1,
+        value: view ? view.valueAtRisk ?? 0 : Number(row.valueAtRisk ?? 0),
+      };
+      (lookup.forInsight(row) ? hiddenGroups : groups).push(bucket);
+    }
+    const hidden = { count: 0, bySeverity: {} as Record<string, number> };
+    for (const group of hiddenGroups) {
+      hidden.count += group.count;
+      hidden.bySeverity[group.severity] = (hidden.bySeverity[group.severity] ?? 0) + group.count;
+    }
 
     const byType: Record<string, number> = {};
     const bySeverity: Record<string, number> = {};
@@ -155,13 +271,13 @@ export class AiInsightsService {
     }])) as Record<InsightGroup, { count: number; valueAtRisk: number; bySeverity: Record<string, number> }>;
     let valueAtRisk = 0;
     for (const group of groups) {
-      byType[group.type] = (byType[group.type] ?? 0) + group._count._all;
-      bySeverity[group.severity] = (bySeverity[group.severity] ?? 0) + group._count._all;
-      valueAtRisk += Number(group._sum.valueAtRisk ?? 0);
+      byType[group.type] = (byType[group.type] ?? 0) + group.count;
+      bySeverity[group.severity] = (bySeverity[group.severity] ?? 0) + group.count;
+      valueAtRisk += group.value;
       const bucket = byGroup[groupOfType(group.type as InsightType)];
-      bucket.count += group._count._all;
-      bucket.valueAtRisk += Number(group._sum.valueAtRisk ?? 0);
-      bucket.bySeverity[group.severity] = (bucket.bySeverity[group.severity] ?? 0) + group._count._all;
+      bucket.count += group.count;
+      bucket.valueAtRisk += group.value;
+      bucket.bySeverity[group.severity] = (bucket.bySeverity[group.severity] ?? 0) + group.count;
     }
 
     const lastSuccess =
@@ -180,6 +296,9 @@ export class AiInsightsService {
       totalActive: Object.values(byType).reduce((a, b) => a + b, 0),
       valueAtRisk,
       byGroup,
+      hidden,
+      /** Stock-risk alerts that stock or orders already on the way now cover; they are not counted as open. */
+      covered,
       stale,
       latestRun: latestRun && {
         id: latestRun.id,
@@ -193,25 +312,6 @@ export class AiInsightsService {
       capital: (lastSuccess?.summary as { capital?: unknown } | null)?.capital ?? null,
       warnings: lastSuccess?.warnings ?? [],
     };
-  }
-
-  async updateInsight(businessId: string, id: string, userId: string, body: Record<string, unknown>) {
-    const status = pick(body.status, ["OPEN", "ACKNOWLEDGED", "DISMISSED"] as const, "status");
-    if (!status) throw new HttpError(400, "status is required.");
-
-    let snoozeUntil: Date | null = null;
-    if (status === "DISMISSED" && body.snoozeDays !== undefined && body.snoozeDays !== null) {
-      const days = Number(body.snoozeDays);
-      if (!Number.isInteger(days) || days < 1 || days > 365) throw new HttpError(400, "snoozeDays must be between 1 and 365.");
-      snoozeUntil = new Date(`${addDays(await businessToday(), days)}T00:00:00.000Z`);
-    }
-
-    const result = await prisma.aiInsight.updateMany({
-      where: { id, businessId, status: { not: "RESOLVED" } },
-      data: { status, snoozeUntil, handledBy: userId, handledAt: new Date() },
-    });
-    if (result.count === 0) throw new HttpError(404, "Insight not found or already resolved.");
-    return this.get(businessId, id);
   }
 
   async run(businessId: string, triggerType: "MANUAL" | "SCHEDULED", userId: string | null) {
@@ -262,7 +362,7 @@ export class AiInsightsService {
       }, settings, today, async (tx) => ({
         ...(forecastAvailable ? {
           forecasts: await persistForecasts(tx, businessId, run.id, snapshot),
-          replenishment: await persistReplenishment(tx, businessId, run.id, analysis.replenishment, today),
+          replenishment: await persistReplenishment(tx, businessId, run.id, analysis.replenishment),
         } : {}),
       }), forecastAvailable);
       return { runId: run.id, ...summary, warnings: analysis.warnings };
@@ -327,18 +427,12 @@ export class AiInsightsService {
             created += 1;
             continue;
           }
-          const status = nextStatus(current, finding.severity, today);
-          const reopening = status === "OPEN" && current.status !== "OPEN";
+          const reopening = current.status === "RESOLVED";
           if (reopening) reopened += 1;
           updated += 1;
           await tx.aiInsight.update({
             where: { id: current.id },
-            data: {
-              ...common,
-              status,
-              resolvedAt: null,
-              ...(reopening ? { snoozeUntil: null, handledBy: null, handledAt: null } : {}),
-            },
+            data: { ...common, status: "OPEN", resolvedAt: null },
           });
         }
         if (toCreate.length) await tx.aiInsight.createMany({ data: toCreate });
@@ -350,6 +444,8 @@ export class AiInsightsService {
           await tx.aiInsight.updateMany({ where: { id: { in: staleIds } }, data: { status: "RESOLVED", resolvedAt: now } });
         }
         const outcome = { created, updated, reopened, resolved: staleIds.length, ...(await extra(tx)) };
+        // A hide ends with its alert, so a new episode of the same alert starts out visible.
+        await alertHides.clearEnded(tx, businessId, today, forecastAvailable);
         const summary = {
           variantsAnalyzed: analysis.variantsAnalyzed,
           findings: analysis.findings.length,
@@ -378,18 +474,21 @@ export class AiInsightsService {
 
 type InsightRow = Prisma.AiInsightGetPayload<{ include: typeof insightInclude }>;
 
-function presentInsight(row: InsightRow, freshness: Freshness) {
+function presentInsight(row: InsightRow, freshness: Freshness, hide?: HideRow, live?: LiveInsight) {
   return {
     id: row.id,
     type: row.type,
-    severity: row.severity,
-    status: row.status,
+    severity: live ? live.severity : row.severity,
     reasonCode: row.reasonCode,
     suggestedAction: row.suggestedAction,
-    metrics: row.metrics,
-    valueAtRisk: row.valueAtRisk === null ? null : Number(row.valueAtRisk),
-    priorityScore: row.priorityScore,
-    snoozeUntil: row.snoozeUntil ? row.snoozeUntil.toISOString().slice(0, 10) : null,
+    metrics: live ? live.metrics : row.metrics,
+    valueAtRisk: live ? live.valueAtRisk : row.valueAtRisk === null ? null : Number(row.valueAtRisk),
+    priorityScore: live ? live.priorityScore : row.priorityScore,
+    /** The day the alert shows again while it is hidden; null when it is not hidden. */
+    hiddenUntil: hide?.hiddenUntil ?? null,
+    hideId: hide?.id ?? null,
+    /** Stock-risk alerts: where the product stands now (stock, orders on the way, what is left to order); null otherwise. */
+    supply: live ? live.supply : null,
     firstDetectedAt: row.firstDetectedAt,
     lastDetectedAt: row.lastDetectedAt,
     variantId: row.variantId,
