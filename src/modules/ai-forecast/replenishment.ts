@@ -1,6 +1,7 @@
 import { addDays, daysBetween } from "../ai-insights/snapshot/build-snapshot";
 import { SERVICE_LEVEL_Z } from "../ai-insights/settings";
 import type { InsightSettings, Severity, VariantSnapshot } from "../ai-insights/types";
+import type { ForecastResult, QuantileBand } from "./forecast";
 import { arrivalsFrom, assessRisk, projectStockout } from "./stockout";
 
 export interface ReplenishmentSuggestion {
@@ -18,6 +19,42 @@ export interface ReplenishmentSuggestion {
 }
 
 const round = (value: number, digits = 2) => Number(value.toFixed(digits));
+
+const BAND_LEVELS: Array<[key: keyof QuantileBand, level: number]> = [
+  ["p05", 0.05], ["p10", 0.1], ["p25", 0.25], ["p50", 0.5], ["p75", 0.75], ["p90", 0.9], ["p95", 0.95],
+];
+
+/** Interpolates a window's demand quantile at the requested service level; null above the largest published level. */
+function bandAt(band: QuantileBand, level: number): number | null {
+  if (level > BAND_LEVELS[BAND_LEVELS.length - 1][1] || level < BAND_LEVELS[0][1]) return null;
+  for (let index = 1; index < BAND_LEVELS.length; index++) {
+    const [lowKey, low] = BAND_LEVELS[index - 1];
+    const [highKey, high] = BAND_LEVELS[index];
+    if (level <= high) return band[lowKey] + (band[highKey] - band[lowKey]) * ((level - low) / (high - low));
+  }
+  return null;
+}
+
+/**
+ * Safety stock from the calibrated demand distribution: the service-level quantile of lead-time demand minus its mean.
+ * The 7/14/28-day windows are interpolated on sqrt(days), the scaling of independent daily demand.
+ */
+export function quantileSafetyStock(forecast: ForecastResult, leadTime: number, serviceLevelPct: number): number | null {
+  const quantiles = forecast.details?.quantiles;
+  if (!quantiles || forecast.details?.selectionReason !== "MODEL") return null;
+  const level = serviceLevelPct / 100;
+  const points: Array<[days: number, extra: number]> = [];
+  for (const [window, days] of [["d7", 7], ["d14", 14], ["d28", 28]] as const) {
+    const quantile = bandAt(quantiles[window], level);
+    if (quantile === null) return null;
+    points.push([days, Math.max(0, quantile - forecast.totals[window])]);
+  }
+  if (leadTime <= 7) return points[0][1] * Math.sqrt(Math.max(leadTime, 0) / 7);
+  if (leadTime >= 28) return points[2][1] * Math.sqrt(leadTime / 28);
+  const [[d0, e0], [d1, e1]] = leadTime <= 14 ? [points[0], points[1]] : [points[1], points[2]];
+  const share = (Math.sqrt(leadTime) - Math.sqrt(d0)) / (Math.sqrt(d1) - Math.sqrt(d0));
+  return e0 + (e1 - e0) * share;
+}
 
 /** Rounds up to at least the minimum order and to a whole multiple (supplier multiple / pack size). */
 export function roundOrderQty(raw: number, minOrderQty: number, orderMultiple: number): number {
@@ -64,7 +101,8 @@ export function suggestReplenishment(v: VariantSnapshot, today: string, settings
   if (protectionDays > forecast.dailyRates.length) return null;
   const z = SERVICE_LEVEL_Z[settings.forecast.serviceLevelPct] ?? SERVICE_LEVEL_Z[90];
   const configuredSafety = v.safetyStockQty > 0;
-  const safetyStock = configuredSafety ? v.safetyStockQty : z * forecast.dailySigma * Math.sqrt(leadTime);
+  const modelSafety = configuredSafety ? null : quantileSafetyStock(forecast, leadTime, settings.forecast.serviceLevelPct);
+  const safetyStock = configuredSafety ? v.safetyStockQty : modelSafety ?? z * forecast.dailySigma * Math.sqrt(leadTime);
 
   const unsellable = unsellableLotUnits(v, today, forecast.dailyRates);
   const sellableStock = Math.max(0, v.stockAvailable - unsellable);
@@ -110,7 +148,7 @@ export function suggestReplenishment(v: VariantSnapshot, today: string, settings
       reviewPeriodDays: supply.reviewPeriodDays,
       protectionDays,
       safetyStock: round(safetyStock, 1),
-      safetyStockSource: configuredSafety ? "PRODUCT_SETTING" : `AUTO_${settings.forecast.serviceLevelPct}PCT`,
+      safetyStockSource: configuredSafety ? "PRODUCT_SETTING" : `${modelSafety === null ? "AUTO" : "AUTO_QUANTILE"}_${settings.forecast.serviceLevelPct}PCT`,
       stockAvailable: v.stockAvailable,
       unsellableLotUnits: unsellable,
       sellableStock,

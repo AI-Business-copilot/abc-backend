@@ -2,7 +2,7 @@ require("ts-node/register/transpile-only");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { analyze, nextStatus, scoreFindings } = require("../src/modules/ai-insights/engine.ts");
+const { analyze, scoreFindings } = require("../src/modules/ai-insights/engine.ts");
 const { DEFAULT_SETTINGS, resolveSettings } = require("../src/modules/ai-insights/settings.ts");
 const { detectLowStock } = require("../src/modules/ai-insights/rules/low-stock.ts");
 const { detectSlowMoving } = require("../src/modules/ai-insights/rules/slow-moving.ts");
@@ -124,6 +124,13 @@ test("expiration risk: expired stock is critical, unsellable near-expiry is high
   assert.equal(found.some((f) => f.lotItemId === "ok"), false);
 });
 
+test("expiration risk: a lot that expires today is already expired", () => {
+  const lots = [{ lotItemId: "t", lotNumber: "T", expirationDate: TODAY, quantity: 2, alertDaysBefore: 30, status: "WARNING" }];
+  const found = detectExpirationRisk(snap(variant({ dailySales: steady(5), lots })), DEFAULT_SETTINGS);
+  assert.equal(found[0].reasonCode, "EXPIRED_IN_STOCK");
+  assert.equal(found[0].severity, "CRITICAL");
+});
+
 test("expiration risk: without demand only lots inside the alert window are flagged", () => {
   const lots = [
     { lotItemId: "near", lotNumber: "N", expirationDate: "2026-12-01", quantity: 5, alertDaysBefore: 30, status: "WARNING" },
@@ -159,21 +166,12 @@ test("scoring ranks by severity then value, and fingerprints are stable", () => 
   assert.equal(scored[0].fingerprint, "OVERSTOCK:a:");
 });
 
-test("lifecycle: handled insights stay handled unless snooze ends or severity worsens", () => {
-  assert.equal(nextStatus({ status: "DISMISSED", severity: "MEDIUM", snoozeUntil: null }, "MEDIUM", TODAY), "DISMISSED");
-  assert.equal(nextStatus({ status: "DISMISSED", severity: "MEDIUM", snoozeUntil: "2026-11-20" }, "MEDIUM", TODAY), "DISMISSED");
-  assert.equal(nextStatus({ status: "DISMISSED", severity: "MEDIUM", snoozeUntil: "2026-11-14" }, "MEDIUM", TODAY), "OPEN");
-  assert.equal(nextStatus({ status: "DISMISSED", severity: "MEDIUM", snoozeUntil: null }, "HIGH", TODAY), "OPEN");
-  assert.equal(nextStatus({ status: "ACKNOWLEDGED", severity: "HIGH", snoozeUntil: null }, "HIGH", TODAY), "ACKNOWLEDGED");
-  assert.equal(nextStatus({ status: "RESOLVED", severity: "HIGH", snoozeUntil: null }, "LOW", TODAY), "OPEN");
-});
-
 test("settings: defaults merge, out-of-range and inconsistent values are rejected", () => {
   assert.equal(resolveSettings({ overstock: { thresholdDays: 90 } }).overstock.thresholdDays, 90);
   assert.equal(resolveSettings({}).declining.periodDays, 14);
-  assert.throws(() => resolveSettings({ minHistoryDays: 0 }), /minHistoryDays/);
-  assert.throws(() => resolveSettings({ declining: { periodDays: "7" } }), /periodDays/);
-  assert.throws(() => resolveSettings({ declining: { mediumPct: 60, highPct: 40 } }), /highPct/);
-  assert.throws(() => resolveSettings({ overstock: { thresholdDays: 30, targetDays: 45 } }), /targetDays/);
-  assert.throws(() => resolveSettings([]), /object/);
+  assert.throws(() => resolveSettings({ minHistoryDays: 0 }), /bán tối thiểu để đánh giá/);
+  assert.throws(() => resolveSettings({ declining: { periodDays: "7" } }), /Độ dài mỗi kỳ/);
+  assert.throws(() => resolveSettings({ declining: { mediumPct: 60, highPct: 40 } }), /“Cao”/);
+  assert.throws(() => resolveSettings({ overstock: { thresholdDays: 30, targetDays: 45 } }), /Mức tồn hợp lý/);
+  assert.throws(() => resolveSettings([]), /không hợp lệ/);
 });

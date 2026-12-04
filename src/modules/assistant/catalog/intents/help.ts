@@ -4,7 +4,7 @@ interface Topic { id: string; title: string; questions: string[]; keywords: stri
 
 const TOPICS: Topic[] = [
   { id: "order_goods", title: "Nhập hàng ở đâu", questions: ["Tạo đơn nhập hàng ở đâu?", "Làm sao để đặt hàng nhà cung cấp?", "Nhập hàng vào kho thế nào?"], keywords: ["tạo đơn nhập", "đặt hàng nhà cung cấp", "nhập kho"],
-    answer: "Vào Gợi ý nhập hàng để xem mã nào cần nhập và tạo đơn nháp cho từng nhà cung cấp; đơn đã tạo được quản lý ở Đơn đặt mua.", steps: "Trợ lý kinh doanh › Gợi ý nhập hàng", to: "/app/replenishment", label: "Mở Gợi ý nhập hàng" },
+    answer: "Vào Gợi ý nhập hàng để xem mã nào cần nhập và tạo đơn đặt mua cho từng nhà cung cấp; đơn đã tạo được quản lý ở Đơn đặt mua.", steps: "Trợ lý kinh doanh › Gợi ý nhập hàng", to: "/app/replenishment", label: "Mở Gợi ý nhập hàng" },
   { id: "supplier_debt", title: "Xem công nợ nhà cung cấp ở đâu", questions: ["Xem công nợ nhà cung cấp ở đâu?", "Thanh toán tiền cho nhà cung cấp ở đâu?", "Làm sao để ghi nhận đã trả tiền nhà cung cấp?"], keywords: ["thanh toán nhà cung cấp"],
     answer: "Danh sách nhà cung cấp cho biết từng nơi đang nợ bao nhiêu; phiếu nhập cho phép ghi nhận thanh toán.", steps: "Đơn đặt mua › Nhà cung cấp", to: "/purchases/suppliers", label: "Mở nhà cung cấp" },
   { id: "promotion", title: "Tạo khuyến mãi ở đâu", questions: ["Tạo khuyến mãi ở đâu?", "Làm sao để giảm giá cho khách?", "Chạy chương trình giảm giá thế nào?"], keywords: ["chương trình giảm giá", "tạo khuyến mãi"],

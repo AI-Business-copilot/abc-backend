@@ -58,14 +58,16 @@ export class PurchasesService {
     const f = filters(query, ORDER_STATUSES);
     const where: Prisma.PurchaseOrderWhereInput = {
       businessId, supplierId: f.supplierId, status: f.status, orderDate: f.dateRange,
+      ...(f.ids ? { id: { in: f.ids } } : {}),
       ...(f.search ? { OR: [
         { poCode: { contains: f.search, mode: "insensitive" } },
         { supplier: { name: { contains: f.search, mode: "insensitive" } } },
         { purchaseOrderItems: { some: { variant: { sku: { contains: f.search, mode: "insensitive" } } } } },
       ] } : {}),
     };
+    // Newest first: within a day the order created last comes first. Rows from before the creation time was kept sort last.
     const [rows, total] = await prisma.$transaction([
-      prisma.purchaseOrder.findMany({ where, include: orderInclude, orderBy: [{ orderDate: "desc" }, { id: "desc" }], skip: f.skip, take: f.pageSize }),
+      prisma.purchaseOrder.findMany({ where, include: orderInclude, orderBy: [{ orderDate: "desc" }, { createdAt: { sort: "desc", nulls: "last" } }, { id: "desc" }], skip: f.skip, take: f.pageSize }),
       prisma.purchaseOrder.count({ where }),
     ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
     return { items: rows.map(orderResult), pagination: pagination(f.page, f.pageSize, total) };
@@ -112,6 +114,21 @@ export class PurchasesService {
         ] },
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
       });
+      const vendorReturns = typeof (tx as any).vendorReturn?.findMany === "function"
+        ? await tx.vendorReturn.findMany({
+            where: { businessId, receiptId },
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+            include: {
+              createdByUser: { select: { id: true, fullName: true } },
+              vendorReturnItems: {
+                include: {
+                  variant: { select: { id: true, sku: true, template: { select: { name: true } } } },
+                  lotItem: { select: { lot: { select: { lotNumber: true } } } },
+                },
+              },
+            },
+          })
+        : [];
       return {
         ...receiptResult(row),
         purchaseReceiptItems: row.purchaseReceiptItems.map((item) => ({
@@ -125,6 +142,22 @@ export class PurchasesService {
           subtotal: purchaseAmount(item, item.receivedQty, item.actualCost).toFixed(2),
         })),
         inventoryLedger: ledger,
+        vendorReturns: vendorReturns.map((vr) => ({
+          id: vr.id,
+          returnCode: vr.returnCode,
+          createdAt: vr.createdAt,
+          status: vr.status,
+          totalReturnValue: Math.round(Number(vr.totalReturnValue)),
+          createdByUser: vr.createdByUser,
+          items: vr.vendorReturnItems.map((vi) => ({
+            id: vi.id,
+            returnQty: vi.returnQty,
+            returnUnitPrice: Math.round(Number(vi.returnUnitPrice)),
+            sku: vi.variant?.sku || "",
+            productName: vi.variant?.template?.name || "",
+            lotNumber: vi.lotItem?.lot?.lotNumber || null,
+          })),
+        })),
       };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
   }

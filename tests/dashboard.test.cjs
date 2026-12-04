@@ -124,6 +124,7 @@ const mockOrderItem = {
 
 const mockAiInsight = {
   count: async () => 3,
+  findMany: async () => [],
 };
 
 const mockPromotion = {
@@ -145,6 +146,8 @@ require.cache[prismaPath] = {
   loaded: true,
   exports: {
     prisma: {
+      $queryRaw: async () => [{ today: '2026-12-03' }],
+      aiAlertHide: { findMany: async () => [] },
       order: mockOrder,
       cashTransaction: mockCashTransaction,
       cashShift: mockCashShift,

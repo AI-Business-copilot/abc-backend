@@ -1,7 +1,7 @@
 import { Router } from "express";
 
 import { requireBusinessScope } from "../../shared/auth/business-scope.middleware";
-import { requirePermission } from "../../shared/auth/require-permission.middleware";
+import { requireAnyPermission, requirePermission } from "../../shared/auth/require-permission.middleware";
 import { requireSupabaseIdentity } from "../../shared/auth/supabase-auth.middleware";
 import { requireMultipart, uploadImages, uploadImagesIfMultipart } from "../../shared/http/upload.middleware";
 import { InventoryController } from "./inventory.controller";
@@ -80,6 +80,8 @@ router.patch("/audits/:id/apply", requirePermission("inventory.audit.apply"), co
 
 // F08: Lot Tracking & Scrap Management endpoints
 router.get("/lots/expiring", requirePermission("inventory.lot.read"), controller.getExpiringLots.bind(controller));
+// Expired and unsellable lots still in stock. Declared before /lots/:id so "attention" is not read as an id.
+router.get("/lots/attention", requirePermission("inventory.lot.read"), controller.getLotAttention.bind(controller));
 // F07: the lot item a scanned label points at. The code sits on the lot item, so a scan names
 // exactly one audit row. The path is under /lot-items so it cannot be caught by /lots/:id.
 router.get("/lot-items/barcode/:barcode", requirePermission("inventory.read"), controller.getLotItemByBarcode.bind(controller));
@@ -97,9 +99,11 @@ router.patch("/shelves/cells/:cellId", requirePermission("inventory.shelf.manage
 router.delete("/shelves/cells/:cellId", requirePermission("inventory.shelf.manage"), controller.removeShelfCell.bind(controller));
 
 // F08: put a lot item on a shelf. The cell is created when it does not exist yet.
+// Putting goods on a shelf is a floor job, so the Owner can do it too. It is not part of the
+// scrap order: the owner who files a scrap order does not put the goods on a shelf.
 router.patch(
   "/lots/:lotId/items/:itemId/shelf",
-  requirePermission("inventory.scrap.create"),
+  requireAnyPermission("inventory.shelf.manage", "inventory.scrap.create"),
   controller.assignLotItemShelf.bind(controller),
 );
 

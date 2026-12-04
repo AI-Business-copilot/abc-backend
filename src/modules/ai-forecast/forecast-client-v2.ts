@@ -1,0 +1,228 @@
+import { HttpError } from "../../shared/http/http-error";
+import { addDays } from "../ai-insights/snapshot/build-snapshot";
+import type { InsightSettings, VariantSnapshot } from "../ai-insights/types";
+import { buildPlan, isClosed, MAX_FORECAST_DISCOUNT, type PromotionContext } from "./forecast-context";
+import type {
+  BacktestScore, Confidence, ForecastComparison, ForecastDriver, ForecastEvent, ForecastModelName, ForecastQuantiles,
+  ForecastResult, ForecastTotals, QuantileBand, SelectionReason,
+} from "./forecast";
+
+export const V2_MODELS: ForecastModelName[] = ["MEAN_28", "LIGHTGBM_V2"];
+const SELECTION_REASONS: SelectionReason[] = ["MODEL", "FEW_CLEAN_DAYS", "LOW_VOLUME", "CALENDAR_UNSUPPORTED", "BACKTEST_WORSE"];
+const BAND_KEYS: Array<keyof QuantileBand> = ["p05", "p10", "p25", "p50", "p75", "p90", "p95"];
+const HORIZON = 28;
+const EPSILON = 1e-5;
+
+const fail = (): never => { throw new HttpError(502, "Dịch vụ dự báo trả dữ liệu không hợp lệ."); };
+const object = (value: unknown): Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : fail();
+const nonnegative = (value: unknown): number =>
+  typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : fail();
+const finite = (value: unknown): number => typeof value === "number" && Number.isFinite(value) ? value : fail();
+const nullableNumber = (value: unknown): number | null => value === null ? null : finite(value);
+const nullableNonnegative = (value: unknown): number | null => value === null ? null : nonnegative(value);
+
+const totals = (value: unknown): ForecastTotals => {
+  const row = object(value);
+  const result = { d7: nonnegative(row.d7), d14: nonnegative(row.d14), d28: nonnegative(row.d28) };
+  if (result.d7 > result.d14 + EPSILON || result.d14 > result.d28 + EPSILON) return fail();
+  return result;
+};
+
+function quantiles(value: unknown): ForecastQuantiles | null {
+  if (value === null || value === undefined) return null;
+  const row = object(value);
+  const result = {} as ForecastQuantiles;
+  for (const window of ["d7", "d14", "d28"] as const) {
+    const band = object(row[window]);
+    const parsed = {} as QuantileBand;
+    let previous = 0;
+    for (const key of BAND_KEYS) {
+      const number = nonnegative(band[key]);
+      if (number + EPSILON < previous) return fail();
+      parsed[key] = number;
+      previous = number;
+    }
+    result[window] = parsed;
+  }
+  return result;
+}
+
+function score(value: unknown): { mae: number; wape: number | null; bias: number | null } | null {
+  if (value === null || value === undefined) return null;
+  const row = object(value);
+  return { mae: nonnegative(row.mae), wape: nullableNonnegative(row.wape), bias: nullableNumber(row.bias) };
+}
+
+function backtest(value: unknown): BacktestScore {
+  const row = object(value);
+  const count = row.count;
+  if (!Number.isInteger(count) || (count as number) < 0 || (count as number) > 8) return fail();
+  return { count: count as number, model: score(row.model), mean28: score(row.mean_28) };
+}
+
+function drivers(value: unknown): ForecastDriver[] {
+  if (!Array.isArray(value) || value.length > 10) return fail();
+  return value.map((entry): ForecastDriver => {
+    const row = object(entry);
+    if (typeof row.key !== "string" || !row.key) return fail();
+    const driver: ForecastDriver = { key: row.key, effect: finite(row.effect) };
+    if (row.max_discount !== undefined) driver.maxDiscount = nonnegative(row.max_discount);
+    if (row.days_in_14 !== undefined) driver.daysIn14 = nonnegative(row.days_in_14);
+    return driver;
+  });
+}
+
+function events(value: unknown): ForecastEvent[] {
+  if (!Array.isArray(value) || value.length > 30) return fail();
+  return value.map((entry): ForecastEvent => {
+    const row = object(entry);
+    if (typeof row.id !== "string" || typeof row.date !== "string" || !Number.isInteger(row.days_from_origin)) return fail();
+    return { id: row.id, date: row.date, daysFromOrigin: row.days_from_origin as number };
+  });
+}
+
+function stringList(value: unknown): string[] {
+  if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) return fail();
+  return value as string[];
+}
+
+/** Validates the v2 response; the variant list, ids and history lengths must match the request exactly. */
+export function parseForecastResponseV2(value: unknown, requestId: string, asOf: string, expected: Map<string, number>, minSeriesDays = 28): Map<string, ForecastResult> {
+  const body = object(value);
+  if (body.request_id !== requestId || body.as_of !== asOf || body.api_version !== "v2" ||
+      typeof body.dataset_kind !== "string" || typeof body.model_version !== "string" || !body.model_version ||
+      !Array.isArray(body.results) || body.results.length !== expected.size) return fail();
+  const modelVersion = body.model_version;
+  const datasetKind = body.dataset_kind;
+  const output = new Map<string, ForecastResult>();
+  for (const raw of body.results) {
+    const row = object(raw);
+    if (typeof row.variant_id !== "string" || !expected.has(row.variant_id) || output.has(row.variant_id) ||
+        row.series_days !== expected.get(row.variant_id)) return fail();
+    const seriesDays = nonnegative(row.series_days);
+    if (row.status === "INSUFFICIENT_DATA") {
+      if (row.reason !== "SHORT_HISTORY" && row.reason !== "CENSORED_HISTORY") return fail();
+      output.set(row.variant_id, {
+        status: "INSUFFICIENT_DATA", seriesDays, reason: row.reason, model: null, modelVersion, datasetKind,
+        dailyRate: 0, dailySigma: 0, dailyRates: [], totals: { d7: 0, d14: 0, d28: 0 }, nextDayForecast: null,
+        wape: null, bias: null, confidence: null, activeShare: 0, stockoutShare: 0, comparison: [],
+      });
+      continue;
+    }
+    if (row.status !== "OK" || seriesDays < minSeriesDays || typeof row.model !== "string" || !V2_MODELS.includes(row.model as ForecastModelName)) return fail();
+    const model = row.model as ForecastModelName;
+    if (!SELECTION_REASONS.includes(row.selection_reason as SelectionReason)) return fail();
+    const selectionReason = row.selection_reason as SelectionReason;
+    if ((model === "LIGHTGBM_V2") !== (selectionReason === "MODEL")) return fail();
+    const confidence = row.confidence;
+    if (confidence !== null && confidence !== "HIGH" && confidence !== "MEDIUM" && confidence !== "LOW") return fail();
+
+    if (!Array.isArray(row.daily) || row.daily.length !== HORIZON) return fail();
+    const daily = row.daily.map(nonnegative);
+    const predicted = totals(row.totals);
+    const sum = (from: number, to: number) => daily.slice(from, to).reduce((a, b) => a + b, 0);
+    if (Math.abs(predicted.d7 - sum(0, 7)) > EPSILON || Math.abs(predicted.d14 - sum(0, 14)) > EPSILON ||
+        Math.abs(predicted.d28 - sum(0, 28)) > EPSILON) return fail();
+
+    if (!Array.isArray(row.comparison) || row.comparison.length !== V2_MODELS.length) return fail();
+    const comparison: ForecastComparison[] = row.comparison.map((entry: unknown) => {
+      const item = object(entry);
+      if (typeof item.model !== "string" || !V2_MODELS.includes(item.model as ForecastModelName) ||
+          !Number.isInteger(item.count) || (item.count as number) < 0 || (item.count as number) > 8) return fail();
+      return {
+        model: item.model as ForecastModelName, totals: totals(item.totals), count: item.count as number,
+        mae: nullableNonnegative(item.mae), wape: nullableNonnegative(item.wape), bias: nullableNumber(item.bias),
+      };
+    });
+    const chosen = comparison.find((entry) => entry.model === model);
+    if (new Set(comparison.map((entry) => entry.model)).size !== V2_MODELS.length || !chosen ||
+        Math.abs(chosen.totals.d7 - predicted.d7) > EPSILON || Math.abs(chosen.totals.d14 - predicted.d14) > EPSILON ||
+        Math.abs(chosen.totals.d28 - predicted.d28) > EPSILON) return fail();
+
+    const activeShare = nonnegative(row.active_share);
+    const stockoutShare = nonnegative(row.stockout_share);
+    if (activeShare > 1 || stockoutShare > 1) return fail();
+    const next = object(row.next_day_forecast);
+    if (next.status !== "OK" || next.policy !== "next-day-v1") return fail();
+    const bands = quantiles(row.quantiles);
+    output.set(row.variant_id, {
+      status: "OK", seriesDays, reason: null, model, modelVersion, datasetKind,
+      dailyRate: predicted.d28 / HORIZON, dailySigma: nonnegative(row.daily_sigma),
+      dailyRates: daily, totals: predicted,
+      nextDayForecast: { status: "OK", policy: "next-day-v1", totals: totals(next.totals) },
+      wape: chosen.wape, bias: chosen.bias,
+      confidence: confidence as Confidence | null, activeShare, stockoutShare, comparison,
+      details: {
+        quantiles: bands, drivers: drivers(row.drivers), events: events(row.events), selectionReason,
+        backtest: backtest(row.backtest), warnings: stringList(row.warnings), calibrationScale: nonnegative(row.calibration_scale),
+      },
+    });
+  }
+  return output;
+}
+
+export interface V2Variant {
+  variant_id: string;
+  category: string | null;
+  age_days: number;
+  history: Array<{ date: string; units_sold: number; stockout: boolean | null; discount: number; store_open: boolean }>;
+  plan: ReturnType<typeof buildPlan>;
+}
+
+/** Shapes one snapshot variant into the v2 payload; throws when the verified history is missing or misaligned. */
+export function toV2Variant(variant: VariantSnapshot, asOf: string, settings: InsightSettings, promotions: PromotionContext | undefined): V2Variant {
+  if (!variant.grossDailySales) throw new HttpError(500, "Không có chuỗi số bán POS để dự báo.");
+  if (!variant.forecastStockoutDays) throw new HttpError(500, "Không có lịch sử tồn kho đã kiểm tra để dự báo.");
+  const days = Math.min(variant.ageDays, variant.grossDailySales.length);
+  const sales = days ? variant.grossDailySales.slice(-days) : [];
+  const flags = days ? variant.forecastStockoutDays.slice(-days) : [];
+  const discounts = days ? (variant.historyDiscount ?? []).slice(-days) : [];
+  if (flags.length !== days) throw new HttpError(500, "Dữ liệu tồn kho không khớp lịch sử bán.");
+  const closed = settings.forecast.closedRanges;
+  return {
+    variant_id: variant.variantId,
+    category: variant.category,
+    age_days: variant.ageDays,
+    history: sales.map((units, index) => {
+      const date = addDays(asOf, index - days + 1);
+      const discount = discounts.length === days ? discounts[index] : 0;
+      return {
+        date, units_sold: units, stockout: flags[index],
+        discount: Math.min(MAX_FORECAST_DISCOUNT, Math.max(0, discount)), store_open: !isClosed(date, closed),
+      };
+    }),
+    plan: buildPlan(asOf, variant, promotions, closed),
+  };
+}
+
+export type PriceResponse =
+  | { status: "UNAVAILABLE"; reason: string }
+  | {
+    status: "OK"; days: 7 | 14 | 28; model: "LIGHTGBM_V2" | "MEAN_28"; selectionReason: SelectionReason; clipped: boolean;
+    levels: Array<{ discount: number; units: number; uplift: number; low: number; high: number }>;
+  };
+
+/** Validates the price-response answer: same request, ascending distinct discounts that include 0, units never falling as the discount deepens. */
+export function parsePriceResponse(value: unknown, requestId: string, asOf: string, days: 7 | 14 | 28): PriceResponse {
+  const body = object(value);
+  if (body.request_id !== requestId || body.as_of !== asOf || body.api_version !== "v2" || body.days !== days) return fail();
+  if (body.status === "UNAVAILABLE") {
+    if (typeof body.reason !== "string") return fail();
+    return { status: "UNAVAILABLE", reason: body.reason };
+  }
+  if (body.status !== "OK" || (body.model !== "LIGHTGBM_V2" && body.model !== "MEAN_28") ||
+      !SELECTION_REASONS.includes(body.selection_reason as SelectionReason) || typeof body.clipped !== "boolean" ||
+      !Array.isArray(body.levels) || body.levels.length < 2 || body.levels.length > 13) return fail();
+  const levels = body.levels.map((entry: unknown) => {
+    const row = object(entry);
+    const discount = nonnegative(row.discount);
+    if (discount > 0.9) return fail();
+    return { discount, units: nonnegative(row.units), uplift: finite(row.uplift), low: nonnegative(row.low), high: nonnegative(row.high) };
+  });
+  for (let index = 1; index < levels.length; index++) {
+    if (levels[index].discount <= levels[index - 1].discount || levels[index].units + EPSILON < levels[index - 1].units) return fail();
+  }
+  if (levels[0].discount !== 0 || levels.some((level) => level.low > level.units + EPSILON || level.high + EPSILON < level.units)) return fail();
+  return { status: "OK", days, model: body.model, selectionReason: body.selection_reason as SelectionReason, clipped: body.clipped, levels };
+}

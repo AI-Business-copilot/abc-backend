@@ -4,6 +4,62 @@ import { HttpError } from "../../shared/http/http-error";
 import { money } from "../purchases/purchases.input";
 import { allocateStock } from "../sales/sales.service";
 
+export function allocateOrderLineDongTotals(
+  orderItems: Array<{
+    id: string;
+    subtotal: Prisma.Decimal | number | string;
+    discountAmount: Prisma.Decimal | number | string | null;
+  }>,
+  totalNetAmount: Prisma.Decimal | number | string,
+): Map<string, number> {
+  const result = new Map<string, number>();
+  if (orderItems.length === 0) return result;
+  const targetTotalDong = Math.round(Number(totalNetAmount));
+
+  const rows = orderItems.map((item) => {
+    const net = Number(item.subtotal) - Number(item.discountAmount ?? 0);
+    const floored = Math.floor(net);
+    return {
+      id: item.id,
+      floored,
+      fraction: net - floored,
+    };
+  });
+
+  const sumFloored = rows.reduce((sum, r) => sum + r.floored, 0);
+  let remainder = targetTotalDong - sumFloored;
+
+  const ranked = [...rows].sort((a, b) => b.fraction - a.fraction || a.id.localeCompare(b.id));
+  for (const row of ranked) {
+    if (remainder > 0) {
+      row.floored += 1;
+      remainder -= 1;
+    } else if (remainder < 0 && row.floored > 0) {
+      row.floored -= 1;
+      remainder += 1;
+    }
+    result.set(row.id, Math.max(0, row.floored));
+  }
+  return result;
+}
+
+export function refundVndForOrderItem(
+  lineDongTotal: number,
+  itemQuantity: number,
+  previouslyReturnedQty: number,
+  returnQty: number,
+): Prisma.Decimal {
+  const total = BigInt(Math.max(0, Math.round(lineDongTotal)));
+  const qty = BigInt(Math.max(1, itemQuantity));
+  const baseDong = total / qty;
+  const extraUnits = total % qty;
+  const start = BigInt(Math.max(0, previouslyReturnedQty));
+  const end = start + BigInt(Math.max(0, returnQty));
+  const extraReturned = (end < extraUnits ? end : extraUnits) - (start < extraUnits ? start : extraUnits);
+  const amountDong = baseDong * BigInt(returnQty) + extraReturned;
+  return new Prisma.Decimal(amountDong.toString());
+}
+
 export function refundAmountForOrderItem(
   orderItem: { subtotal: Prisma.Decimal; discountAmount: Prisma.Decimal | null; quantity: number },
   previouslyReturnedQty: number,
@@ -46,6 +102,7 @@ export interface CreateCustomerReturnInput {
   originalOrderId?: string;
   shiftId?: string;
   refundMethod?: "CASH" | "BANK_TRANSFER" | "EXCHANGE_OFFSET" | "NONE";
+  exchangePaymentMethod?: "CASH" | "BANK_TRANSFER";
   feeAmount?: string | number;
   isUnverifiedOrigin?: boolean;
   exchangeFromReturnId?: string;
@@ -74,6 +131,8 @@ export class CustomerReturnsService {
             OR: [
               { returnCode: { contains: query.search, mode: "insensitive" } },
               { originalOrder: { orderCode: { contains: query.search, mode: "insensitive" } } },
+              { originalOrder: { customer: { phone: { contains: query.search, mode: "insensitive" } } } },
+              { originalOrder: { customer: { name: { contains: query.search, mode: "insensitive" } } } },
             ],
           }
         : {}),
@@ -105,6 +164,9 @@ export class CustomerReturnsService {
           },
           shift: {
             select: { id: true, status: true, openedAt: true },
+          },
+          orders: {
+            select: { id: true, orderCode: true, totalNetAmount: true },
           },
           customerReturnItems: {
             include: {
@@ -170,6 +232,89 @@ export class CustomerReturnsService {
     };
   }
 
+  async searchOrdersForReturn(businessId: string, rawQuery: string = "") {
+    const q = rawQuery.trim();
+    const orders = await prisma.order.findMany({
+      where: {
+        businessId,
+        status: "COMPLETED",
+        ...(q
+          ? {
+              OR: [
+                { orderCode: { contains: q, mode: "insensitive" } },
+                { customer: { phone: { contains: q, mode: "insensitive" } } },
+                { customer: { name: { contains: q, mode: "insensitive" } } },
+              ],
+            }
+          : {}),
+      },
+      orderBy: { createdAt: "desc" },
+      take: 15,
+      select: {
+        id: true,
+        orderCode: true,
+        createdAt: true,
+        totalNetAmount: true,
+        customer: {
+          select: { id: true, name: true, phone: true },
+        },
+        cashier: {
+          select: { id: true, fullName: true },
+        },
+        orderPayments: {
+          select: { paymentMethod: true, amount: true },
+        },
+        orderItems: {
+          select: {
+            quantity: true,
+            variant: {
+              select: {
+                template: { select: { name: true } },
+              },
+            },
+          },
+        },
+        customerReturns: {
+          where: { status: "COMPLETED" },
+          select: { id: true, totalRefundAmount: true },
+        },
+        _count: {
+          select: { orderItems: true },
+        },
+      },
+    });
+
+    return {
+      items: orders.map((o) => {
+        const names = (o.orderItems || [])
+          .map((oi) => oi.variant?.template?.name)
+          .filter(Boolean) as string[];
+        const totalQty = (o.orderItems || []).reduce((s, oi) => s + oi.quantity, 0);
+        const preview = names.slice(0, 2).join(", ");
+        const suffix = names.length > 2 ? ", ..." : "";
+        const itemsSummary = preview ? `${preview}${suffix} (${totalQty} SP)` : `${totalQty} SP`;
+        const returnCount = o.customerReturns?.length ?? 0;
+        const returnedAmount = (o.customerReturns || []).reduce(
+          (s, r) => s + Number(r.totalRefundAmount || 0),
+          0,
+        );
+        return {
+          id: o.id,
+          orderCode: o.orderCode,
+          createdAt: o.createdAt,
+          totalNetAmount: Math.round(Number(o.totalNetAmount)),
+          itemCount: o._count.orderItems,
+          itemsSummary,
+          returnCount,
+          returnedAmount: Math.round(returnedAmount),
+          cashierName: o.cashier?.fullName || null,
+          paymentMethods: Array.from(new Set((o.orderPayments || []).map((p) => p.paymentMethod))),
+          customer: o.customer,
+        };
+      }),
+    };
+  }
+
   async lookupOrder(businessId: string, orderCode: string, userRole: string = "OWNER") {
     if (!orderCode?.trim()) {
       throw new HttpError(400, "Vui lòng cung cấp mã đơn hàng.");
@@ -183,6 +328,20 @@ export class CustomerReturnsService {
       include: {
         customer: true,
         shift: true,
+        orderPayments: {
+          select: { id: true, paymentMethod: true, amount: true, createdAt: true },
+        },
+        customerReturns: {
+          where: { status: "COMPLETED" },
+          orderBy: { createdAt: "desc" },
+          select: {
+            id: true,
+            returnCode: true,
+            createdAt: true,
+            totalRefundAmount: true,
+            refundMethod: true,
+          },
+        },
         cashier: {
           select: { id: true, fullName: true, email: true },
         },
@@ -214,56 +373,78 @@ export class CustomerReturnsService {
     }
 
     const isStaff = userRole !== "OWNER";
-
-    const itemsWithReturnable = await Promise.all(
-      order.orderItems.map(async (item) => {
-        const returnedAgg = await prisma.customerReturnItem.aggregate({
+    const orderItemIds = order.orderItems.map((i) => i.id);
+    const returnedAggRows = orderItemIds.length
+      ? await prisma.customerReturnItem.groupBy({
+          by: ["orderItemId"],
           _sum: { returnQty: true },
           where: {
-            orderItemId: item.id,
+            orderItemId: { in: orderItemIds },
             return: {
               businessId,
               status: "COMPLETED",
             },
           },
-        });
+        })
+      : [];
 
-        const previouslyReturnedQty = returnedAgg._sum.returnQty ?? 0;
-        const returnableQty = Math.max(0, item.quantity - previouslyReturnedQty);
+    const returnedByItemId = new Map<string, number>();
+    for (const row of returnedAggRows) {
+      if (row.orderItemId) {
+        returnedByItemId.set(row.orderItemId, row._sum.returnQty ?? 0);
+      }
+    }
 
-        return {
-          id: item.id,
-          orderId: item.orderId,
-          variantId: item.variantId,
-          lotId: item.lotItemId,
-          lotItemId: item.lotItemId,
-          quantity: item.quantity,
-          unitPrice: Number(item.unitPrice),
-          ...(isStaff ? {} : { unitCost: Number(item.unitCost) }),
-          discountAmount: Number(item.discountAmount),
-          subtotal: Number(item.subtotal),
-          previouslyReturnedQty,
-          returnableQty,
-          variant: {
-            id: item.variant.id,
-            sku: item.variant.sku,
-            barcode: item.variant.barcode,
-            name: item.variant.template.name,
-            unitOfMeasure: item.variant.template.unitOfMeasure,
-            isLockedForAudit: item.variant.isLockedForAudit,
-          },
-          lot: item.lotItem
-            ? {
-                id: item.lotItem.id,
-                lotId: item.lotItem.lotId,
-                lotNumber: item.lotItem.lot?.lotNumber,
-                manufacturingDate: item.lotItem.manufacturingDate,
-                expirationDate: item.lotItem.expirationDate,
-              }
-            : null,
-        };
-      }),
-    );
+    const lineDongMap = allocateOrderLineDongTotals(order.orderItems, order.totalNetAmount);
+
+    const itemsWithReturnable = order.orderItems.map((item) => {
+      const previouslyReturnedQty = returnedByItemId.get(item.id) ?? 0;
+      const returnableQty = Math.max(0, item.quantity - previouslyReturnedQty);
+      const lineDongTotal = lineDongMap.get(item.id) ?? Math.round(Number(item.subtotal) - Number(item.discountAmount ?? 0));
+      const remainingRefundAmount =
+        returnableQty > 0
+          ? refundVndForOrderItem(lineDongTotal, item.quantity, previouslyReturnedQty, returnableQty).toNumber()
+          : 0;
+      const nextUnitRefund =
+        returnableQty > 0
+          ? refundVndForOrderItem(lineDongTotal, item.quantity, previouslyReturnedQty, 1).toNumber()
+          : Math.round(lineDongTotal / Math.max(1, item.quantity));
+
+      return {
+        id: item.id,
+        orderId: item.orderId,
+        variantId: item.variantId,
+        lotId: item.lotItemId,
+        lotItemId: item.lotItemId,
+        quantity: item.quantity,
+        unitPrice: Math.round(Number(item.unitPrice)),
+        ...(isStaff ? {} : { unitCost: Math.round(Number(item.unitCost)) }),
+        discountAmount: Math.round(Number(item.discountAmount)),
+        subtotal: Math.round(Number(item.subtotal)),
+        netLineTotal: lineDongTotal,
+        defaultRefundUnitPrice: nextUnitRefund,
+        remainingRefundAmount,
+        previouslyReturnedQty,
+        returnableQty,
+        variant: {
+          id: item.variant.id,
+          sku: item.variant.sku,
+          barcode: item.variant.barcode,
+          name: item.variant.template.name,
+          unitOfMeasure: item.variant.template.unitOfMeasure,
+          isLockedForAudit: item.variant.isLockedForAudit,
+        },
+        lot: item.lotItem
+          ? {
+              id: item.lotItem.id,
+              lotId: item.lotItem.lotId,
+              lotNumber: item.lotItem.lot?.lotNumber,
+              manufacturingDate: item.lotItem.manufacturingDate,
+              expirationDate: item.lotItem.expirationDate,
+            }
+          : null,
+      };
+    });
 
     return {
       order: {
@@ -271,11 +452,24 @@ export class CustomerReturnsService {
         orderCode: order.orderCode,
         createdAt: order.createdAt,
         status: order.status,
-        totalGrossAmount: Number(order.totalGrossAmount),
-        discountAmount: Number(order.discountAmount),
-        totalNetAmount: Number(order.totalNetAmount),
+        totalGrossAmount: Math.round(Number(order.totalGrossAmount)),
+        discountAmount: Math.round(Number(order.discountAmount)),
+        totalNetAmount: Math.round(Number(order.totalNetAmount)),
         ...(isStaff ? {} : { totalCogsAmount: Number(order.totalCogsAmount), grossProfit: Number(order.grossProfit) }),
         shiftId: order.shiftId,
+        orderPayments: (order.orderPayments || []).map((p) => ({
+          id: p.id,
+          paymentMethod: p.paymentMethod,
+          amount: Math.round(Number(p.amount)),
+          createdAt: p.createdAt,
+        })),
+        previousReturns: (order.customerReturns || []).map((r) => ({
+          id: r.id,
+          returnCode: r.returnCode,
+          createdAt: r.createdAt,
+          totalRefundAmount: Math.round(Number(r.totalRefundAmount)),
+          refundMethod: r.refundMethod,
+        })),
         customer: order.customer
           ? {
               id: order.customer.id,
@@ -376,6 +570,9 @@ export class CustomerReturnsService {
         }
 
         const orderItemMap = order ? new Map(order.orderItems.map((oi: any) => [oi.id, oi])) : new Map();
+        const orderLineDongMap = order
+          ? allocateOrderLineDongTotals(order.orderItems, order.totalNetAmount)
+          : new Map<string, number>();
 
         const validatedLines: Array<{
           orderItem?: any;
@@ -452,14 +649,54 @@ export class CustomerReturnsService {
             resolvedLotItemId = matchedOrderItem.lotItemId;
           }
 
-          const refundAmount = matchedOrderItem
-            ? refundAmountForOrderItem(matchedOrderItem, previouslyReturnedQty, returnQty)
-            : new Prisma.Decimal(
-                item.refundUnitPrice != null && Number.isFinite(Number(item.refundUnitPrice))
-                  ? item.refundUnitPrice
-                  : variant.basePrice,
-              ).mul(returnQty).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
-          const refundUnitPrice = refundAmount.div(returnQty).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber();
+          let refundAmount: Prisma.Decimal;
+          if (matchedOrderItem) {
+            const lineDongTotal =
+              orderLineDongMap.get(matchedOrderItem.id) ??
+              Math.round(Number(matchedOrderItem.subtotal) - Number(matchedOrderItem.discountAmount ?? 0));
+            const maxRefund = refundVndForOrderItem(
+              lineDongTotal,
+              matchedOrderItem.quantity,
+              previouslyReturnedQty,
+              returnQty,
+            );
+            if (item.refundUnitPrice != null && Number.isFinite(Number(item.refundUnitPrice))) {
+              const requestedUnitDong = Math.round(Number(item.refundUnitPrice));
+              if (requestedUnitDong < 0) {
+                throw new HttpError(400, "Đơn giá hoàn trả không được âm.");
+              }
+              const requestedRefund = new Prisma.Decimal(requestedUnitDong).mul(returnQty);
+              const defaultUnitDong = Math.round(maxRefund.div(returnQty).toNumber());
+              const isPriceAdjusted = requestedUnitDong !== defaultUnitDong && !requestedRefund.eq(maxRefund);
+              if (isPriceAdjusted) {
+                if (userRole !== "OWNER") {
+                  throw new HttpError(403, "Chỉ Chủ cửa hàng (OWNER) mới có quyền điều chỉnh đơn giá hoàn trả.");
+                }
+                if (!item.returnReason?.trim()) {
+                  throw new HttpError(400, "Vui lòng nhập lý do cụ thể khi điều chỉnh đơn giá hoàn trả.");
+                }
+                if (requestedRefund.gt(maxRefund)) {
+                  throw new HttpError(400, "Số tiền hoàn không được vượt quá giá thực thu trên hóa đơn gốc.");
+                }
+                refundAmount = requestedRefund;
+              } else {
+                refundAmount = maxRefund;
+              }
+            } else {
+              refundAmount = maxRefund;
+            }
+          } else {
+            const unverifiedUnit = Math.round(
+              item.refundUnitPrice != null && Number.isFinite(Number(item.refundUnitPrice))
+                ? Number(item.refundUnitPrice)
+                : Number(variant.basePrice),
+            );
+            if (unverifiedUnit < 0) {
+              throw new HttpError(400, "Đơn giá hoàn trả không được âm.");
+            }
+            refundAmount = new Prisma.Decimal(unverifiedUnit).mul(returnQty);
+          }
+          const refundUnitPrice = Math.round(refundAmount.div(returnQty).toNumber());
           totalRefundAmount = totalRefundAmount.plus(refundAmount);
 
           validatedLines.push({
@@ -719,22 +956,31 @@ export class CustomerReturnsService {
           delta = exchangeOrderTotal.toNumber() - totalRefundAmount.toNumber();
 
           if (delta > 0) {
-            // Khách trả thêm
+            // Khách trả thêm chênh lệch khi đổi sang sản phẩm giá cao hơn
+            const exchangePayMethod =
+              body.exchangePaymentMethod === "BANK_TRANSFER" || refundMethod === "BANK_TRANSFER"
+                ? "BANK_TRANSFER"
+                : "CASH";
+
+            if (exchangePayMethod === "CASH" && !activeShift) {
+              throw new HttpError(409, "Open a cash shift owned by the current user first.");
+            }
+
             await tx.orderPayment.create({
               data: {
                 orderId: exchangeOrder.id,
                 shiftId: exchangeOrder.shiftId,
-                paymentMethod: refundMethod === "BANK_TRANSFER" ? "BANK_TRANSFER" : "CASH",
+                paymentMethod: exchangePayMethod,
                 amount: delta,
                 paymentReference: `Bù chênh lệch đổi hàng từ phiếu ${returnCode}`,
               },
             });
 
-            if (refundMethod === "CASH" && activeShift) {
+            if (exchangePayMethod === "CASH" && activeShift) {
               await tx.cashTransaction.create({
                 data: {
                   businessId,
-                  shiftId: activeShift.id,
+                  shiftId: exchangeOrder.shiftId,
                   transactionType: "IN",
                   category: "POS_SALE",
                   amount: delta,

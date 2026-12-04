@@ -3,6 +3,8 @@ import { HttpError } from "../../shared/http/http-error";
 import { addDays } from "../ai-insights/snapshot/build-snapshot";
 import type { InsightSettings, Snapshot } from "../ai-insights/types";
 import type { Confidence, ForecastComparison, ForecastModelName, ForecastResult, ForecastTotals, NextDayForecast } from "./forecast";
+import type { PromotionContext } from "./forecast-context";
+import { parseForecastResponseV2, parsePriceResponse, toV2Variant, type PriceResponse, type V2Variant } from "./forecast-client-v2";
 
 const MODELS: ForecastModelName[] = ["MEAN_28", "SES", "CROSTON_SBA", "LIGHTGBM"];
 const fail = (): never => { throw new HttpError(502, "Dịch vụ dự báo trả dữ liệu không hợp lệ."); };
@@ -32,7 +34,7 @@ function parseNextDayForecast(value: unknown, model: ForecastModelName): NextDay
   return { status: "OK", policy: "next-day-v1", totals: totals(row.totals) };
 }
 
-function endpoint() {
+function endpoint(api: "v1" | "v2" = "v1", route = "predict") {
   const raw = process.env.FORECAST_RESEARCH_URL;
   const token = process.env.FORECAST_RESEARCH_TOKEN;
   if (!raw || !token) throw new HttpError(503, "Dịch vụ dự báo chưa được cấu hình.");
@@ -41,7 +43,7 @@ function endpoint() {
   if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.username || url.password || url.search || url.hash || url.pathname !== "/") {
     throw new HttpError(503, "Dịch vụ dự báo phải dùng địa chỉ HTTP nội bộ 127.0.0.1.");
   }
-  return { url: new URL("/v1/forecasts:predict", url).toString(), token };
+  return { url: new URL(`/${api}/forecasts:${route}`, url).toString(), token };
 }
 
 export function parseForecastResponse(value: unknown, requestId: string, asOf: string, expected: Map<string, number>, minSeriesDays = 28): Map<string, ForecastResult> {
@@ -104,31 +106,54 @@ export function parseForecastResponse(value: unknown, requestId: string, asOf: s
   return output;
 }
 
-export async function attachForecasts(snapshot: Snapshot, settings: InsightSettings): Promise<Snapshot> {
+export type ForecastApi = "v1" | "v2";
+
+export function forecastApi(): ForecastApi {
+  const value = process.env.FORECAST_SERVICE_API ?? "v2";
+  if (value !== "v1" && value !== "v2") throw new HttpError(503, "FORECAST_SERVICE_API chỉ nhận v1 hoặc v2.");
+  return value;
+}
+
+export interface ForecastContext {
+  promotions?: PromotionContext;
+  /** Shop-level level correction (1 = none) learned from past forecasts. */
+  calibrationScale?: number;
+}
+
+export async function attachForecasts(snapshot: Snapshot, settings: InsightSettings, context: ForecastContext = {}): Promise<Snapshot> {
   if (!snapshot.variants.length) return snapshot;
-  const service = endpoint();
+  const api = forecastApi();
+  const service = endpoint(api);
+  const minSeriesDays = Math.max(28, settings.forecast.minSeriesDays);
   const forecasts = new Map<string, ForecastResult>();
   for (let start = 0; start < snapshot.variants.length; start += 200) {
     const batch = snapshot.variants.slice(start, start + 200);
-    const variants = batch.map((variant) => {
-      if (!variant.grossDailySales) throw new HttpError(500, "Không có chuỗi số bán POS để dự báo.");
-      const days = Math.min(variant.ageDays, variant.grossDailySales.length);
-      const sales = days ? variant.grossDailySales.slice(-days) : [];
-      if (!variant.forecastStockoutDays) throw new HttpError(500, "Không có lịch sử tồn kho đã kiểm tra để dự báo.");
-      const flags = days ? variant.forecastStockoutDays.slice(-days) : [];
-      if (flags.length !== days) throw new HttpError(500, "Dữ liệu tồn kho không khớp lịch sử bán.");
-      return {
-        variant_id: variant.variantId,
-        history: sales.map((units, index) => ({ date: addDays(snapshot.asOf, index - days + 1), units_sold: units, stockout: flags[index] })),
-      };
-    });
+    const variants = api === "v2"
+      ? batch.map((variant) => toV2Variant(variant, snapshot.asOf, settings, context.promotions))
+      : batch.map((variant) => {
+        if (!variant.grossDailySales) throw new HttpError(500, "Không có chuỗi số bán POS để dự báo.");
+        const days = Math.min(variant.ageDays, variant.grossDailySales.length);
+        const sales = days ? variant.grossDailySales.slice(-days) : [];
+        if (!variant.forecastStockoutDays) throw new HttpError(500, "Không có lịch sử tồn kho đã kiểm tra để dự báo.");
+        const flags = days ? variant.forecastStockoutDays.slice(-days) : [];
+        if (flags.length !== days) throw new HttpError(500, "Dữ liệu tồn kho không khớp lịch sử bán.");
+        return {
+          variant_id: variant.variantId,
+          history: sales.map((units, index) => ({ date: addDays(snapshot.asOf, index - days + 1), units_sold: units, stockout: flags[index] })),
+        };
+      });
     const requestId = randomUUID();
+    const scale = context.calibrationScale;
+    const body = {
+      request_id: requestId, as_of: snapshot.asOf, min_series_days: minSeriesDays, variants,
+      ...(api === "v2" && scale !== undefined && scale !== 1 ? { calibration: { scale } } : {}),
+    };
     let response: Response;
     try {
       response = await fetch(service.url, {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Forecast-Token": service.token },
-        body: JSON.stringify({ request_id: requestId, as_of: snapshot.asOf, min_series_days: Math.max(28, settings.forecast.minSeriesDays), variants }),
+        body: JSON.stringify(body),
         signal: AbortSignal.timeout(60_000),
         redirect: "error",
       });
@@ -139,8 +164,38 @@ export async function attachForecasts(snapshot: Snapshot, settings: InsightSetti
     if (!response.ok) throw new HttpError(502, `Dịch vụ dự báo trả lỗi HTTP ${response.status}.`);
     let payload: unknown;
     try { payload = await response.json(); } catch { throw new HttpError(502, "Dịch vụ dự báo trả JSON không hợp lệ."); }
-    const parsed = parseForecastResponse(payload, requestId, snapshot.asOf, new Map(variants.map((v) => [v.variant_id, v.history.length])), Math.max(28, settings.forecast.minSeriesDays));
+    const lengths = new Map(variants.map((v) => [v.variant_id, v.history.length]));
+    const parsed = api === "v2"
+      ? parseForecastResponseV2(payload, requestId, snapshot.asOf, lengths, minSeriesDays)
+      : parseForecastResponse(payload, requestId, snapshot.asOf, lengths, minSeriesDays);
     for (const [id, forecast] of parsed) forecasts.set(id, forecast);
   }
   return { ...snapshot, variants: snapshot.variants.map((variant) => ({ ...variant, forecast: forecasts.get(variant.variantId)! })) };
+}
+
+
+/** One variant's expected sales over a period for each discount level; throws HttpError(502/503) like the forecast run. */
+export async function fetchPriceResponse(
+  variant: V2Variant, asOf: string, days: 7 | 14 | 28, discounts: number[],
+): Promise<PriceResponse> {
+  if (forecastApi() !== "v2") throw new HttpError(503, "Ước lượng theo mức giảm giá cần dịch vụ dự báo v2.");
+  const service = endpoint("v2", "price-response");
+  const requestId = randomUUID();
+  let response: Response;
+  try {
+    response = await fetch(service.url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Forecast-Token": service.token },
+      body: JSON.stringify({ request_id: requestId, as_of: asOf, days, discounts, variant }),
+      signal: AbortSignal.timeout(30_000),
+      redirect: "error",
+    });
+  } catch (error) {
+    console.error("Price response request failed.", error);
+    throw new HttpError(503, "Không kết nối được dịch vụ dự báo.");
+  }
+  if (!response.ok) throw new HttpError(502, `Dịch vụ dự báo trả lỗi HTTP ${response.status}.`);
+  let payload: unknown;
+  try { payload = await response.json(); } catch { throw new HttpError(502, "Dịch vụ dự báo trả JSON không hợp lệ."); }
+  return parsePriceResponse(payload, requestId, asOf, days);
 }

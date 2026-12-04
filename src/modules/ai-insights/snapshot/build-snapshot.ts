@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "../../../shared/infrastructure/database/prisma.client";
 import { resolveSupply, type LeadTimeHistory, type SupplierOption } from "../../ai-forecast/supply";
+import { MAX_FORECAST_DISCOUNT } from "../../ai-forecast/forecast-context";
 import {
   SALES_WINDOW_DAYS,
   type IncomingSupply,
@@ -83,7 +84,8 @@ export function uncensoredAverage(sales: number[], stockoutDays: boolean[], days
   return sum / Math.min(clean, window);
 }
 
-export async function incomingSupplyRows(db: Prisma.TransactionClient, businessId: string) {
+export async function incomingSupplyRows(db: Prisma.TransactionClient, businessId: string, variantIds?: readonly string[]) {
+  const only = variantIds ? Prisma.sql`AND poi."variant_id" = ANY(${[...variantIds]}::uuid[])` : Prisma.empty;
   return db.$queryRaw<Array<{ variantId: string; poId: string; poCode: string; qty: number; expected: string | null; orderDate: string }>>`
     SELECT poi."variant_id" AS "variantId", po."id" AS "poId", po."po_code" AS "poCode",
            (poi."ordered_qty" - poi."received_qty")::int AS "qty",
@@ -93,13 +95,31 @@ export async function incomingSupplyRows(db: Prisma.TransactionClient, businessI
     WHERE po."business_id" = ${businessId}::uuid
       AND po."status" IN ('ORDERED', 'PARTIALLY_RECEIVED')
       AND poi."ordered_qty" > poi."received_qty"
+      ${only}
   `;
 }
 
+export interface SnapshotOptions {
+  /** Reads one product only. */
+  variantId?: string;
+  /** Reads these products only. */
+  variantIds?: readonly string[];
+  /**
+   * Skips the sales history. Stock, lots, open purchase orders and supplier terms are complete, but every
+   * sales-based field (sales series, averages, stock-out days) is empty. For live stock checks, not for the rules.
+   */
+  stockOnly?: boolean;
+}
+
 /** Reads inventory, lots and POS sales once per business and shapes them into per-variant facts for the rules. */
-export async function buildSnapshot(businessId: string, today: string): Promise<Snapshot> {
+export async function buildSnapshot(businessId: string, today: string, options: SnapshotOptions = {}): Promise<Snapshot> {
   const asOf = addDays(today, -1);
   const from = windowStart(asOf);
+  const ids = options.variantIds ? [...options.variantIds] : options.variantId ? [options.variantId] : null;
+  if (ids && ids.length === 0) return { asOf, today, variants: [] };
+  // Limits every query to the requested products when only some of them are needed (the rest of the shop is not read).
+  const only = (column: string) => (ids ? Prisma.sql`AND ${Prisma.raw(column)} = ANY(${ids}::uuid[])` : Prisma.empty);
+  const unlessStockOnly = <T,>(read: () => Promise<T[]>): Promise<T[]> => (options.stockOnly ? Promise.resolve([]) : read());
 
   const [variants, stocks, lots, sales, lastSales, ledgerDays, ledgerTotals, onHandRows, supplierRows, historyRows, incomingRows] =
     await Promise.all([
@@ -109,6 +129,8 @@ export async function buildSnapshot(businessId: string, today: string): Promise<
         sku: string;
         name: string;
         category: string | null;
+        templateId: string;
+        categoryId: string | null;
         costPrice: number;
         basePrice: number;
         leadTimeDays: number;
@@ -119,7 +141,7 @@ export async function buildSnapshot(businessId: string, today: string): Promise<
         ageDays: number | null;
       }>
     >`
-      SELECT pv."id", pv."sku", pt."name", c."name" AS "category",
+      SELECT pv."id", pv."sku", pt."name", c."name" AS "category", pt."id" AS "templateId", pt."category_id" AS "categoryId",
              pv."cost_price"::float8 AS "costPrice",
              pv."base_price"::float8 AS "basePrice",
              pv."lead_time_days" AS "leadTimeDays",
@@ -133,17 +155,18 @@ export async function buildSnapshot(businessId: string, today: string): Promise<
       LEFT JOIN "categories" c ON c."id" = pt."category_id"
       WHERE pv."business_id" = ${businessId}::uuid
         AND COALESCE(pv."is_active", TRUE) AND COALESCE(pt."is_active", TRUE)
+        ${only('pv."id"')}
     `,
     prisma.$queryRaw<Array<{ variantId: string; qty: number; recentStockout: boolean }>>`
       SELECT ib."variant_id" AS "variantId",
              COALESCE(SUM(GREATEST(ib."quantity_on_hand" - ib."damaged_quantity", 0)) FILTER (
                WHERE ib."lot_item_id" IS NULL
-                  OR (li."status" IN ('HEALTHY', 'WARNING') AND li."expiration_date" >= ${today}::date)
+                  OR (li."status" IN ('HEALTHY', 'WARNING') AND li."expiration_date" > ${today}::date)
              ), 0)::int AS "qty",
              COALESCE(BOOL_OR(ib."out_of_stock_since" >= NOW() - INTERVAL '30 days'), FALSE) AS "recentStockout"
       FROM "inventory_balances" ib
       LEFT JOIN "product_lot_items" li ON li."id" = ib."lot_item_id"
-      WHERE ib."business_id" = ${businessId}::uuid
+      WHERE ib."business_id" = ${businessId}::uuid ${only('ib."variant_id"')}
       GROUP BY ib."variant_id"
     `,
     prisma.$queryRaw<
@@ -164,45 +187,50 @@ export async function buildSnapshot(businessId: string, today: string): Promise<
       JOIN "product_lot_items" li ON li."id" = ib."lot_item_id"
       JOIN "product_lots" pl ON pl."id" = li."lot_id"
       WHERE ib."business_id" = ${businessId}::uuid AND li."status" IN ('HEALTHY', 'WARNING', 'UNUSABLE')
+        ${only('ib."variant_id"')}
       GROUP BY ib."variant_id", li."id", pl."lot_number", li."expiration_date", li."alert_days_before", li."status"
       HAVING SUM(GREATEST(ib."quantity_on_hand" - ib."damaged_quantity", 0)) > 0
     `,
-    prisma.$queryRaw<Array<{ variantId: string; day: string; units: number; grossUnits: number }>>`
+    unlessStockOnly(() => prisma.$queryRaw<Array<{ variantId: string; day: string; units: number; grossUnits: number; grossAmount: number; discountAmount: number }>>`
       SELECT "variant_id" AS "variantId", ("metric_date")::text AS "day",
              GREATEST("units_sold" - "units_returned", 0)::int AS "units",
-             "units_sold"::int AS "grossUnits"
+             "units_sold"::int AS "grossUnits",
+             "gross_sales"::float8 AS "grossAmount", "discount_amount"::float8 AS "discountAmount"
       FROM "channel_daily_product_metrics"
       WHERE "business_id" = ${businessId}::uuid AND "channel" = 'POS'
         AND "metric_date" BETWEEN ${from}::date AND ${asOf}::date
-    `,
-    prisma.$queryRaw<Array<{ variantId: string; lastSale: string }>>`
+        ${only('"variant_id"')}
+    `),
+    unlessStockOnly(() => prisma.$queryRaw<Array<{ variantId: string; lastSale: string }>>`
       SELECT "variant_id" AS "variantId", (MAX("metric_date"))::text AS "lastSale"
       FROM "channel_daily_product_metrics"
       WHERE "business_id" = ${businessId}::uuid AND "channel" = 'POS' AND "units_sold" > 0
         AND "metric_date" <= ${asOf}::date
+        ${only('"variant_id"')}
       GROUP BY "variant_id"
-    `,
-    prisma.$queryRaw<Array<{ variantId: string; day: string; change: number; sold: number }>>`
+    `),
+    unlessStockOnly(() => prisma.$queryRaw<Array<{ variantId: string; day: string; change: number; sold: number }>>`
       SELECT "variant_id" AS "variantId", (("created_at" AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)::text AS "day",
              SUM("quantity_changed")::int AS "change",
              COALESCE(-SUM("quantity_changed") FILTER (WHERE "transaction_type" = 'POS_SALE'), 0)::int AS "sold"
       FROM "inventory_ledger"
       WHERE "business_id" = ${businessId}::uuid
         AND ("created_at" AT TIME ZONE 'Asia/Ho_Chi_Minh')::date >= ${from}::date
+        ${only('"variant_id"')}
       GROUP BY 1, 2
-    `,
-    prisma.$queryRaw<Array<{ variantId: string; total: number; count: number; firstDay: string | null; undated: number }>>`
+    `),
+    unlessStockOnly(() => prisma.$queryRaw<Array<{ variantId: string; total: number; count: number; firstDay: string | null; undated: number }>>`
       SELECT "variant_id" AS "variantId", COALESCE(SUM("quantity_changed"), 0)::int AS "total", COUNT(*)::int AS "count",
              ((MIN("created_at") AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)::text AS "firstDay",
              COUNT(*) FILTER (WHERE "created_at" IS NULL OR ("created_at" AT TIME ZONE 'Asia/Ho_Chi_Minh')::date > ${today}::date)::int AS "undated"
-      FROM "inventory_ledger" WHERE "business_id" = ${businessId}::uuid GROUP BY "variant_id"
-    `,
-    prisma.$queryRaw<Array<{ variantId: string; onHand: number }>>`
+      FROM "inventory_ledger" WHERE "business_id" = ${businessId}::uuid ${only('"variant_id"')} GROUP BY "variant_id"
+    `),
+    unlessStockOnly(() => prisma.$queryRaw<Array<{ variantId: string; onHand: number }>>`
       SELECT "variant_id" AS "variantId", COALESCE(SUM("quantity_on_hand"), 0)::int AS "onHand"
       FROM "inventory_balances"
-      WHERE "business_id" = ${businessId}::uuid
+      WHERE "business_id" = ${businessId}::uuid ${only('"variant_id"')}
       GROUP BY "variant_id"
-    `,
+    `),
     prisma.$queryRaw<
       Array<{
         variantId: string;
@@ -222,6 +250,7 @@ export async function buildSnapshot(businessId: string, today: string): Promise<
       FROM "supplier_products" sp
       JOIN "suppliers" s ON s."id" = sp."supplier_id"
       WHERE sp."business_id" = ${businessId}::uuid AND sp."is_active" AND COALESCE(s."is_active", TRUE)
+        ${only('sp."variant_id"')}
     `,
     prisma.$queryRaw<Array<{ variantId: string; supplierId: string; medianDays: number; receipts: number }>>`
       SELECT pri."variant_id" AS "variantId", po."supplier_id" AS "supplierId",
@@ -233,9 +262,10 @@ export async function buildSnapshot(businessId: string, today: string): Promise<
       JOIN "purchase_receipts" pr ON pr."id" = pri."receipt_id" AND pr."status" = 'RECEIVED'
       JOIN "purchase_orders" po ON po."id" = pr."po_id"
       WHERE pr."business_id" = ${businessId}::uuid AND pr."received_at" >= NOW() - INTERVAL '180 days'
+        ${only('pri."variant_id"')}
       GROUP BY pri."variant_id", po."supplier_id"
     `,
-    incomingSupplyRows(prisma, businessId),
+    incomingSupplyRows(prisma, businessId, ids ?? undefined),
   ]);
 
   const suppliersByVariant = new Map<string, SupplierOption[]>();
@@ -296,16 +326,20 @@ export async function buildSnapshot(businessId: string, today: string): Promise<
 
   const salesById = new Map<string, number[]>();
   const grossSalesById = new Map<string, number[]>();
+  const discountById = new Map<string, number[]>();
   for (const row of sales) {
     const series = salesById.get(row.variantId) ?? new Array<number>(SALES_WINDOW_DAYS).fill(0);
     const gross = grossSalesById.get(row.variantId) ?? new Array<number>(SALES_WINDOW_DAYS).fill(0);
+    const discount = discountById.get(row.variantId) ?? new Array<number>(SALES_WINDOW_DAYS).fill(0);
     const index = daysBetween(from, row.day);
     if (index >= 0 && index < SALES_WINDOW_DAYS) {
       series[index] += row.units;
       gross[index] += row.grossUnits;
+      discount[index] = row.grossAmount > 0 ? Math.min(MAX_FORECAST_DISCOUNT, Math.max(0, row.discountAmount / row.grossAmount)) : 0;
     }
     salesById.set(row.variantId, series);
     grossSalesById.set(row.variantId, gross);
+    discountById.set(row.variantId, discount);
   }
 
   return {
@@ -351,6 +385,9 @@ export async function buildSnapshot(businessId: string, today: string): Promise<
         possibleStockoutBias: recentStockout || (stock?.recentStockout ?? false),
         lots: (lotsById.get(row.id) ?? []).sort((a, b) => a.expirationDate.localeCompare(b.expirationDate)),
         basePrice: row.basePrice,
+        productTemplateId: row.templateId,
+        categoryId: row.categoryId,
+        historyDiscount: discountById.get(row.id) ?? new Array<number>(SALES_WINDOW_DAYS).fill(0),
         incoming: (incomingByVariant.get(row.id) ?? []).sort((a, b) => a.arrivalDate.localeCompare(b.arrivalDate)),
         supply: resolveSupply(
           row,
