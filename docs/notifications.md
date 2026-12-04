@@ -7,6 +7,7 @@ Chuông ở CatalogHeader và AppLayout gọi API thật, không có dữ liệu
 - Lô hàng còn tồn bán được và hạn sử dụng còn tối đa 60 ngày, bao gồm đã hết hạn. Loại trừ lô đã cách ly/hủy. Yêu cầu `inventory.read` và `inventory.lot.read`. Ngưỡng 60 ngày / 7 ngày theo luồng trạng thái lô hiện có; ngày tính theo Asia/Ho_Chi_Minh.
 - Phiếu hủy `PENDING`: yêu cầu thêm `inventory.scrap.approve`.
 - Mục kiểm kê `IN_PROGRESS` được giao cho chính người đăng nhập, thuộc phiếu `IN_PROGRESS`: yêu cầu `inventory.read` và `inventory.audit.count`. Mục bị yêu cầu đếm lại phát sinh thông báo mới.
+- Lô hết hạn được chủ cửa hàng giao cho chính người đăng nhập (F08): yêu cầu `inventory.read` và `inventory.lot.read`. Thông báo biến mất khi phiếu hủy được lập.
 
 Đây là danh sách các việc/rủi ro đang hoạt động: khi dữ liệu nguồn được xử lý, thông báo tự rời danh sách. Không phải lịch sử sự kiện bất biến. Đọc thông báo không duyệt phiếu hay thay đổi nghiệp vụ. Thông báo lô chuyển sang mức cần xử lý ngay / hết hạn có ID mới để nhắc lại dù mức cũ đã đọc.
 
