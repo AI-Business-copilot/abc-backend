@@ -66,6 +66,8 @@ test("slow moving: severity grows with days without sale and value uses cost", (
   );
   assert.equal(found[0].severity, "HIGH");
   assert.equal(found[0].valueAtRisk, 200);
+  assert.equal(found[0].metrics.noSaleDays, DEFAULT_SETTINGS.slowMoving.noSaleDays);
+  assert.equal(found[0].metrics.maxUnitsInWindow, DEFAULT_SETTINGS.slowMoving.maxUnitsInWindow);
   assert.equal(detectSlowMoving(snap(variant({ stockAvailable: 0, daysSinceLastSale: 95 })), DEFAULT_SETTINGS).length, 0);
   assert.equal(detectSlowMoving(snap(variant({ stockAvailable: 5, ageDays: 10, daysSinceLastSale: null })), DEFAULT_SETTINGS).length, 0);
 });
@@ -77,6 +79,8 @@ test("declining sales: needs a base volume and a big enough drop", () => {
   const found = detectDecliningSales(snap(variant({ dailySales: drop, stockAvailable: 10 })), DEFAULT_SETTINGS);
   assert.equal(found[0].severity, "HIGH");
   assert.equal(found[0].reasonCode, "SALES_DROP");
+  assert.equal(found[0].metrics.mediumPct, DEFAULT_SETTINGS.declining.mediumPct);
+  assert.equal(found[0].metrics.highPct, DEFAULT_SETTINGS.declining.highPct);
 
   const stockedOut = detectDecliningSales(snap(variant({ dailySales: drop, stockAvailable: 0 })), DEFAULT_SETTINGS);
   assert.equal(stockedOut[0].reasonCode, "DECLINE_POSSIBLY_STOCKOUT");
@@ -108,7 +112,33 @@ test("expiration risk: FEFO gives earlier lots first claim on demand", () => {
   assert.equal(a.metrics.atRiskQty, 10);
   assert.equal(a.severity, "HIGH");
   assert.equal(b.metrics.atRiskQty, 10);
-  assert.equal(b.severity, "MEDIUM");
+  assert.equal(b.severity, "HIGH"); // 30 days left is inside the clearance stage
+  assert.equal(b.metrics.stage, "CLEARANCE");
+});
+
+const lotIn = (days, quantity, id = "x") => ({ lotItemId: id, lotNumber: id.toUpperCase(), quantity, alertDaysBefore: 30, status: "HEALTHY", expirationDate: new Date(Date.parse(`${TODAY}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10) });
+
+test("expiration risk: stage and severity follow the days left, and the plan stage only reports a real share at risk", () => {
+  const stageOf = (days, quantity, perDay = 1) => {
+    const found = detectExpirationRisk(snap(variant({ dailySales: steady(perDay), lots: [lotIn(days, quantity)] })), DEFAULT_SETTINGS);
+    return found[0] ? [found[0].metrics.stage, found[0].severity, found[0].suggestedAction] : null;
+  };
+  assert.deepEqual(stageOf(150, 300), ["PLAN", "LOW", "PROMOTE"]); // sells 150 of 300: half at risk
+  assert.deepEqual(stageOf(60, 100), ["DISCOUNT", "MEDIUM", "PROMOTE"]);
+  assert.deepEqual(stageOf(30, 100), ["CLEARANCE", "HIGH", "CLEARANCE"]);
+  assert.equal(stageOf(91, 100), null); // 9 of 100 at risk: too few to plan for
+  assert.equal(stageOf(150, 160), null); // 10 of 160 at risk is under a quarter
+  assert.equal(stageOf(200, 500), null); // beyond the plan window
+});
+
+test("expiration risk: the stages follow the shop's own settings instead of the days stored on the lot", () => {
+  const settings = resolveSettings({ expiry: { planDays: 365, discountDays: 120, clearanceDays: 45 } });
+  const [found] = detectExpirationRisk(snap(variant({ dailySales: steady(1), lots: [lotIn(300, 1000)] })), settings);
+  assert.equal(found.metrics.stage, "PLAN");
+  assert.equal(found.metrics.planDays, 365);
+  const [soon] = detectExpirationRisk(snap(variant({ dailySales: steady(1), lots: [lotIn(40, 100)] })), settings);
+  assert.equal(soon.metrics.stage, "CLEARANCE");
+  assert.equal("alertDaysBefore" in soon.metrics, false);
 });
 
 test("expiration risk: expired stock is critical, unsellable near-expiry is high, fully sellable lot is ignored", () => {
@@ -138,6 +168,27 @@ test("expiration risk: without demand only lots inside the alert window are flag
   ];
   const found = detectExpirationRisk(snap(variant({ lots })), DEFAULT_SETTINGS);
   assert.deepEqual(found.map((f) => f.lotItemId), ["near"]);
+});
+
+test("expiration risk: a SKU with thresholds of its own is staged by them, the others by the shop's", () => {
+  const own = variant({ dailySales: steady(1), lots: [lotIn(40, 100)], expiryOverride: { planDays: 90, discountDays: 60, clearanceDays: 45 } });
+  const [mine] = detectExpirationRisk(snap(own), DEFAULT_SETTINGS);
+  // 40 days left is past the shop's 30-day mark but inside this SKU's own 45: not yet clearance in the shop's terms, and clearance in the SKU's.
+  assert.equal(mine.metrics.stage, "CLEARANCE");
+  assert.equal(mine.metrics.clearanceDays, 45);
+  assert.equal(mine.metrics.customThresholds, true);
+  const [shop] = detectExpirationRisk(snap(variant({ dailySales: steady(1), lots: [lotIn(40, 100)] })), DEFAULT_SETTINGS);
+  assert.equal(shop.metrics.stage, "DISCOUNT");
+  assert.equal(shop.metrics.customThresholds, false);
+  // A short-lived product: a lot with 70 days left is outside its 60-day plan window, so it is not reported yet.
+  const short = variant({ dailySales: steady(1), lots: [lotIn(70, 500)], expiryOverride: { planDays: 60, discountDays: 30, clearanceDays: 14 } });
+  assert.equal(detectExpirationRisk(snap(short), DEFAULT_SETTINGS).length, 0);
+});
+
+test("expiration risk: thresholds that no longer fit the shop's settings are put back in order instead of breaking the rule", () => {
+  const odd = variant({ dailySales: steady(1), lots: [lotIn(50, 100)], expiryOverride: { clearanceDays: 100 } });
+  const [found] = detectExpirationRisk(snap(odd), DEFAULT_SETTINGS);
+  assert.deepEqual([found.metrics.planDays, found.metrics.discountDays, found.metrics.clearanceDays], [180, 90, 89]);
 });
 
 test("analyze: new products skip demand rules but still get expiry checks, and warnings are reported", () => {

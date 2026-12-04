@@ -8,6 +8,7 @@ export const DEFAULT_SETTINGS: InsightSettings = {
   overstock: { thresholdDays: 60, targetDays: 45 },
   forecast: { minSeriesDays: 28, serviceLevelPct: 90, closedRanges: [] },
   stockout: { highSlackDays: 7, mediumSlackDays: 14 },
+  expiry: { planDays: 180, discountDays: 90, clearanceDays: 30 },
 };
 
 /** z-score for the supported service levels, used for safety stock = z x sigma x sqrt(lead time). */
@@ -20,7 +21,8 @@ export type NumberSettingPath =
   | "declining.periodDays" | "declining.minBaseUnits" | "declining.mediumPct" | "declining.highPct"
   | "overstock.thresholdDays" | "overstock.targetDays"
   | "forecast.minSeriesDays"
-  | "stockout.highSlackDays" | "stockout.mediumSlackDays";
+  | "stockout.highSlackDays" | "stockout.mediumSlackDays"
+  | "expiry.planDays" | "expiry.discountDays" | "expiry.clearanceDays";
 
 export interface SettingLimit { min: number; max: number; default: number; label: string }
 
@@ -42,6 +44,9 @@ export const SETTING_LIMITS: Record<NumberSettingPath, SettingLimit> = {
   "forecast.minSeriesDays": { min: 28, max: 60, default: 28, label: "Số ngày dữ liệu tối thiểu để dự báo" },
   "stockout.highSlackDays": { min: 1, max: 14, default: 7, label: "Số ngày báo “Cao” (hết hàng)" },
   "stockout.mediumSlackDays": { min: 2, max: 28, default: 14, label: "Số ngày báo “Trung bình” (hết hàng)" },
+  "expiry.planDays": { min: 30, max: 365, default: 180, label: "Số ngày bắt đầu lên kế hoạch cho lô sắp hết hạn" },
+  "expiry.discountDays": { min: 15, max: 364, default: 90, label: "Số ngày nên giảm giá cho lô sắp hết hạn" },
+  "expiry.clearanceDays": { min: 8, max: 120, default: 30, label: "Số ngày cần xả hàng cho lô sắp hết hạn" },
 };
 const PATHS = Object.keys(SETTING_LIMITS) as NumberSettingPath[];
 
@@ -134,6 +139,12 @@ export function settingConflicts(s: InsightSettings): SettingConflict[] {
   if (s.slowMoving.noSaleDays < s.minHistoryDays) {
     conflicts.push({ fields: ["minHistoryDays", "slowMoving.noSaleDays"], message: `Số ngày không bán được (${s.slowMoving.noSaleDays}) không được ít hơn số ngày bán tối thiểu để đánh giá (${s.minHistoryDays}); sản phẩm chưa đủ ngày bán thì chưa được đánh giá.` });
   }
+  if (s.expiry.discountDays >= s.expiry.planDays) {
+    conflicts.push({ fields: ["expiry.planDays", "expiry.discountDays"], message: `Số ngày nên giảm giá (${s.expiry.discountDays}) phải nhỏ hơn số ngày bắt đầu lên kế hoạch (${s.expiry.planDays}).` });
+  }
+  if (s.expiry.clearanceDays >= s.expiry.discountDays) {
+    conflicts.push({ fields: ["expiry.discountDays", "expiry.clearanceDays"], message: `Số ngày cần xả hàng (${s.expiry.clearanceDays}) phải nhỏ hơn số ngày nên giảm giá (${s.expiry.discountDays}).` });
+  }
   return conflicts;
 }
 
@@ -148,6 +159,7 @@ function build(read: (path: NumberSettingPath) => number, closedRanges: ClosedRa
     overstock: { thresholdDays: read("overstock.thresholdDays"), targetDays: read("overstock.targetDays") },
     forecast: { minSeriesDays: read("forecast.minSeriesDays"), serviceLevelPct, closedRanges },
     stockout: { highSlackDays: read("stockout.highSlackDays"), mediumSlackDays: read("stockout.mediumSlackDays") },
+    expiry: { planDays: read("expiry.planDays"), discountDays: read("expiry.discountDays"), clearanceDays: read("expiry.clearanceDays") },
   };
 }
 
@@ -200,6 +212,9 @@ export function normalizeSettings(raw: unknown): { settings: InsightSettings; ad
   set("stockout.mediumSlackDays", Math.min(SETTING_LIMITS["stockout.mediumSlackDays"].max, Math.max(get("stockout.mediumSlackDays"), get("stockout.highSlackDays") + 1)));
   set("overstock.targetDays", Math.min(get("overstock.targetDays"), get("overstock.thresholdDays") - 1));
   set("slowMoving.noSaleDays", Math.max(get("slowMoving.noSaleDays"), get("minHistoryDays")));
+  // The stages must shrink from plan to clearance; each is moved below the one before it, never below its own minimum.
+  set("expiry.discountDays", Math.max(SETTING_LIMITS["expiry.discountDays"].min, Math.min(get("expiry.discountDays"), get("expiry.planDays") - 1)));
+  set("expiry.clearanceDays", Math.max(SETTING_LIMITS["expiry.clearanceDays"].min, Math.min(get("expiry.clearanceDays"), get("expiry.discountDays") - 1)));
 
   const level = valueAt(raw, "forecast.serviceLevelPct");
   const serviceLevelPct = typeof level === "number" && level in SERVICE_LEVEL_Z ? level : DEFAULT_SETTINGS.forecast.serviceLevelPct;

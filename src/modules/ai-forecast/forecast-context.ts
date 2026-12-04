@@ -92,16 +92,8 @@ export function buildPlan(asOf: string, variant: PlanVariant, context: Promotion
   });
 }
 
-export async function loadPromotionContext(businessId: string, asOf: string): Promise<PromotionContext> {
-  const windowStart = dayStart(shiftDate(asOf, 1));
-  const windowEnd = dayStart(shiftDate(asOf, PLAN_DAYS + 1));
-  const [promotions, categories] = await Promise.all([
-    prisma.promotion.findMany({
-      where: { businessId, status: "ACTIVE", startsAt: { lt: new Date(windowEnd) }, endsAt: { gt: new Date(windowStart) } },
-      include: { targets: true, _count: { select: { redemptions: true } } },
-    }),
-    prisma.category.findMany({ where: { businessId }, select: { id: true, parentId: true } }),
-  ]);
+/** Category id -> itself and all its ancestors, so a promotion on a category also reaches the categories below it. */
+export function categoryAncestorMap(categories: ReadonlyArray<{ id: string; parentId: string | null }>): Record<string, string[]> {
   const parentById = new Map(categories.map((category) => [category.id, category.parentId]));
   const categoryAncestors: Record<string, string[]> = {};
   for (const category of categories) {
@@ -113,6 +105,20 @@ export async function loadPromotionContext(businessId: string, asOf: string): Pr
     }
     categoryAncestors[category.id] = [...ancestors];
   }
+  return categoryAncestors;
+}
+
+export async function loadPromotionContext(businessId: string, asOf: string): Promise<PromotionContext> {
+  const windowStart = dayStart(shiftDate(asOf, 1));
+  const windowEnd = dayStart(shiftDate(asOf, PLAN_DAYS + 1));
+  const [promotions, categories] = await Promise.all([
+    prisma.promotion.findMany({
+      where: { businessId, status: "ACTIVE", startsAt: { lt: new Date(windowEnd) }, endsAt: { gt: new Date(windowStart) } },
+      include: { targets: true, _count: { select: { redemptions: true } } },
+    }),
+    prisma.category.findMany({ where: { businessId }, select: { id: true, parentId: true } }),
+  ]);
+  const categoryAncestors = categoryAncestorMap(categories);
   return {
     categoryAncestors,
     promotions: promotions

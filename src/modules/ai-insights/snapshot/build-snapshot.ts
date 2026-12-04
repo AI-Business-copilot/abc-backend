@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "../../../shared/infrastructure/database/prisma.client";
+import { loadExpiryOverrides } from "../sku-expiry-thresholds";
 import { resolveSupply, type LeadTimeHistory, type SupplierOption } from "../../ai-forecast/supply";
 import { MAX_FORECAST_DISCOUNT } from "../../ai-forecast/forecast-context";
 import {
@@ -342,6 +343,7 @@ export async function buildSnapshot(businessId: string, today: string, options: 
     discountById.set(row.variantId, discount);
   }
 
+  const expiryOverrides = await loadExpiryOverrides(businessId, ids ?? undefined);
   return {
     asOf,
     today,
@@ -384,6 +386,7 @@ export async function buildSnapshot(businessId: string, today: string, options: 
         daysSinceLastSale: lastSale ? daysBetween(lastSale, today) : null,
         possibleStockoutBias: recentStockout || (stock?.recentStockout ?? false),
         lots: (lotsById.get(row.id) ?? []).sort((a, b) => a.expirationDate.localeCompare(b.expirationDate)),
+        expiryOverride: expiryOverrides.get(row.id),
         basePrice: row.basePrice,
         productTemplateId: row.templateId,
         categoryId: row.categoryId,

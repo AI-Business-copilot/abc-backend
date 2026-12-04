@@ -30,6 +30,9 @@ export type InsightStatus = (typeof INSIGHT_STATUSES)[number];
 
 export const SALES_WINDOW_DAYS = 60;
 
+/** Where a lot stands as its expiry day nears: time to plan, to discount, or to clear it out. */
+export type ExpiryStage = "PLAN" | "DISCOUNT" | "CLEARANCE";
+
 export interface IncomingSupply {
   poId: string;
   poCode: string;
@@ -90,6 +93,8 @@ export interface VariantSnapshot {
   daysSinceLastSale: number | null;
   possibleStockoutBias: boolean;
   lots: LotSnapshot[];
+  /** Expiry thresholds this SKU sets for itself; a missing one falls back to the shop's setting. */
+  expiryOverride?: Partial<ExpiryThresholds>;
   /** Open purchase orders not yet received. Draft POs are not counted. */
   incoming?: IncomingSupply[];
   basePrice?: number;
@@ -135,4 +140,8 @@ export interface InsightSettings {
   overstock: { thresholdDays: number; targetDays: number };
   forecast: { minSeriesDays: number; serviceLevelPct: number; closedRanges: ClosedRange[] };
   stockout: { highSlackDays: number; mediumSlackDays: number };
+  /** Days before expiry at which a lot enters each stage: planning, discounting, clearance. Each is shorter than the one before. */
+  expiry: ExpiryThresholds;
 }
+
+export interface ExpiryThresholds { planDays: number; discountDays: number; clearanceDays: number }

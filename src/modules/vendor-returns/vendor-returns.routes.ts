@@ -15,6 +15,11 @@ router.get(
   requirePermission("inventory.read"),
   vendorReturnsController.getSuppliers.bind(vendorReturnsController),
 );
+router.get(
+  "/lot-source",
+  requirePermission("inventory.read"),
+  vendorReturnsController.lotSource.bind(vendorReturnsController),
+);
 router.get("/:id", requirePermission("inventory.read"), vendorReturnsController.getReturn.bind(vendorReturnsController));
 router.post(
   "/",
