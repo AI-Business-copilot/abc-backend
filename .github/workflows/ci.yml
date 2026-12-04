@@ -1,0 +1,55 @@
+name: CI
+
+# Chạy khi mở PR, khi push lên nhánh chính, và bấm tay từ tab Actions.
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+# Push liên tiếp cùng một nhánh thì huỷ lần chạy cũ, đỡ tốn phút.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Typecheck + test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Cài dependency
+        run: npm ci
+
+      # Test cần @prisma/client để lấy Prisma.Decimal nên phải generate trước.
+      # Không cần DATABASE_URL: test inject prisma giả qua require.cache.
+      - name: Generate Prisma client
+        run: npx prisma generate
+
+      - name: Typecheck
+        run: npx tsc --noEmit
+
+      # npm test = unit + contract, tự loại các file *.postgres.test.cjs.
+      - name: Unit + contract tests
+        shell: bash
+        run: npm test 2>&1 | tee test-output.log
+
+      # Lưu log lại để dùng làm bằng chứng cho báo cáo test.
+      - name: Lưu log test
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-test-log
+          path: test-output.log
+          retention-days: 30

@@ -1,0 +1,18 @@
+# Ngoại lệ cho gitleaks.
+
+# 1. File .env.example chỉ có placeholder dạng [YOUR-...], không có secret thật.
+[[allowlists]]
+  description = "Bo qua file .env.example"
+  paths = [
+    '''(^|/)\.env\.example$''',
+  ]
+
+# 2. Supabase anon key: đây là khóa công khai, thiết kế để nhúng trong client.
+#    Nó có dạng JWT nên gitleaks sẽ báo nhầm. Bảo vệ thật sự là RLS (Row Level Security)
+#    bật trên toàn bộ bảng, vì ai cũng đọc được khóa này.
+#    Nếu khóa này bị rotate thì thay chuỗi dưới đây bằng khóa mới.
+[[allowlists]]
+  description = "Supabase anon key (publishable)"
+  regexes = [
+    '''eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9\.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZoaXZraWNtcXdqaXlwdmJzc2J2Iiwicm9sZSI6ImFub24i[A-Za-z0-9_.-]*''',
+  ]
