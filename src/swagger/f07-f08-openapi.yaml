@@ -134,7 +134,7 @@ components:
           example: "AUDIT-2026-10-001"
         scopeType:
           type: string
-          enum: [FULL_STORE, CATEGORY, SHELF]
+          enum: [FULL_STORE, CATEGORY, SHELF, MANUAL]
         status:
           type: string
           enum: [DRAFT, IN_PROGRESS, PENDING_APPROVAL, APPLIED, CANCELLED]
@@ -952,8 +952,26 @@ paths:
                   type: string
                 scopeType:
                   type: string
-                  enum: [FULL_STORE, CATEGORY, SHELF]
-                  description: "Phạm vi kiểm kê. Mọi phạm vi đều sinh dòng cho mọi lô hàng còn tồn kho, bỏ qua lô đã hủy hàng và lô đang cách ly (lô chỉ hết hạn vẫn được kiểm kê). FULL_STORE sinh dòng cho toàn bộ cửa hàng (không gồm SKU không có lô). CATEGORY sinh dòng cho lô của danh mục (kèm danh mục con). SHELF sinh dòng cho lô nằm trong ô kệ đã chọn. Mọi phạm vi đều sinh dòng tự động, chủ gán 2 người kiểm kê sau."
+                  enum: [FULL_STORE, CATEGORY, SHELF, MANUAL]
+                  description: "Phạm vi kiểm kê. Mọi phạm vi đều sinh dòng cho mọi lô hàng còn tồn kho, bỏ qua lô đã hủy hàng và lô đang cách ly (lô chỉ hết hạn vẫn được kiểm kê). FULL_STORE sinh dòng cho toàn bộ cửa hàng (không gồm SKU không có lô). CATEGORY sinh dòng cho lô của danh mục (kèm danh mục con). SHELF sinh dòng cho lô nằm trong ô kệ đã chọn. MANUAL sinh dòng cho đúng những lô mà chủ cửa hàng tự chọn (productIds, variantIds, lotItemIds). Mọi phạm vi đều sinh dòng tự động, chủ gán 2 người kiểm kê sau."
+                productIds:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+                  description: "Chỉ dùng khi scopeType là MANUAL: các mặt hàng chủ cửa hàng chọn mà không thu hẹp SKU, nên mọi SKU và mọi lô của chúng được kiểm kê."
+                variantIds:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+                  description: "Chỉ dùng khi scopeType là MANUAL: các SKU chủ cửa hàng chọn. SKU nào không thu hẹp lô thì mọi lô của SKU đó được kiểm kê."
+                lotItemIds:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+                  description: "Chỉ dùng khi scopeType là MANUAL: các lô chủ cửa hàng chọn. Lô nào không thể kiểm kê (đã hủy hàng, đang cách ly, không còn tồn kho, đang có phiếu hủy chờ duyệt) thì đợt kiểm kê bị từ chối."
                 note:
                   type: string
                   nullable: true
