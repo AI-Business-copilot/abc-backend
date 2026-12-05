@@ -2030,17 +2030,11 @@ model AttendanceRecord {
 }
 
 model PayrollSetting {
-  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  businessId      String    @unique(map: "uq_hr_payroll_settings_business") @map("business_id") @db.Uuid
-  startDayOfMonth Int       @default(1) @map("start_day_of_month")
-  hasCommission   Boolean   @default(false) @map("has_commission")
-  paidHolidayIds  Json      @default("[]") @map("paid_holiday_ids")
-  periodType      String    @default("MONTH") @map("period_type")
-  fromDate        DateTime? @map("from_date") @db.Date
-  toDate          DateTime? @map("to_date") @db.Date
-  applyToAll      Boolean   @default(true) @map("apply_to_all")
-  employeeIds     Json      @default("[]") @map("employee_ids")
-  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId      String   @unique(map: "uq_hr_payroll_settings_business") @map("business_id") @db.Uuid
+  startDayOfMonth Int      @default(1) @map("start_day_of_month")
+  hasCommission   Boolean  @default(false) @map("has_commission")
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   business Business @relation("hr_payroll_settings_business_id", fields: [businessId], references: [id], onDelete: Cascade)
 
@@ -2048,22 +2042,17 @@ model PayrollSetting {
 }
 
 model SalaryTemplate {
-  id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  businessId        String    @map("business_id") @db.Uuid
-  name              String    @db.VarChar(150)
-  periodType        String    @default("MONTH") @map("period_type")
-  periodStartDay    Int?      @map("period_start_day")
-  periodEndDay      Int?      @map("period_end_day")
-  customFrom        DateTime? @map("custom_from") @db.Date
-  customTo          DateTime? @map("custom_to") @db.Date
-  commissionEnabled Boolean   @default(false) @map("commission_enabled")
-  commissionType    String?   @map("commission_type")
-  revenueMode       String?   @map("revenue_mode")
-  minRevenue        Decimal?  @map("min_revenue") @db.Decimal(14, 2)
-  commissionTiers   Json      @default("[]") @map("commission_tiers")
-  note              String?   @db.Text
-  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id                String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId        String   @map("business_id") @db.Uuid
+  name              String   @db.VarChar(150)
+  commissionEnabled Boolean  @default(false) @map("commission_enabled")
+  commissionType    String?  @map("commission_type")
+  revenueMode       String?  @map("revenue_mode")
+  minRevenue        Decimal? @map("min_revenue") @db.Decimal(14, 2)
+  commissionTiers   Json     @default("[]") @map("commission_tiers")
+  note              String?  @db.Text
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   business Business         @relation("hr_salary_templates_business_id", fields: [businessId], references: [id], onDelete: Cascade)
   salaries EmployeeSalary[]

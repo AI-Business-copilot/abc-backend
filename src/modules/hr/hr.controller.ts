@@ -141,6 +141,24 @@ export class HrController {
     res.setHeader("Content-Disposition", 'attachment; filename="hr-commission-template.xlsx"');
     return res.send(buffer);
   }
+  async importAllowances(req: Request, res: Response) {
+    return res.json(await payrollConfigService.importAllowances(business(res), req.file!));
+  }
+  async allowanceTemplate(_req: Request, res: Response) {
+    const buffer = await payrollConfigService.allowanceTemplate();
+    res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    res.setHeader("Content-Disposition", 'attachment; filename="hr-allowance-template.xlsx"');
+    return res.send(buffer);
+  }
+  async importDeductions(req: Request, res: Response) {
+    return res.json(await payrollConfigService.importDeductions(business(res), req.file!));
+  }
+  async deductionTemplate(_req: Request, res: Response) {
+    const buffer = await payrollConfigService.deductionTemplate();
+    res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    res.setHeader("Content-Disposition", 'attachment; filename="hr-deduction-template.xlsx"');
+    return res.send(buffer);
+  }
   async listEmployeeSalaries(_req: Request, res: Response) {
     return res.json(await payrollConfigService.listEmployeeSalaries(business(res)));
   }

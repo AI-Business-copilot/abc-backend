@@ -46,9 +46,12 @@ function violationDeduction(
 }
 
 export class PayrollService {
-  /** Ky han mac dinh: thang chua tu ngay bat dau, hoac khoang tuy chon trong cai dat. */
+  /** Ky han mac dinh: thang chua tu ngay bat dau trong cai dat. */
   async resolvePeriod(businessId: string, query: Record<string, unknown>) {
-    const setting = await prisma.payrollSetting.findUnique({ where: { businessId } });
+    const setting = await prisma.payrollSetting.findUnique({
+      where: { businessId },
+      select: { startDayOfMonth: true },
+    });
     const fromQuery = date(query.from, "from", false);
     const toQuery = date(query.to, "to", false);
     if (fromQuery || toQuery) {
@@ -56,9 +59,6 @@ export class PayrollService {
       const to = toQuery ?? new Date(Date.UTC(2100, 0, 1));
       if (to < from) throw new HttpError(400, "Den ngay phai sau tu ngay.");
       return { from, to };
-    }
-    if (setting?.periodType === "CUSTOM" && setting.fromDate && setting.toDate) {
-      return { from: setting.fromDate, to: setting.toDate };
     }
     const startDay = setting?.startDayOfMonth ?? 1;
     const today = new Date();
@@ -93,7 +93,6 @@ export class PayrollService {
     const templatesById = new Map(templates.map((row) => [row.id, row]));
     const allowancesById = new Map(allowances.map((row) => [row.id, row]));
     const deductionsById = new Map(deductions.map((row) => [row.id, row]));
-    const paidHolidayIds = new Set((setting?.paidHolidayIds as string[] | undefined) ?? []);
     const storeRevenue = sum(orders.map((order) => dec(order.totalNetAmount)));
     const storeProfit = sum(orders.map((order) => dec(order.grossProfit)));
 
@@ -101,16 +100,13 @@ export class PayrollService {
       const salary = salariesByEmployee.get(employee.id);
       const employeeAttendance = attendanceRecords.filter((record) => record.employeeId === employee.id);
       const attendance = summarizeAttendance(employeeAttendance);
-      const inSettingScope = setting?.applyToAll === true
-        || ((setting?.employeeIds as string[] | undefined) ?? []).includes(employee.id);
-      const applicablePaidHolidays = inSettingScope
-        ? holidays.filter((holiday) =>
-          paidHolidayIds.has(holiday.id)
-          && employeeAttendance.some((record) =>
-            record.checkOutAt !== null && annualKey(record.workDate) === annualKey(holiday.date),
-          ),
-        )
-        : [];
+      // Ngày lễ có tính lương áp dụng cho toàn bộ nhân viên; không còn phạm vi riêng từng người.
+      const applicablePaidHolidays = holidays.filter((holiday) =>
+        holiday.isPaid
+        && employeeAttendance.some((record) =>
+          record.checkOutAt !== null && annualKey(record.workDate) === annualKey(holiday.date),
+        ),
+      );
       const paidDays = applicablePaidHolidays.length;
       const effectiveDays = attendance.workedDays;
       const effectiveHours = new Prisma.Decimal(attendance.workedMinutes).div(60);
