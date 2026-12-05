@@ -4,6 +4,7 @@ import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import { HttpError } from "../../shared/http/http-error";
 import { generateLotItemBarcode } from "./services/lot-code";
 import { LotStatusService } from "./services/lot-status.service";
+import { openingStockDocumentService } from "./services/opening-stock-document.service";
 
 const num = (value: unknown) => Number(value ?? 0);
 const likeTerm = (value: string) => `%${value.replace(/[%_]/g, "")}%`;
@@ -273,6 +274,8 @@ async function writeItems(
           manufacturingDate: item.manufacturingDate ? new Date(item.manufacturingDate) : null,
           expirationDate,
           status: calculatedStatus,
+          // O ke mac dinh cua SKU duoc gan san khi nap ton, de khong phai chon lai tung lo.
+          shelfCellId: variant.defaultShelfCellId ?? null,
         },
         update: {
           manufacturingDate: item.manufacturingDate ? new Date(item.manufacturingDate) : undefined,
@@ -340,6 +343,7 @@ class InventoryService {
       (sum, pair) => sum + pair.item.quantity * num(pair.item.unitCost),
       0,
     );
+    const documents = await openingStockDocumentService.list(businessId, sheetId).catch(() => []);
 
     return {
       id: sheet.id,
@@ -350,6 +354,7 @@ class InventoryService {
       createdAt: sheet.createdAt,
       appliedAt: sheet.appliedAt,
       itemTotal,
+      documents,
       totals: {
         itemCount: totals._count._all,
         quantity: totals._sum.quantity ?? 0,
@@ -695,6 +700,19 @@ class InventoryService {
               unitOfMeasure: true,
               hasLotTracking: true,
               category: { select: { id: true, name: true } },
+              units: {
+                select: {
+                  id: true,
+                  name: true,
+                  factor: true,
+                  isBase: true,
+                  sortOrder: true,
+                  variantUnits: {
+                    select: { variantId: true, barcode: true, salePrice: true, isActive: true },
+                  },
+                },
+                orderBy: [{ isBase: "desc" }, { sortOrder: "asc" }],
+              },
             },
           },
           variantAttributeValues: {
@@ -723,25 +741,49 @@ class InventoryService {
 
     return {
       total,
-      items: rows.map((row) => ({
-        id: row.id,
-        sku: row.sku,
-        barcode: row.barcode,
-        productName: row.template?.name ?? (row.sku || "Sản phẩm"),
-        imageUrl: row.template?.imageUrl ?? null,
-        unit: row.template?.unitOfMeasure || "cái",
-        unitOfMeasure: row.template?.unitOfMeasure || "cái",
-        hasLotTracking: Boolean(row.template?.hasLotTracking),
-        categoryId: row.template?.category?.id ?? null,
-        categoryName: row.template?.category?.name ?? null,
-        costPrice: num(row.costPrice),
-        basePrice: num(row.basePrice),
-        onHand: row.inventoryBalances.reduce((sum, balance) => sum + balance.quantityOnHand, 0),
-        damagedQuantity: row.inventoryBalances.reduce((sum, balance) => sum + (balance.damagedQuantity ?? 0), 0),
-        attributeText: row.variantAttributeValues
-          .map((value) => value.attributeValue.value)
-          .join(" · "),
-      })),
+      items: rows.map((row) => {
+        const onHand = row.inventoryBalances.reduce((sum, balance) => sum + balance.quantityOnHand, 0);
+        const baseUnitName = row.template?.unitOfMeasure || "cái";
+        const units = (row.template?.units || [])
+          .filter(
+            (unit) =>
+              unit.isBase ||
+              (unit.variantUnits || []).some((vu) => vu.variantId === row.id && vu.isActive),
+          )
+          .map((unit) => {
+            const variantUnit = (unit.variantUnits || []).find((vu) => vu.variantId === row.id);
+            const factor = Number(unit.factor) || 1;
+            return {
+              unitId: unit.id,
+              name: unit.name,
+              factor,
+              isBase: !!unit.isBase,
+              barcode: variantUnit?.barcode ?? null,
+              salePrice: variantUnit?.salePrice != null ? Number(variantUnit.salePrice) : null,
+              onHand: Math.floor(onHand / factor),
+            };
+          });
+        return {
+          id: row.id,
+          sku: row.sku,
+          barcode: row.barcode,
+          productName: row.template?.name ?? (row.sku || "Sản phẩm"),
+          imageUrl: row.template?.imageUrl ?? null,
+          unit: baseUnitName,
+          unitOfMeasure: baseUnitName,
+          hasLotTracking: Boolean(row.template?.hasLotTracking),
+          categoryId: row.template?.category?.id ?? null,
+          categoryName: row.template?.category?.name ?? null,
+          costPrice: num(row.costPrice),
+          basePrice: num(row.basePrice),
+          onHand,
+          units,
+          damagedQuantity: row.inventoryBalances.reduce((sum, balance) => sum + (balance.damagedQuantity ?? 0), 0),
+          attributeText: row.variantAttributeValues
+            .map((value) => value.attributeValue.value)
+            .join(" · "),
+        };
+      }),
       categories,
     };
   }

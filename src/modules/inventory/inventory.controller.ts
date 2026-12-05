@@ -7,6 +7,7 @@ import { ScrapImageService } from "./services/scrap-image.service";
 import { AuditImageService } from "./services/audit-image.service";
 import { LotStatusService } from "./services/lot-status.service";
 import { shelfService } from "./services/shelf.service";
+import { openingStockDocumentService } from "./services/opening-stock-document.service";
 
 const fail = (res: Response, err: any) => {
   console.error(err);
@@ -51,6 +52,47 @@ export class InventoryController {
       const limit = Math.min(500, Math.max(1, Number(req.query.limit) || 3));
       const offset = Math.max(0, Number(req.query.offset) || 0);
       const result = await inventoryService.getSheet(businessId, String(req.params.id), limit, offset);
+      return res.json(result);
+    } catch (err: any) {
+      return fail(res, err);
+    }
+  }
+
+  async listSheetDocuments(req: Request, res: Response) {
+    try {
+      const businessId = String(res.locals.businessId || "");
+      const result = await openingStockDocumentService.list(businessId, String(req.params.id));
+      return res.json({ items: result });
+    } catch (err: any) {
+      return fail(res, err);
+    }
+  }
+
+  async uploadSheetDocuments(req: Request, res: Response) {
+    try {
+      const businessId = String(res.locals.businessId || "");
+      const userId = String(res.locals.userId || "");
+      const files = (req.files as Express.Multer.File[] | undefined)?.map((file) => ({
+        buffer: file.buffer,
+        originalname: file.originalname,
+      }));
+      const result = await openingStockDocumentService.upload(
+        businessId,
+        String(req.params.id),
+        userId,
+        files,
+        req.body ?? {},
+      );
+      return res.status(201).json({ items: result });
+    } catch (err: any) {
+      return fail(res, err);
+    }
+  }
+
+  async removeSheetDocument(req: Request, res: Response) {
+    try {
+      const businessId = String(res.locals.businessId || "");
+      const result = await openingStockDocumentService.remove(businessId, String(req.params.documentId));
       return res.json(result);
     } catch (err: any) {
       return fail(res, err);

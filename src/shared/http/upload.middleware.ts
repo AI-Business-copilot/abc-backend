@@ -17,6 +17,16 @@ const multiUploader = multer({
 /** Parses the multipart `files` field (up to 10 images) into req.files (memory) and the text fields into req.body. */
 export const uploadImages = multiUploader.array("files", MAX_UPLOAD_IMAGES);
 
+// Chứng từ nạp tồn cho phép cả ảnh và PDF, mỗi file tối đa 10 MB.
+const LOT_DOCUMENT_MAX_BYTES = 10 * 1024 * 1024;
+const lotDocumentUploader = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: LOT_DOCUMENT_MAX_BYTES, files: 10, fields: 10, fieldSize: 2_000 },
+});
+
+/** Parses the multipart `files` field (up to 10 ảnh/PDF) for opening-stock documents. */
+export const uploadLotDocuments = lotDocumentUploader.array("files", 10);
+
 /** Decides the real type from the first bytes. The client Content-Type and file name are never trusted. */
 export function detectImageType(buffer: Buffer): DetectedImage | null {
   if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
