@@ -83,14 +83,12 @@ export class PurchasesService {
         { purchaseOrderItems: { some: { variant: { sku: { contains: f.search, mode: "insensitive" } } } } },
       ] } : {}),
     };
-<<<<<<< Updated upstream
     // Newest first: within a day the order created last comes first. Rows from before the creation time was kept sort last.
-=======
     if (view === "summary") {
       const [rows, total] = await prisma.$transaction([
         prisma.purchaseOrder.findMany({
           where, select: orderSummarySelect, relationLoadStrategy: "join",
-          orderBy: [{ orderDate: "desc" }, { id: "desc" }], skip: f.skip, take: f.pageSize,
+          orderBy: [{ orderDate: "desc" }, { createdAt: { sort: "desc", nulls: "last" } }, { id: "desc" }], skip: f.skip, take: f.pageSize,
         }),
         prisma.purchaseOrder.count({ where }),
       ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
@@ -101,7 +99,6 @@ export class PurchasesService {
         pagination: pagination(f.page, f.pageSize, total),
       };
     }
->>>>>>> Stashed changes
     const [rows, total] = await prisma.$transaction([
       prisma.purchaseOrder.findMany({ where, include: orderInclude, orderBy: [{ orderDate: "desc" }, { createdAt: { sort: "desc", nulls: "last" } }, { id: "desc" }], skip: f.skip, take: f.pageSize }),
       prisma.purchaseOrder.count({ where }),
