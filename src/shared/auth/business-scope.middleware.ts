@@ -1,8 +1,7 @@
 import type { NextFunction, Request, Response } from "express";
 
 import { HttpError } from "../http/http-error";
-import { getAccessContext } from "./access-context.service";
-import { ensureUserProfile } from "./user-profile.service";
+import { getIdentityAccessContext } from "./access-context.service";
 
 /**
  * Gan business cua nguoi dang dang nhap vao res.locals.businessId.
@@ -21,8 +20,7 @@ export async function requireBusinessScope(
       throw new HttpError(401, "Authentication is required.");
     }
 
-    const user = await ensureUserProfile(req.identity);
-    const access = await getAccessContext(user.id);
+    const access = await getIdentityAccessContext(req.identity);
 
     if (!access.membership) {
       throw new HttpError(403, "Tai khoan chua thuoc cua hang nao.");
@@ -52,11 +50,10 @@ export async function requireBusinessScope(
       );
     }
 
-    res.locals.userId = user.id;
+    res.locals.userId = access.user.id;
     res.locals.businessId = access.membership.businessId;
     res.locals.businessRole = req.header("x-test-role") || access.membership.role.code;
     res.locals.permissionCodes = access.permissionCodes;
-    res.locals.userId = user.id;
     next();
   } catch (error) {
     next(error);

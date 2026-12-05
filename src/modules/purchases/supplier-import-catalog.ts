@@ -2,6 +2,18 @@ import type { Prisma } from "@prisma/client";
 
 type CatalogLine = { variantId: string; supplierSku: string; name: string; price: string; purchaseUnit: string | null; unitsPerPurchase: number | null; purchasePrice: string | null };
 
+// Retail prices always use one inventory unit, independently of purchase packaging.
+export async function updateImportedSellingPrices(tx: Prisma.TransactionClient, businessId: string, lines: { variantId: string; price: string }[]) {
+  if (!lines.length) return 0;
+  const payload = JSON.stringify(lines);
+  return tx.$executeRaw`
+    UPDATE product_variants AS variant
+    SET base_price = item.price, updated_at = CURRENT_TIMESTAMP
+    FROM jsonb_to_recordset(${payload}::jsonb) AS item("variantId" uuid, price numeric(12, 2))
+    WHERE variant.business_id = ${businessId}::uuid AND variant.id = item."variantId"
+  `;
+}
+
 // One parameterized statement for the entire file. Only imported catalog fields
 // change on conflict; purchasing rules, preferred supplier and notes stay intact.
 export async function upsertImportedCatalog(tx: Prisma.TransactionClient, businessId: string, supplierId: string, lines: CatalogLine[]) {

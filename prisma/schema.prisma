@@ -3,7 +3,7 @@
 
 generator client {
   provider        = "prisma-client-js"
-  previewFeatures = ["partialIndexes", "views"]
+  previewFeatures = ["partialIndexes", "views", "relationJoins"]
 }
 
 datasource db {
@@ -1167,6 +1167,8 @@ model OrderPayment {
   /// SQL CHECK (amount > 0); can ap dung bang SQL rieng.
   amount           Decimal   @db.Decimal(12, 2)
   paymentReference String?   @map("payment_reference") @db.VarChar(100)
+  cashReceived     Decimal?  @map("cash_received") @db.Decimal(12, 2)
+  changeAmount     Decimal?  @map("change_amount") @db.Decimal(12, 2)
   createdAt        DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
 
   order Order     @relation("order_payments_order_id", fields: [orderId], references: [id], onDelete: Restrict, onUpdate: NoAction)

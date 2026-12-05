@@ -654,7 +654,7 @@ class InventoryService {
 
   async searchVariants(
     businessId: string,
-    params: { search?: string; categoryId?: string; limit?: number },
+    params: { search?: string; categoryId?: string; limit?: number; includeCategories?: boolean; pricedOnly?: boolean },
   ) {
     const search = String(params.search ?? "").trim();
     const categoryId = String(params.categoryId ?? "").trim();
@@ -672,6 +672,7 @@ class InventoryService {
 
     const where: Prisma.ProductVariantWhereInput = {
       businessId,
+      ...(params.pricedOnly ? { basePrice: { gt: 0 } } : {}),
       ...(search
         ? {
             OR: [
@@ -709,12 +710,13 @@ class InventoryService {
         take: limit,
       }),
       prisma.productVariant.count({ where }),
-      prisma.$queryRaw<{ id: string; name: string; count: number }[]>`
+      params.includeCategories === false ? Promise.resolve([]) : prisma.$queryRaw<{ id: string; name: string; count: number }[]>`
         select c.id, c.name, count(distinct v.id)::int as count
           from categories c
           left join categories child on child.parent_id = c.id
           left join product_templates t on t.category_id = c.id or t.category_id = child.id
           left join product_variants v on v.template_id = t.id
+            and (${params.pricedOnly === true} = false or v.base_price > 0)
          where c.business_id = ${businessId}::uuid and c.parent_id is null
          group by c.id, c.name
          order by c.name

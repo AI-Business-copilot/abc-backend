@@ -4,16 +4,12 @@ const assert = require('node:assert/strict');
 const { requirePermission } = require('../src/shared/auth/require-permission.middleware');
 let access;
 let profileCalls;
-const profilePath = require.resolve('../src/shared/auth/user-profile.service');
 const accessPath = require.resolve('../src/shared/auth/access-context.service');
-require.cache[profilePath] = { id: profilePath, filename: profilePath, loaded: true, exports: {
-  ensureUserProfile: async () => { profileCalls++; return { id: 'user' }; },
-} };
 require.cache[accessPath] = { id: accessPath, filename: accessPath, loaded: true, exports: {
-  getAccessContext: async () => access,
+  getIdentityAccessContext: async () => { profileCalls++; return access; },
 } };
 const { requireBusinessScope } = require('../src/shared/auth/business-scope.middleware');
-const validAccess = () => ({ membership: { businessId: 'shop', status: 'ACTIVE', business: { status: 'ACTIVE' }, role: { code: 'STAFF' } }, permissionCodes: ['sales.create'] });
+const validAccess = () => ({ user: { id: 'user' }, membership: { businessId: 'shop', status: 'ACTIVE', business: { status: 'ACTIVE' }, role: { code: 'STAFF' } }, permissionCodes: ['sales.create'] });
 async function invoke(overrides = {}) {
   const req = { identity: { id: 'auth' }, query: {}, header: () => undefined, ...overrides };
   const res = { locals: {} };
