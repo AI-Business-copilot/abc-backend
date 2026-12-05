@@ -3,16 +3,17 @@ import { Readable } from "node:stream";
 import { HttpError } from "../../shared/http/http-error";
 import { money, requiredText } from "./purchases.input";
 
-export const importFields = ["sku", "name", "price", "supplierSku", "unit", "purchaseUnit", "unitsPerPurchase"] as const;
+export const importFields = ["sku", "name", "price", "supplierSku", "unit", "purchaseUnit", "unitsPerPurchase", "suggestedRetailPrice"] as const;
 export type ImportField = typeof importFields[number];
 export type ImportMapping = Partial<Record<ImportField, number>>;
-export type ImportLine = { row: number; sku: string; name: string; price: string; supplierSku: string; unit: string; unitProvided?: boolean; purchaseUnit?: string; unitsPerPurchase?: string; error?: string };
+export type ImportLine = { row: number; sku: string; name: string; price: string; supplierSku: string; unit: string; unitProvided?: boolean; purchaseUnit?: string; unitsPerPurchase?: string; suggestedRetailPrice?: string; error?: string };
 const aliases: Record<ImportField, string[]> = {
   sku: ["sku", "sku noi bo", "ma san pham", "ma hang"], name: ["name", "ten san pham", "ten hang", "san pham"],
   price: ["price", "supplyprice", "gia", "gia chao", "gia nhap", "don gia"],
   supplierSku: ["suppliersku", "ma hang ncc", "ma ncc"], unit: ["unit", "don vi", "dvt", "don vi tinh", "don vi ton kho", "don vi co so"],
   purchaseUnit: ["purchaseunit", "don vi mua", "don vi mua mac dinh"],
   unitsPerPurchase: ["unitsperpurchase", "so san pham moi don vi mua", "so luong moi don vi mua", "so sp moi thung", "quy cach", "so san pham moi lo", "so san pham moi thung", "so san pham moi lan gui", "so san pham moi lan giao"],
+  suggestedRetailPrice: ["suggestedretailprice", "suggested retail price", "recommended retail price", "gia ban de xuat cua ncc", "gia ban de xuat ncc", "gia ban de xuat", "gia ban le de xuat", "gia ban khuyen nghi"],
 };
 const normalize = (value: string) => value.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").trim();
 function cell(row: ExcelJS.Row, column: number | undefined) {
@@ -67,6 +68,7 @@ export async function parseSupplierFile(file: { originalname: string; buffer: Bu
       line.unit = line.unit ? requiredText(line.unit, "Đơn vị", 50) : "Cái";
       line.supplierSku = line.supplierSku ? requiredText(line.supplierSku, "Mã hàng NCC", 100) : line.sku;
       line.price = money(line.price, "Giá chào (không dùng dấu phân cách hàng nghìn)").toFixed(2);
+      if (line.suggestedRetailPrice) line.suggestedRetailPrice = money(line.suggestedRetailPrice, "Giá bán đề xuất của NCC (không dùng dấu phân cách hàng nghìn)").toFixed(2);
       if (seen.has(line.sku)) throw new Error("SKU lặp trong file.");
       seen.add(line.sku);
     } catch (error) { line.error = error instanceof Error ? error.message : "Dữ liệu không hợp lệ."; }

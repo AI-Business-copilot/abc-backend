@@ -1,5 +1,13 @@
 # Quy đổi đơn vị mua
 
+## Tốc độ tải trang (04/12/2026)
+
+Web dùng `GET /purchases/orders?view=summary` để tải thông tin đơn, nhà cung cấp và `totals`; response không chứa `purchaseOrderItems` hoặc `purchaseReceipts`. Bộ lọc, phân trang, tổng tiền theo thùng/lô và hàng lẻ, loại trừ phiếu hủy khi tính công nợ giữ cùng quy tắc với chi tiết. Client cũ bỏ `view` vẫn nhận response đầy đủ; `GET /purchases/orders/:id` giữ dữ liệu chi tiết.
+
+Middleware cửa hàng đọc hồ sơ, trạng thái cửa hàng và quyền bằng một truy vấn JOIN. Không lưu cache quyền; đổi quyền hoặc khóa tài khoản được kiểm tra lại ở mỗi request. Hồ sơ chỉ được ghi khi tạo mới hoặc thông tin từ danh tính xác thực thay đổi.
+
+Prisma bật `relationJoins`; theo [tài liệu Prisma](https://www.prisma.io/docs/orm/v7/prisma-client/queries/relation-queries), chiến lược JOIN là mặc định cho truy vấn quan hệ khi bật tính năng này. Khi triển khai chạy `npm run prisma:generate`, build và khởi động lại backend, đồng thời build frontend. Thay đổi này không cần migration database.
+
 Danh mục NCC lưu quy cách mua mặc định theo SKU, dùng chung cho nhập tay và Excel. Đơn mua tự điền quy cách và giá mua, có thể đổi sang mua lẻ hoặc quy cách khác. Tồn kho luôn tính theo đơn vị cơ sở; chứng từ lưu snapshot riêng. Xem [đặc tả quy đổi và triển khai migration](purchase-units.md).
 
 ﻿# F03 — Đặt mua, nhận hàng và thanh toán nhà cung cấp

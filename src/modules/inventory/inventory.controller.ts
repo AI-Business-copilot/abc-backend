@@ -119,6 +119,8 @@ export class InventoryController {
         search: String(req.query.search || ""),
         categoryId: String(req.query.categoryId || ""),
         limit: Number(req.query.limit) || 20,
+        includeCategories: req.query.includeCategories !== "false",
+        pricedOnly: req.query.pricedOnly === "true",
       });
       return res.json(result);
     } catch (err: any) {

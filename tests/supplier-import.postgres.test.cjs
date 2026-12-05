@@ -5,7 +5,7 @@ const { join } = require("node:path");
 const { test } = require("node:test");
 const { Client } = require("pg");
 require("ts-node/register/transpile-only");
-const { upsertImportedCatalog } = require("../src/modules/purchases/supplier-import-catalog.ts");
+const { updateImportedSellingPrices, upsertImportedCatalog } = require("../src/modules/purchases/supplier-import-catalog.ts");
 
 // Opt in with a database URL. All fixtures live in a connection-local temporary
 // table that shadows supplier_products; existing application tables are untouched.
@@ -103,6 +103,33 @@ test("PostgreSQL: bulk catalog upsert preserves rules, tenant boundaries and sta
       await assert.rejects(upsertImportedCatalog(tx, businessId, supplierId, [{ ...packed, ...patch }]), error => error.code === "23514");
       await client.query("ROLLBACK TO SAVEPOINT invalid_pack");
     }
+    await client.query(`CREATE TEMPORARY TABLE product_variants (
+      id uuid NOT NULL, business_id uuid NOT NULL,
+      base_price numeric(12,2) NOT NULL CHECK (base_price >= 0),
+      cost_price numeric(12,2) NOT NULL DEFAULT 7,
+      updated_at timestamptz NOT NULL DEFAULT '2026-01-01',
+      PRIMARY KEY (business_id, id)
+    ) ON COMMIT DROP`);
+    await client.query(`INSERT INTO product_variants (id, business_id, base_price)
+      SELECT item."variantId", $1::uuid, 1 FROM jsonb_to_recordset($2::jsonb) AS item("variantId" uuid)`, [businessId, JSON.stringify(lines)]);
+    await client.query("INSERT INTO product_variants (id,business_id,base_price) VALUES ($1,$2,99)", [lines[0].variantId, otherBusiness]);
+    const beforeSellingWrites = writes;
+    assert.equal(await updateImportedSellingPrices(tx, businessId, []), 0);
+    assert.equal(writes, beforeSellingWrites);
+    assert.equal(await updateImportedSellingPrices(tx, businessId, lines), 500);
+    assert.equal(writes, beforeSellingWrites + 1);
+    const prices = (await client.query("SELECT * FROM product_variants ORDER BY id")).rows;
+    for (const row of prices) {
+      assert.equal(row.cost_price, "7.00");
+      if (row.business_id === businessId) {
+        assert.equal(row.base_price, lines.find(line => line.variantId === row.id).price);
+        assert.ok(row.updated_at > new Date("2026-01-01"));
+      } else assert.equal(row.base_price, "99.00");
+    }
+    await client.query("SAVEPOINT invalid_selling_price");
+    await assert.rejects(updateImportedSellingPrices(tx, businessId, [{ ...lines[0], price: "25" }, { ...lines[1], price: "-1" }]), error => error.code === "23514");
+    await client.query("ROLLBACK TO SAVEPOINT invalid_selling_price");
+    assert.equal((await client.query("SELECT base_price FROM product_variants WHERE business_id=$1 AND id=$2", [businessId, lines[0].variantId])).rows[0].base_price, lines[0].price);
   } finally {
     await client.query("ROLLBACK").catch(() => {});
     await client.end();

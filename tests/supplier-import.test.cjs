@@ -6,14 +6,14 @@ const { Prisma } = require("@prisma/client");
 const { randomUUID } = require("node:crypto");
 const businessId = "11111111-1111-4111-8111-111111111111";
 const supplierId = "22222222-2222-4222-8222-222222222222";
-let supplier; let variants; let templates; let writes; let calls; let catalogError;
+let supplier; let variants; let templates; let writes; let calls; let catalogError; let sellingPriceError;
 const db = {
   supplier: { findFirst: async args => { calls.push("supplier.read"); assert.deepEqual(args.where, { businessId, id: supplierId }); return supplier; } },
   productVariant: {
     findMany: async args => { calls.push("variants.read"); assert.equal(args.where.businessId, businessId); return variants.filter(row => args.where.sku.in.includes(row.sku)); },
     createManyAndReturn: async args => {
       calls.push("variants.write"); writes.push(["variants", args]);
-      const rows = args.data.map(data => ({ ...data, id: randomUUID(), isActive: true,
+      const rows = args.data.map(data => ({ ...data, basePrice: typeof data.basePrice === "string" ? new Prisma.Decimal(data.basePrice) : data.basePrice, id: randomUUID(), isActive: true,
         template: templates.find(row => row.id === data.templateId), supplierProducts: [] }));
       variants.push(...rows);
       return rows.map(({ id, sku }) => ({ id, sku })).reverse();
@@ -30,6 +30,19 @@ const db = {
     },
   },
   $executeRaw: async (strings, ...parameters) => {
+    if (strings.join("?").includes("UPDATE product_variants")) {
+      calls.push("sellingPrices.write");
+      assert.equal(parameters[1], businessId);
+      const data = JSON.parse(parameters[0]);
+      writes.push(["sellingPrices", { businessId: parameters[1], data, query: strings.join("?") }]);
+      if (sellingPriceError) throw sellingPriceError;
+      for (const line of data) {
+        const variant = variants.find(row => row.id === line.variantId);
+        assert.ok(variant);
+        variant.basePrice = new Prisma.Decimal(line.price);
+      }
+      return data.length;
+    }
     calls.push("catalog.write");
     assert.equal(parameters[0], businessId); assert.equal(parameters[1], supplierId);
     const data = JSON.parse(parameters[2]);
@@ -61,13 +74,131 @@ const { parseSupplierFile } = require("../src/modules/purchases/supplier-import.
 const { previewSupplierImport, confirmSupplierImport } = require("../src/modules/purchases/supplier-import.service.ts");
 const csv = (value) => ({ originalname: "supplier.csv", buffer: Buffer.from(value) });
 const file = () => csv("SKU,Tên sản phẩm,Giá chào,Đơn vị tính\n0001,Sữa,12500,Hộp");
-beforeEach(() => { supplier = { isActive: true }; variants = []; templates = []; writes = []; calls = []; catalogError = undefined; });
+beforeEach(() => { supplier = { isActive: true }; variants = []; templates = []; writes = []; calls = []; catalogError = undefined; sellingPriceError = undefined; });
 
 test("CSV preserves leading-zero SKU and detects Vietnamese columns", async () => {
   const result = await parseSupplierFile(file());
   assert.deepEqual(result.mapping, { sku: 1, name: 2, price: 3, unit: 4 });
   assert.equal(result.items[0].sku, "0001"); assert.equal(result.items[0].price, "12500.00");
   assert.equal(result.items[0].unit, "Hộp"); assert.equal(result.items[0].error, undefined);
+});
+
+test("retail price column is optional, preserves zero and validates exact money", async () => {
+  const batch = csv("SKU,Tên sản phẩm,Giá chào,Giá bán đề xuất của NCC\nA,Sữa,10,25.50\nB,Trà,20,0\nC,Nước,30,");
+  const parsed = await parseSupplierFile(batch);
+  assert.equal(parsed.mapping.suggestedRetailPrice, 4);
+  assert.deepEqual(parsed.items.map(line => line.suggestedRetailPrice), ["25.50", "0.00", ""]);
+  assert.ok(parsed.items.every(line => !line.error));
+  for (const value of ["-1", "1.001", "10000000000", "1e3", "abc"]) {
+    const invalid = await previewSupplierImport(businessId, supplierId, csv(`SKU,Name,Price,suggestedRetailPrice\nA,Milk,10,${value}`));
+    assert.equal(invalid.valid, false);
+    assert.match(invalid.items[0].error, /Giá bán đề xuất của NCC/);
+  }
+  const custom = await parseSupplierFile(csv("A;B;C;D\n001;Milk;10;15"), { sku: 1, name: 2, price: 3, suggestedRetailPrice: 4 });
+  assert.equal(custom.items[0].suggestedRetailPrice, "15.00");
+  assert.equal(writes.length, 0);
+});
+
+test("XLSX retail prices use one product even when the purchase quote is per package", async () => {
+  const book = new ExcelJS.Workbook(); const sheet = book.addWorksheet("Nhap du lieu");
+  sheet.addRow(["SKU nội bộ", "Tên sản phẩm", "Giá chào", "Mã hàng NCC", "Đơn vị tính", "Số sản phẩm mỗi lô", "Đơn vị mua", "Giá bán đề xuất của NCC"]);
+  sheet.addRow(["001", "Milk", 100, "NCC-1", "Chai", 7, "Thùng", 25.5]);
+  const batch = { originalname: "products.xlsx", buffer: Buffer.from(await book.xlsx.writeBuffer()) };
+  const preview = await previewSupplierImport(businessId, supplierId, batch, undefined, "purchase");
+  assert.equal(preview.valid, true);
+  assert.equal(preview.mapping.suggestedRetailPrice, 8);
+  assert.equal(preview.items[0].basePrice, "14.29");
+  assert.equal(preview.items[0].suggestedRetailPrice, "25.50");
+  await confirmSupplierImport(businessId, supplierId, batch, preview.mapping, preview.digest, "purchase");
+  assert.equal(variants[0].basePrice.toFixed(2), "25.50");
+  assert.equal(variants[0].supplierProducts[0].purchasePrice.toFixed(2), "100.00");
+  sheet.getCell('H2').value = { formula: '10+15', result: 25 };
+  const bad = await parseSupplierFile({ originalname: "formula.xlsx", buffer: Buffer.from(await book.xlsx.writeBuffer()) });
+  assert.match(bad.items[0].error, /công thức/);
+});
+
+test("mixed imports apply suggested selling prices to new and existing SKUs and preserve blank prices", async () => {
+  variants = [
+    { id: randomUUID(), sku: "LINK", basePrice: new Prisma.Decimal("7.50"), costPrice: 3, isActive: true, template: { name: "Original name", isActive: true }, supplierProducts: [] },
+    { id: randomUUID(), sku: "KEEP", basePrice: new Prisma.Decimal("99.99"), isActive: true, template: { name: "Keep", isActive: true }, supplierProducts: [] },
+    { id: randomUUID(), sku: "ZERO", basePrice: new Prisma.Decimal("12"), isActive: true, template: { name: "Zero", isActive: true }, supplierProducts: [] },
+  ];
+  const batch = csv("SKU,Name,Price,Giá bán đề xuất của NCC\nNEW,New,10,20\nLINK,Supplier name,11,22.25\nKEEP,Keep,12,\nZERO,Zero,13,0\nEMPTY,No recommendation,14,");
+  const preview = await previewSupplierImport(businessId, supplierId, batch);
+  assert.equal(writes.length, 0);
+  assert.equal(preview.items[1].currentSellingPrice, "7.50");
+  assert.equal(preview.items[2].suggestedRetailPrice, null);
+  assert.deepEqual(await confirmSupplierImport(businessId, supplierId, batch, preview.mapping, preview.digest), { created: 2, linked: 3, updated: 0, total: 5 });
+  assert.equal(variants.find(v => v.sku === "NEW").basePrice.toFixed(2), "20.00");
+  assert.equal(variants[0].basePrice.toFixed(2), "22.25");
+  assert.equal(variants[0].template.name, "Original name");
+  assert.equal(variants[0].costPrice, 3);
+  assert.equal(variants[1].basePrice.toFixed(2), "99.99");
+  assert.equal(variants[2].basePrice.toFixed(2), "0.00");
+  assert.equal(variants.find(v => v.sku === "EMPTY").basePrice, 0);
+  const saved = writes.find(([key]) => key === "sellingPrices")[1];
+  assert.equal(saved.data.length, 2);
+  assert.match(saved.query, /variant\.business_id = \?::uuid AND variant\.id = item\."variantId"/);
+  assert.equal(saved.query.includes("22.25"), false);
+  const reimport = await previewSupplierImport(businessId, supplierId, batch);
+  await confirmSupplierImport(businessId, supplierId, batch, reimport.mapping, reimport.digest);
+  assert.equal(variants.length, 5);
+  assert.equal(variants.find(v => v.sku === "NEW").basePrice.toFixed(2), "20.00");
+});
+
+test("retail prices reject a conflicting inventory unit and infer the saved unit when omitted", async () => {
+  variants = [{ id: randomUUID(), sku: "0001", basePrice: new Prisma.Decimal(20), isActive: true,
+    template: { name: "Milk", isActive: true, unitOfMeasure: "Chai" }, supplierProducts: [] }];
+  const wrongUnit = csv("SKU,Name,Price,Unit,Giá bán đề xuất của NCC\n0001,Milk,10,Thùng,25");
+  const invalid = await previewSupplierImport(businessId, supplierId, wrongUnit);
+  assert.equal(invalid.valid, false);
+  assert.match(invalid.items[0].error, /Đơn vị tồn kho.*Chai/);
+  await assert.rejects(confirmSupplierImport(businessId, supplierId, wrongUnit, invalid.mapping, invalid.digest), e => e.statusCode === 400);
+  assert.equal(writes.length, 0);
+  const batch = csv("SKU,Name,Price,Giá bán đề xuất của NCC\n0001,Milk,10,25");
+  const preview = await previewSupplierImport(businessId, supplierId, batch);
+  assert.equal(preview.items[0].unit, "Chai");
+  await confirmSupplierImport(businessId, supplierId, batch, preview.mapping, preview.digest);
+  assert.equal(variants[0].basePrice.toFixed(2), "25.00");
+});
+
+test("manual price edits invalidate preview and a fresh reimport applies the supplied price again", async () => {
+  variants = [{ id: randomUUID(), sku: "0001", basePrice: new Prisma.Decimal(20), isActive: true, template: { name: "Sữa", isActive: true }, supplierProducts: [] }];
+  const batch = csv("SKU,Name,Price,Giá bán đề xuất của NCC\n0001,Sữa,10,30");
+  const preview = await previewSupplierImport(businessId, supplierId, batch);
+  variants[0].basePrice = new Prisma.Decimal(25);
+  await assert.rejects(confirmSupplierImport(businessId, supplierId, batch, preview.mapping, preview.digest), e => e.statusCode === 409);
+  assert.equal(writes.length, 0);
+  const fresh = await previewSupplierImport(businessId, supplierId, batch);
+  await confirmSupplierImport(businessId, supplierId, batch, fresh.mapping, fresh.digest);
+  assert.equal(variants[0].basePrice.toFixed(2), "30.00");
+  variants[0].basePrice = new Prisma.Decimal(35);
+  const legacy = await previewSupplierImport(businessId, supplierId, file());
+  await confirmSupplierImport(businessId, supplierId, file(), legacy.mapping, legacy.digest);
+  assert.equal(variants[0].basePrice.toFixed(2), "35.00");
+});
+
+test("failure updating selling prices rolls back products, catalog and existing selling prices", async () => {
+  variants = [{ id: randomUUID(), sku: "EXIST", basePrice: new Prisma.Decimal(20), isActive: true, template: { name: "Existing", isActive: true }, supplierProducts: [] }];
+  const batch = csv("SKU,Name,Price,Giá bán đề xuất của NCC\nNEW,New,10,30\nEXIST,Existing,12,40");
+  const preview = await previewSupplierImport(businessId, supplierId, batch);
+  sellingPriceError = new Error("Selling price update failed");
+  await assert.rejects(confirmSupplierImport(businessId, supplierId, batch, preview.mapping, preview.digest), e => e === sellingPriceError);
+  assert.equal(templates.length, 0);
+  assert.equal(variants.length, 1);
+  assert.equal(variants[0].basePrice.toFixed(2), "20.00");
+  assert.deepEqual(variants[0].supplierProducts, []);
+});
+
+test("500 existing SKU selling prices update in one tenant-scoped statement", async () => {
+  variants = Array.from({ length: 500 }, (_, i) => ({ id: randomUUID(), sku: `SKU-${i}`, basePrice: new Prisma.Decimal(1), isActive: true, template: { name: `Product ${i}`, isActive: true }, supplierProducts: [] }));
+  const batch = csv("SKU,Name,Price,Giá bán đề xuất của NCC\n" + variants.map((v, i) => `${v.sku},${v.template.name},10,${i + 1}.25`).join("\n"));
+  const preview = await previewSupplierImport(businessId, supplierId, batch);
+  calls = [];
+  await confirmSupplierImport(businessId, supplierId, batch, preview.mapping, preview.digest);
+  assert.equal(calls.length, 5);
+  assert.equal(calls.filter(call => call === "sellingPrices.write").length, 1);
+  for (let i = 0; i < 500; i++) assert.equal(variants[i].basePrice.toFixed(2), `${i + 1}.25`);
 });
 test("custom columns, semicolon CSV, invalid mapping, duplicate SKU and invalid prices", async () => {
   const custom = csv("A;B;C\n001;Milk;10.50");
