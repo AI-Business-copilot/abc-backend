@@ -1238,7 +1238,7 @@ model StockAudit {
   /// Set when the counting starts, not when the draft is created.
   countStartAt     DateTime? @map("count_start_at") @db.Timestamptz(6)
   completedAt      DateTime? @map("completed_at") @db.Timestamptz(6)
-  /// SQL CHECK (scope_type IN ('FULL_STORE', 'CATEGORY', 'SHELF')); can ap dung bang SQL rieng.
+  /// SQL CHECK (scope_type IN ('FULL_STORE', 'CATEGORY', 'SHELF', 'MANUAL')); can ap dung bang SQL rieng.
   scopeType        String    @default("FULL_STORE") @map("scope_type") @db.VarChar(30)
   /// Every row counts a lot that is already in the system, so there is only one audit type.
   auditType        String    @default("RE_AUDIT") @map("audit_type") @db.VarChar(30)
