@@ -149,9 +149,21 @@ test("SalesService get includes customerReturns and exchangeFromReturn while lis
         orderItems: [],
         orderPayments: [],
         customer: null,
+        customerReturns: [{ id: "ret-1", returnCode: "RET-100", status: "COMPLETED" }],
+        exchangeFromReturn: {
+          id: "ret-parent",
+          returnCode: "RET-099",
+          totalRefundAmount: new Prisma.Decimal("50000"),
+          originalOrder: { id: "ord-0", orderCode: "POS-499" },
+        },
       }),
       findMany: async () => [{ id: oid, orderCode: "POS-500", totalNetAmount: new Prisma.Decimal("500000"), status: "COMPLETED", orderItems: [] }],
       count: async () => 1,
+      groupBy: async () => [{
+        status: "COMPLETED",
+        _count: { id: 1 },
+        _sum: { totalNetAmount: new Prisma.Decimal("500000"), discountAmount: new Prisma.Decimal("0") },
+      }],
       aggregate: async () => ({
         _sum: { totalNetAmount: new Prisma.Decimal("500000"), discountAmount: new Prisma.Decimal("0") },
         _count: { _all: 1 },
@@ -160,6 +172,7 @@ test("SalesService get includes customerReturns and exchangeFromReturn while lis
     inventoryLedger: { findMany: async () => [] },
     customerReturn: {
       groupBy: async () => [{ originalOrderId: oid, _count: { id: 2 }, _sum: { totalRefundAmount: 50000 } }],
+      aggregate: async () => ({ _sum: { totalRefundAmount: new Prisma.Decimal("50000") } }),
       findMany: async () => [{ id: "ret-1", returnCode: "RET-100", status: "COMPLETED" }],
       findFirst: async () => ({ id: "ret-parent", returnCode: "RET-099", originalOrder: { id: "ord-0", orderCode: "POS-499" } }),
     },

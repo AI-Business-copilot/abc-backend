@@ -2,6 +2,9 @@
 import { prisma } from "../../../shared/infrastructure/database/prisma.client";
 import { NotFoundException, BadRequestException } from "../../../shared/exceptions/http-exceptions";
 import { cartesian } from "../utils/cartesian";
+import { ProductUnitsService } from "./product-units.service";
+
+const unitsService = new ProductUnitsService();
 
 interface ComboItem {
   attributeId: string;
@@ -143,6 +146,9 @@ export class VariantGeneratorService {
             },
           });
 
+          // Bien the moi phai co du cac don vi lon (thung/hop) da khai bao o Buoc 1.
+          await unitsService.ensureVariantUnits(tx, businessId, templateId, [v.id]);
+
           return v;
         },
         { timeout: 60000, maxWait: 15000 },
@@ -270,6 +276,13 @@ export class VariantGeneratorService {
 
           result.push(variant);
         }
+
+        await unitsService.ensureVariantUnits(
+          tx,
+          businessId,
+          templateId,
+          result.map((variant) => variant.id),
+        );
 
         return result;
       },

@@ -68,6 +68,8 @@ router.post("/schedules", requirePermission("attendance.manage"), hrController.c
 router.patch("/schedules/:id", requirePermission("attendance.manage"), hrController.updateSchedule.bind(hrController));
 router.post("/schedules/:id/assignments", requirePermission("attendance.manage"), hrController.assignSchedule.bind(hrController));
 router.delete("/schedules/:id", requirePermission("attendance.manage"), hrController.removeSchedule.bind(hrController));
+router.get("/attendance/import-template/:kind", requirePermission("employees.read"), hrController.attendanceTemplate.bind(hrController));
+router.post("/attendance/import/:kind", requirePermission("attendance.manage"), workbook, hrController.importAttendance.bind(hrController));
 router.get("/attendance/settings", requirePermission("employees.read"), hrController.attendanceSettings.bind(hrController));
 router.put("/attendance/settings", requirePermission("attendance.manage"), hrController.saveAttendanceSettings.bind(hrController));
 router.get("/attendance/me", hrController.myAttendance.bind(hrController));
@@ -88,10 +90,14 @@ router.get("/employee-salaries", requirePermission("payroll.read"), hrController
 router.put("/employee-salaries/:employeeId", requirePermission("payroll.manage"), hrController.upsertEmployeeSalary.bind(hrController));
 router.delete("/employee-salaries/:employeeId", requirePermission("payroll.manage"), hrController.removeEmployeeSalary.bind(hrController));
 router.get("/allowances", requirePermission("payroll.read"), hrController.listAllowances.bind(hrController));
+router.get("/allowances/template", requirePermission("payroll.read"), hrController.allowanceTemplate.bind(hrController));
+router.post("/allowances/import", requirePermission("payroll.manage"), workbook, hrController.importAllowances.bind(hrController));
 router.post("/allowances", requirePermission("payroll.manage"), hrController.createAllowance.bind(hrController));
 router.patch("/allowances/:id", requirePermission("payroll.manage"), hrController.updateAllowance.bind(hrController));
 router.delete("/allowances/:id", requirePermission("payroll.manage"), hrController.removeAllowance.bind(hrController));
 router.get("/deductions", requirePermission("payroll.read"), hrController.listDeductions.bind(hrController));
+router.get("/deductions/template", requirePermission("payroll.read"), hrController.deductionTemplate.bind(hrController));
+router.post("/deductions/import", requirePermission("payroll.manage"), workbook, hrController.importDeductions.bind(hrController));
 router.post("/deductions", requirePermission("payroll.manage"), hrController.createDeduction.bind(hrController));
 router.patch("/deductions/:id", requirePermission("payroll.manage"), hrController.updateDeduction.bind(hrController));
 router.delete("/deductions/:id", requirePermission("payroll.manage"), hrController.removeDeduction.bind(hrController));

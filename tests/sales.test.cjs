@@ -23,6 +23,8 @@ const tx = {
     findFirst: async ({ where }) => where.businessId === bid && where.id === vid ? state.variant : null,
     findMany: async ({ where }) => where.businessId === bid && where.id.in.includes(vid) ? [state.variant] : [],
   },
+  // SKU không theo lô bị chặn bán khi còn hàng đang cách ly.
+  variantQuarantine: { findFirst: async ({ where }) => state.quarantine && where.businessId === bid && where.variantId === vid ? state.quarantine : null },
   inventoryBalance: {
     findMany: async ({ where }) => { seen.push(['stock', where]); return state.balances.filter(b => where.lotItemId === null ? b.lotItemId === null : b.lotItem && b.lotItem.expirationDate >= where.lotItem.is.expirationDate.gte); },
     update: async ({ where, data }) => Object.assign(state.balances.find(b => b.id === where.id), data),

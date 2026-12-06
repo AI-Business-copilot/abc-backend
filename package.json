@@ -14,6 +14,7 @@
     "prisma:studio": "prisma studio",
     "seed:ai-demo": "ts-node --transpile-only scripts/seed-ai-insights-demo.ts",
     "seed:ai-backtest": "ts-node --transpile-only scripts/seed-forecast-backtest-demo.ts",
+    "seed:product-ai": "ts-node --transpile-only scripts/seed-product-ai-history.ts",
     "export:variant-mix": "ts-node --transpile-only scripts/export-variant-mix-data.ts",
     "test:unit": "node scripts/run-tests.cjs unit",
     "test:contracts": "node scripts/run-tests.cjs contracts"

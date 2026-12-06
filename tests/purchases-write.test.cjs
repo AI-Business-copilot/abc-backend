@@ -64,6 +64,8 @@ const tx = {
     create: async ({ data }) => (state.lot = { id: "lot", ...data }),
   },
   productLotItem: {
+    // generateLotItemBarcode hỏi mã lớn nhất đang có để cấp số kế tiếp.
+    findFirst: async () => state.lotItem?.barcode ? { barcode: state.lotItem.barcode } : null,
     findUnique: async () => state.lotItem,
     findFirst: async () => null,
     create: async ({ data }) => (state.lotItem = { id: "lot-item", ...data }),

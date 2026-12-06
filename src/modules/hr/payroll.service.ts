@@ -5,6 +5,7 @@ import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import { date, decimal, id, isoDate, money, oneOf, optionalText, text } from "./hr.input";
 import { calculateCommission } from "./payroll-calculations";
 import {
+  annualKey,
   earlyLeaveMinutes,
   lateMinutes,
   summarizeAttendance,
@@ -45,9 +46,12 @@ function violationDeduction(
 }
 
 export class PayrollService {
-  /** Ky han mac dinh: thang chua tu ngay bat dau, hoac khoang tuy chon trong cai dat. */
+  /** Ky han mac dinh: thang chua tu ngay bat dau trong cai dat. */
   async resolvePeriod(businessId: string, query: Record<string, unknown>) {
-    const setting = await prisma.payrollSetting.findUnique({ where: { businessId } });
+    const setting = await prisma.payrollSetting.findUnique({
+      where: { businessId },
+      select: { startDayOfMonth: true },
+    });
     const fromQuery = date(query.from, "from", false);
     const toQuery = date(query.to, "to", false);
     if (fromQuery || toQuery) {
@@ -55,9 +59,6 @@ export class PayrollService {
       const to = toQuery ?? new Date(Date.UTC(2100, 0, 1));
       if (to < from) throw new HttpError(400, "Den ngay phai sau tu ngay.");
       return { from, to };
-    }
-    if (setting?.periodType === "CUSTOM" && setting.fromDate && setting.toDate) {
-      return { from: setting.fromDate, to: setting.toDate };
     }
     const startDay = setting?.startDayOfMonth ?? 1;
     const today = new Date();
@@ -92,7 +93,6 @@ export class PayrollService {
     const templatesById = new Map(templates.map((row) => [row.id, row]));
     const allowancesById = new Map(allowances.map((row) => [row.id, row]));
     const deductionsById = new Map(deductions.map((row) => [row.id, row]));
-    const paidHolidayIds = new Set((setting?.paidHolidayIds as string[] | undefined) ?? []);
     const storeRevenue = sum(orders.map((order) => dec(order.totalNetAmount)));
     const storeProfit = sum(orders.map((order) => dec(order.grossProfit)));
 
@@ -100,18 +100,13 @@ export class PayrollService {
       const salary = salariesByEmployee.get(employee.id);
       const employeeAttendance = attendanceRecords.filter((record) => record.employeeId === employee.id);
       const attendance = summarizeAttendance(employeeAttendance);
-      const inSettingScope = setting?.applyToAll === true
-        || ((setting?.employeeIds as string[] | undefined) ?? []).includes(employee.id);
-      const applicablePaidHolidays = inSettingScope
-        ? holidays.filter((holiday) =>
-          paidHolidayIds.has(holiday.id)
-          && holiday.date >= from
-          && holiday.date <= to
-          && employeeAttendance.some((record) =>
-            record.checkOutAt !== null && isoDate(record.workDate) === isoDate(holiday.date),
-          ),
-        )
-        : [];
+      // Ngày lễ có tính lương áp dụng cho toàn bộ nhân viên; không còn phạm vi riêng từng người.
+      const applicablePaidHolidays = holidays.filter((holiday) =>
+        holiday.isPaid
+        && employeeAttendance.some((record) =>
+          record.checkOutAt !== null && annualKey(record.workDate) === annualKey(holiday.date),
+        ),
+      );
       const paidDays = applicablePaidHolidays.length;
       const effectiveDays = attendance.workedDays;
       const effectiveHours = new Prisma.Decimal(attendance.workedMinutes).div(60);
@@ -131,7 +126,10 @@ export class PayrollService {
         : calculateCommission(template, commissionBase, base);
 
       const selectedAllowances = ((salary?.allowanceIds as string[] | undefined) ?? [])
-        .map((itemId) => allowancesById.get(itemId)).filter((item): item is NonNullable<typeof item> => Boolean(item));
+        .map((itemId) => allowancesById.get(itemId))
+        .filter((item): item is NonNullable<typeof item> => Boolean(item))
+        // Chinh sach da ngung ap dung thi khong duoc cong vao luong, ke ca khi con trong cau hinh cu.
+        .filter((item) => item.isActive);
       const allowanceAmount = sum(selectedAllowances.map((item) =>
         item.amountType === "PERCENT" ? base.mul(dec(item.amount)).div(100)
           : item.applyMode === "PER_DAY" ? dec(item.amount).mul(effectiveDays) : dec(item.amount),
@@ -147,7 +145,9 @@ export class PayrollService {
         return amount.mul(multiplier);
       }));
       const fixedDeductions = ((salary?.deductionIds as string[] | undefined) ?? [])
-        .map((itemId) => deductionsById.get(itemId)).filter((item): item is NonNullable<typeof item> => Boolean(item))
+        .map((itemId) => deductionsById.get(itemId))
+        .filter((item): item is NonNullable<typeof item> => Boolean(item))
+        .filter((item) => item.isActive)
         .filter((item) => item.reasonType === "FIXED");
       const fixedAmount = sum(fixedDeductions.map((item) =>
         item.amountType === "PERCENT" ? base.mul(dec(item.amount)).div(100) : dec(item.amount),
@@ -155,6 +155,7 @@ export class PayrollService {
       const attendanceDeductions = ((salary?.deductionIds as string[] | undefined) ?? [])
         .map((itemId) => deductionsById.get(itemId))
         .filter((item): item is NonNullable<typeof item> => Boolean(item))
+        .filter((item) => item.isActive)
         .filter((item) => item.reasonType === "LATE" || item.reasonType === "EARLY")
         .flatMap((deduction) => employeeAttendance
           .filter((record) => record.checkOutAt !== null)

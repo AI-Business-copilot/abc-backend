@@ -4,6 +4,7 @@ import {
   NotFoundException,
 } from "../../../shared/exceptions/http-exceptions";
 import { Prisma } from "@prisma/client";
+import { ProductUnitsService } from "./product-units.service";
 
 type TemplateInput = {
   code?: unknown;
@@ -14,7 +15,10 @@ type TemplateInput = {
   description?: unknown;
   imageUrl?: unknown;
   isActive?: unknown;
+  units?: unknown;
 };
+
+const unitsService = new ProductUnitsService();
 
 const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
 
@@ -141,6 +145,15 @@ export class ProductTemplatesService {
         isActive: data.isActive === undefined ? true : Boolean(data.isActive),
       },
     });
+
+    // Don vi co so luon duoc tao; cac don vi lon chi ghi khi client gui kem.
+    if (data.units !== undefined) {
+      await unitsService.syncTemplateUnits(businessId, template.id, template.unitOfMeasure, data.units);
+    } else {
+      await prisma.$transaction((tx) =>
+        unitsService.ensureBaseUnit(tx, businessId, template.id, template.unitOfMeasure),
+      );
+    }
     return template;
   }
 
@@ -193,10 +206,21 @@ export class ProductTemplatesService {
       patch.isActive = isActive;
     }
 
-    return prisma.productTemplate.update({
+    const updated = await prisma.productTemplate.update({
       where: { id: templateId },
       data: { ...patch, updatedAt: new Date() },
     });
+
+    if (data.units !== undefined) {
+      await unitsService.syncTemplateUnits(businessId, templateId, updated.unitOfMeasure, data.units);
+    } else if (data.unitOfMeasure !== undefined) {
+      // Chi doi ten don vi co so, khong dung den cac don vi lon da cau hinh.
+      await prisma.$transaction((tx) =>
+        unitsService.ensureBaseUnit(tx, businessId, templateId, updated.unitOfMeasure),
+      );
+    }
+
+    return updated;
   }
 
   async list(businessId: string) {
@@ -213,6 +237,14 @@ export class ProductTemplatesService {
       where: { id: templateId, businessId },
       include: {
         category: { include: { parent: true } },
+        units: {
+          include: {
+            variantUnits: {
+              select: { id: true, variantId: true, barcode: true, salePrice: true, isActive: true },
+            },
+          },
+          orderBy: [{ isBase: "desc" }, { sortOrder: "asc" }, { name: "asc" }],
+        },
         productVariants: {
           include: {
             variantAttributeValues: {
@@ -221,14 +253,116 @@ export class ProductTemplatesService {
                 attributeValue: { select: { id: true, value: true } },
               },
             },
-            inventoryBalances: { select: { quantityOnHand: true, lotItemId: true } },
+            inventoryBalances: {
+              select: {
+                quantityOnHand: true,
+                lotItemId: true,
+                lotItem: {
+                  select: {
+                    id: true,
+                    barcode: true,
+                    manufacturingDate: true,
+                    expirationDate: true,
+                    status: true,
+                    lot: { select: { lotNumber: true } },
+                    shelfCell: {
+                      select: { level: true, slot: true, shelf: { select: { code: true } } },
+                    },
+                  },
+                },
+              },
+            },
+            defaultShelfCell: {
+              select: { id: true, level: true, slot: true, shelf: { select: { code: true } } },
+            },
+            units: {
+              include: {
+                unit: { select: { id: true, name: true, factor: true, isBase: true } },
+              },
+            },
           },
           orderBy: { sku: "asc" },
         },
       },
     });
     if (!template) throw new NotFoundException("Không tìm thấy mẫu sản phẩm");
-    return template;
+
+    // Ton kho luu theo don vi co so. Tra them so luong quy doi theo tung don vi de
+    // man hinh chinh sua hien duoc "con bao nhieu thung/hop".
+    const unitsWithStock = template.units.map((unit) => ({
+      ...unit,
+      variantUnits: unit.variantUnits.map((variantUnit) => {
+        const variant = template.productVariants.find((item) => item.id === variantUnit.variantId);
+        const baseQty = (variant?.inventoryBalances || []).reduce(
+          (sum, balance) => sum + Number(balance.quantityOnHand ?? 0),
+          0,
+        );
+        return {
+          ...variantUnit,
+          onHandBase: baseQty,
+          onHand: unit.factor > 0 ? Math.floor(baseQty / unit.factor) : 0,
+        };
+      }),
+    }));
+
+    const productVariants = template.productVariants.map((variant) => {
+      const baseQty = (variant.inventoryBalances || []).reduce(
+        (sum, balance) => sum + Number(balance.quantityOnHand ?? 0),
+        0,
+      );
+      // Tach ton theo tung lo de man hinh chinh sua hien duoc chi tiet lo nao con bao nhieu.
+      const lotMap = new Map<
+        string,
+        {
+          lotItemId: string;
+          lotNumber: string;
+          barcode: string | null;
+          manufacturingDate: Date | null;
+          expirationDate: Date | null;
+          status: string;
+          shelf: { code: string; level: number; slot: number } | null;
+          quantityOnHand: number;
+        }
+      >();
+      for (const balance of variant.inventoryBalances || []) {
+        if (!balance.lotItemId || !balance.lotItem) continue;
+        const lot = balance.lotItem;
+        const current = lotMap.get(balance.lotItemId) || {
+          lotItemId: balance.lotItemId,
+          lotNumber: lot.lot?.lotNumber || "",
+          barcode: lot.barcode ?? null,
+          manufacturingDate: lot.manufacturingDate ?? null,
+          expirationDate: lot.expirationDate ?? null,
+          status: lot.status,
+          shelf: lot.shelfCell
+            ? { code: lot.shelfCell.shelf?.code || "", level: lot.shelfCell.level, slot: lot.shelfCell.slot }
+            : null,
+          quantityOnHand: 0,
+        };
+        current.quantityOnHand += Number(balance.quantityOnHand ?? 0);
+        lotMap.set(balance.lotItemId, current);
+      }
+      return {
+        ...variant,
+        onHand: baseQty,
+        lots: [...lotMap.values()],
+        defaultShelf: variant.defaultShelfCell
+          ? {
+              id: variant.defaultShelfCell.id,
+              code: variant.defaultShelfCell.shelf?.code || "",
+              level: variant.defaultShelfCell.level,
+              slot: variant.defaultShelfCell.slot,
+            }
+          : null,
+        units: variant.units.map((row) => ({
+          ...row,
+          onHandBase: baseQty,
+          onHand: row.unit.factor > 0 ? Math.floor(baseQty / row.unit.factor) : 0,
+        })),
+      };
+    });
+
+    return { ...template, units: unitsWithStock, productVariants };
   }
 
   async delete(businessId: string, templateId: string) {

@@ -1,5 +1,6 @@
 import type { Request, Response } from "express";
 
+import { HttpError } from "../../shared/http/http-error";
 import { attendanceService } from "./attendance.service";
 import { attendanceRecordsService } from "./attendance-records.service";
 import { employeesService } from "./employees.service";
@@ -78,6 +79,21 @@ export class HrController {
   async removeSchedule(req: Request, res: Response) {
     return res.json(await attendanceService.removeSchedule(business(res), String(req.params.id)));
   }
+  async attendanceTemplate(req: Request, res: Response) {
+    const kind = String(req.params.kind);
+    if (!["shifts", "holidays", "schedules"].includes(kind)) throw new HttpError(404, "Khong tim thay mau import.");
+    const buffer = await attendanceService.importTemplate(kind as "shifts" | "holidays" | "schedules");
+    res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    res.setHeader("Content-Disposition", `attachment; filename="hr-attendance-${kind}-template.xlsx"`);
+    return res.send(buffer);
+  }
+  async importAttendance(req: Request, res: Response) {
+    const kind = String(req.params.kind);
+    if (kind === "shifts") return res.status(201).json(await attendanceService.importShifts(business(res), req.file!));
+    if (kind === "holidays") return res.status(201).json(await attendanceService.importHolidays(business(res), req.file!));
+    if (kind === "schedules") return res.status(201).json(await attendanceService.importSchedules(business(res), req.file!));
+    throw new HttpError(404, "Khong tim thay loai import.");
+  }
   async attendanceSettings(_req: Request, res: Response) {
     return res.json(await attendanceRecordsService.getSettings(business(res)));
   }
@@ -123,6 +139,24 @@ export class HrController {
     const buffer = await payrollConfigService.commissionTemplate();
     res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
     res.setHeader("Content-Disposition", 'attachment; filename="hr-commission-template.xlsx"');
+    return res.send(buffer);
+  }
+  async importAllowances(req: Request, res: Response) {
+    return res.json(await payrollConfigService.importAllowances(business(res), req.file!));
+  }
+  async allowanceTemplate(_req: Request, res: Response) {
+    const buffer = await payrollConfigService.allowanceTemplate();
+    res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    res.setHeader("Content-Disposition", 'attachment; filename="hr-allowance-template.xlsx"');
+    return res.send(buffer);
+  }
+  async importDeductions(req: Request, res: Response) {
+    return res.json(await payrollConfigService.importDeductions(business(res), req.file!));
+  }
+  async deductionTemplate(_req: Request, res: Response) {
+    const buffer = await payrollConfigService.deductionTemplate();
+    res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    res.setHeader("Content-Disposition", 'attachment; filename="hr-deduction-template.xlsx"');
     return res.send(buffer);
   }
   async listEmployeeSalaries(_req: Request, res: Response) {
