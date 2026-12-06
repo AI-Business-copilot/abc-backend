@@ -139,6 +139,8 @@ Nếu có ngày hết hàng hoặc không rõ, báo thêm điều kiện tương
 
 `npm run seed:ai-demo` tạo 60 ngày bán POS, tồn đầu và ledger bán hàng, 2 nhà cung cấp, một PO đang về và một kịch bản gồm chứng từ nhập, khách trả hàng, kiểm kho điều chỉnh giảm và xuất hủy cùng ledger tương ứng. Đây là dữ liệu giả lập, không chứng minh tính chính xác của dữ liệu thực. Các chứng từ bổ sung được ghi cùng tồn kho trong một giao dịch.
 
+`npm run seed:product-ai -- --business <businessId> --template-code DEMO-AT01 --days 180 --final-stock 5` tạo lịch sử dài cho đúng một biến thể đã có: 180 ngày đơn bán/thanh toán/ledger, tồn cuối, metric POS, nhà cung cấp có lead time và bội số nhập, một khuyến mãi đã kết thúc và một khuyến mãi sắp tới, rồi chạy phân tích AI. Script xóa đơn bán, ledger, metric, insight, forecast và gợi ý nhập cũ của chính biến thể đó; từ chối nếu biến thể đã có chứng từ nhập/trả/kiểm kê/xuất hủy hoặc nằm trong đơn bán nhiều sản phẩm. Dùng `--skip-analysis` để chỉ seed, `--analyze-only` để chạy lại phân tích trên dữ liệu đã seed.
+
 Bộ demo có sẵn cảnh cho dự báo v2: sản phẩm "Áo khoác gió nhẹ" (2 biến thể) từng có khuyến mãi 25% cách đây khoảng 3 tuần (đơn hàng ghi `discount_amount`, doanh số gấp đôi trong đợt đó); một khuyến mãi nhóm Áo giảm 20% bắt đầu từ ngày mai trong 7 ngày (tên bắt đầu bằng `[<tiền tố>]` để script xóa đúng khi seed lại); và một đợt nghỉ kiểm kê 2 ngày trong `settings.forecast.closedRanges`. Chạy seed ghi đè cài đặt dự báo của cửa hàng demo đó.
 
 Không chạy trên dữ liệu cần giữ. Bước xóa khi chạy lại từ chối nếu sản phẩm đã có chứng từ nhập, trả, kiểm kho hoặc xuất hủy, kể cả chứng từ demo vừa tạo; cần kiểm tra và xử lý thủ công trước khi tạo lại bộ demo đó. Có thể dùng tiền tố mới cho lần seed khác.
