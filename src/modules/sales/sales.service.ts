@@ -63,11 +63,13 @@ export async function allocateStock(tx: Prisma.TransactionClient, businessId: st
   }
   const today = new Date(new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10));
   const balances = await tx.inventoryBalance.findMany({
-    where: { businessId, variantId, ...(variant.template.hasLotTracking
-      // A quarantined lot item holds goods that must not be sold. The quarantine does not lower
-      // the balance, so the lot status is what keeps the goods off the shelf.
-      ? { lotItem: { is: { businessId, variantId, expirationDate: { gte: today }, status: { not: "QUARANTINED" } } } }
-      : { lotItemId: null }) }, include: { lotItem: { include: { lot: { select: { lotNumber: true } } } } },
+    where: {
+      businessId, variantId, ...(variant.template.hasLotTracking
+        // A quarantined lot item holds goods that must not be sold. The quarantine does not lower
+        // the balance, so the lot status is what keeps the goods off the shelf.
+        ? { lotItem: { is: { businessId, variantId, expirationDate: { gte: today }, status: { not: "QUARANTINED" } } } }
+        : { lotItemId: null })
+    }, include: { lotItem: { include: { lot: { select: { lotNumber: true } } } } },
   });
   balances.sort((a, b) => (a.lotItem?.expirationDate.getTime() ?? 0) - (b.lotItem?.expirationDate.getTime() ?? 0) || a.id.localeCompare(b.id));
   // A lot stops selling at its near-expiry handling mark (the SKU's, or earlier when the supplier's return window opens
@@ -174,9 +176,9 @@ export class SalesService {
     const utcRange = f.dateRange;
     const dateRange = utcRange
       ? {
-          gte: utcRange.gte ? new Date(utcRange.gte.getTime() - 7 * 3_600_000) : undefined,
-          lt: utcRange.lt ? new Date(utcRange.lt.getTime() - 7 * 3_600_000) : undefined,
-        }
+        gte: utcRange.gte ? new Date(utcRange.gte.getTime() - 7 * 3_600_000) : undefined,
+        lt: utcRange.lt ? new Date(utcRange.lt.getTime() - 7 * 3_600_000) : undefined,
+      }
       : undefined;
     // Tìm theo mã đơn, tên khách hoặc số điện thoại khách.
     const search: Prisma.OrderWhereInput = f.search ? {
@@ -286,24 +288,28 @@ export class SalesService {
   async get(businessId: string, value: string, includeLedger = true) {
     const id = uuid(value, "orderId");
     const read = async (tx: Prisma.TransactionClient) => {
-      const order = await tx.order.findFirst({ where: { id, businessId }, include: {
-        ...include,
-        customerReturns: {
-          where: { businessId }, orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-          include: {
-            cashier: { select: { id: true, fullName: true, email: true } },
-            orders: { select: { id: true, orderCode: true, totalNetAmount: true, createdAt: true } },
-            customerReturnItems: { include: {
-              variant: { select: { id: true, sku: true, template: { select: { name: true, unitOfMeasure: true } } } },
-              lotItem: { select: { id: true, lot: { select: { lotNumber: true } } } },
-            } },
+      const order = await tx.order.findFirst({
+        where: { id, businessId }, include: {
+          ...include,
+          customerReturns: {
+            where: { businessId }, orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+            include: {
+              cashier: { select: { id: true, fullName: true, email: true } },
+              orders: { select: { id: true, orderCode: true, totalNetAmount: true, createdAt: true } },
+              customerReturnItems: {
+                include: {
+                  variant: { select: { id: true, sku: true, template: { select: { name: true, unitOfMeasure: true } } } },
+                  lotItem: { select: { id: true, lot: { select: { lotNumber: true } } } },
+                }
+              },
+            },
           },
-        },
-        exchangeFromReturn: {
-          where: { businessId },
-          select: { id: true, returnCode: true, totalRefundAmount: true, originalOrder: { select: { id: true, orderCode: true } } },
-        },
-      } });
+          exchangeFromReturn: {
+            where: { businessId },
+            select: { id: true, returnCode: true, totalRefundAmount: true, originalOrder: { select: { id: true, orderCode: true } } },
+          },
+        }
+      });
       if (!order) throw new HttpError(404, "Order not found.");
       const inventoryLedger = includeLedger
         ? await tx.inventoryLedger.findMany({ where: { businessId, referenceDocType: "ORDER", referenceDocId: id }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] })
@@ -319,15 +325,17 @@ export class SalesService {
 
   async createCustomer(businessId: string, value: unknown) {
     const body = object(value);
-    return prisma.customer.create({ data: {
-      businessId,
-      name: requiredText(body.name, "name", 150),
-      phone: requiredText(body.phone, "phone", 20),
-      code: optionalText(body.code, "code", 50),
-      address: optionalText(body.address, "address", 255),
-      note: optionalText(body.note, "note", 1000),
-      avatarUrl: optionalText(body.avatarUrl, "avatarUrl", 1000),
-    } });
+    return prisma.customer.create({
+      data: {
+        businessId,
+        name: requiredText(body.name, "name", 150),
+        phone: requiredText(body.phone, "phone", 20),
+        code: optionalText(body.code, "code", 50),
+        address: optionalText(body.address, "address", 255),
+        note: optionalText(body.note, "note", 1000),
+        avatarUrl: optionalText(body.avatarUrl, "avatarUrl", 1000),
+      }
+    });
   }
 
   async getCustomer(businessId: string, value: string) {
@@ -368,9 +376,9 @@ export class SalesService {
     const to = date(query.to, "to");
     const createdAt = from || to
       ? {
-          ...(from ? { gte: new Date(from.getTime() - 7 * 3600_000) } : {}),
-          ...(to ? { lt: new Date(to.getTime() + 24 * 3600_000 - 7 * 3600_000) } : {}),
-        }
+        ...(from ? { gte: new Date(from.getTime() - 7 * 3600_000) } : {}),
+        ...(to ? { lt: new Date(to.getTime() + 24 * 3600_000 - 7 * 3600_000) } : {}),
+      }
       : undefined;
     const orders = await prisma.order.findMany({
       where: { businessId, customerId: id, status: "COMPLETED", createdAt },
