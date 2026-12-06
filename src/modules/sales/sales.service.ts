@@ -6,8 +6,15 @@ import { filters, pagination, text, uuid } from "../purchases/purchases.query";
 import { actor, atomic } from "../purchases/purchases-transaction";
 import { promotionsService } from "../promotions/promotions.service";
 import type { PromotionCartLine } from "../promotions/promotion-calculator";
+import type { LotSegment } from "../promotions/lot-promotion";
 
 const include = { orderItems: { include: { lotItem: { include: { lot: true } }, variant: { select: { sku: true, template: { select: { id: true, name: true, categoryId: true } } } } } }, orderPayments: true, customer: true, cashier: { select: { id: true, fullName: true, email: true } } } as const;
+const listInclude = {
+  orderItems: { select: { quantity: true, variant: { select: { template: { select: { name: true } } } } } },
+  orderPayments: { select: { paymentMethod: true } },
+  customer: { select: { id: true, name: true, phone: true } },
+  cashier: { select: { id: true, fullName: true, email: true } },
+} as const;
 const zero = () => new Prisma.Decimal(0);
 const optionalText = (value: unknown, name: string, max: number) =>
   value === undefined || value === null || value === "" ? null : requiredText(value, name, max);
@@ -42,6 +49,7 @@ async function openShift(tx: Prisma.TransactionClient, businessId: string, userI
 export async function allocateStock(tx: Prisma.TransactionClient, businessId: string, variantId: string, requested: number) {
   const variant = await tx.productVariant.findFirst({ where: { id: variantId, businessId }, include: { template: true } });
   if (!variant?.isActive) throw new HttpError(404, "Active SKU not found in this business.");
+  if (!variant.basePrice.greaterThan(0)) throw new HttpError(409, `SKU ${variant.sku} chưa có giá niêm yết. Cập nhật giá trong Biến thể sản phẩm trước khi bán.`);
   if (variant.isLockedForAudit) throw new HttpError(409, "SKU is locked for stock audit.");
   if (!variant.template.hasLotTracking) {
     // SKU không theo lô giữ hàng cách ly ở cấp variant, nên phải chặn bán cả SKU
@@ -73,6 +81,23 @@ export async function allocateStock(tx: Prisma.TransactionClient, businessId: st
   return { variant, allocations };
 }
 
+/** Which lots a line will come from, as the parts the promotions are priced on. */
+const lotSegments = (allocations: Array<{ balance: { lotItemId: string | null }; quantity: number }>): LotSegment[] =>
+  allocations.map(({ balance, quantity }) => ({ lotItemId: balance.lotItemId, quantity }));
+
+/**
+ * The same split for a price shown before the stock is committed. If the stock cannot be taken right now the line is
+ * priced with no lot, so the cart still shows a price while the cashier is still building it.
+ */
+async function previewSegments(tx: Prisma.TransactionClient, businessId: string, variantId: string, requested: number): Promise<LotSegment[]> {
+  try {
+    return lotSegments((await allocateStock(tx, businessId, variantId, requested)).allocations);
+  } catch (error) {
+    if (error instanceof HttpError && error.statusCode === 409) return [{ lotItemId: null, quantity: requested }];
+    throw error;
+  }
+}
+
 export class SalesService {
   async previewPromotion(businessId: string, value: unknown) {
     const body = object(value);
@@ -99,13 +124,15 @@ export class SalesService {
         };
       });
       const gross = cart.reduce((sum, line) => sum.plus(line.unitPrice.mul(line.quantity)), zero());
-      const promotion = await promotionsService.bestForCart(tx, businessId, cart);
+      const segments = new Map<string, LotSegment[]>();
+      for (const line of cart) segments.set(line.variantId, await previewSegments(tx, businessId, line.variantId, line.quantity));
+      const pricing = await promotionsService.priceCart(tx, businessId, cart, segments);
       return {
         totalGrossAmount: gross.toFixed(2),
-        discountAmount: promotion?.discountAmount.toFixed(2) ?? "0.00",
-        totalNetAmount: gross.minus(promotion?.discountAmount ?? zero()).toFixed(2),
-        promotion: promotion ? { id: promotion.promotion.id, name: promotion.promotion.name } : null,
-        lineDiscounts: Object.fromEntries([...(promotion?.lineDiscounts ?? new Map())].map(([id, amount]) => [id, amount.toFixed(2)])),
+        discountAmount: pricing.total.toFixed(2),
+        totalNetAmount: gross.minus(pricing.total).toFixed(2),
+        promotion: pricing.label && pricing.promotionId ? { id: pricing.promotionId, name: pricing.label } : null,
+        lineDiscounts: Object.fromEntries([...pricing.lineDiscounts].map(([id, amount]) => [id, amount.toFixed(2)])),
       };
     });
   }
@@ -137,16 +164,23 @@ export class SalesService {
       ],
     } : {};
     const where: Prisma.OrderWhereInput = { businessId, status: f.status, createdAt: dateRange, ...search };
-    // Doanh thu không tính đơn đã hủy. Nếu người dùng chủ động lọc CANCELLED thì vẫn trả đúng tập đó.
-    const revenueWhere: Prisma.OrderWhereInput = f.status ? where : { ...where, status: { not: "CANCELLED" } };
+    const compact = query.compact === "true";
     return prisma.$transaction(async tx => {
-      const orders = await tx.order.findMany({ where, include, skip: f.skip, take: f.pageSize, orderBy });
-      const total = await tx.order.count({ where });
-      const revenue = await tx.order.aggregate({
-        where: revenueWhere,
+      const orders = await tx.order.findMany({ where, include: compact ? listInclude : include, skip: f.skip, take: f.pageSize, orderBy });
+      // One grouped scan owns counts, sums and the status cards for the full
+      // filtered result, including when the requested page itself is empty.
+      const statusAgg = await tx.order.groupBy({
+        by: ["status"], where,
+        _count: { id: true },
         _sum: { totalNetAmount: true, discountAmount: true },
-        _count: { _all: true },
       });
+      const total = statusAgg.reduce((sum, row) => sum + row._count.id, 0);
+      const revenueRows = statusAgg.filter(row => f.status || row.status !== "CANCELLED");
+      const revenue = {
+        count: revenueRows.reduce((sum, row) => sum + row._count.id, 0),
+        amount: revenueRows.reduce((sum, row) => sum.plus(row._sum.totalNetAmount ?? 0), zero()),
+        discount: revenueRows.reduce((sum, row) => sum.plus(row._sum.discountAmount ?? 0), zero()),
+      };
 
       const orderIds = orders.map(o => o.id).filter(Boolean);
       const returnStats = new Map<string, { count: number; amount: number }>();
@@ -173,46 +207,22 @@ export class SalesService {
       let completedAmount = 0;
       let returnedAmount = 0;
 
-      if (typeof (tx.order as any)?.groupBy === "function") {
-        const statusAgg = await (tx.order as any).groupBy({
-          by: ["status"],
-          where,
-          _count: { id: true },
-          _sum: { totalNetAmount: true },
+      for (const row of statusAgg) {
+        const amt = Math.round(Number(row._sum?.totalNetAmount ?? 0));
+        if (row.status === "DRAFT") {
+          draftCount = row._count?.id ?? 0;
+          draftAmount = amt;
+        } else if (row.status === "COMPLETED") {
+          completedCount = row._count?.id ?? 0;
+          completedAmount = amt;
+        }
+      }
+      if (typeof (tx as any).customerReturn?.aggregate === "function") {
+        const retAgg = await tx.customerReturn.aggregate({
+          _sum: { totalRefundAmount: true },
+          where: { businessId, status: "COMPLETED", originalOrder: where },
         });
-        for (const row of statusAgg) {
-          const amt = Math.round(Number(row._sum?.totalNetAmount ?? 0));
-          if (row.status === "DRAFT") {
-            draftCount = row._count?.id ?? 0;
-            draftAmount = amt;
-          } else if (row.status === "COMPLETED") {
-            completedCount = row._count?.id ?? 0;
-            completedAmount = amt;
-          }
-        }
-        if (typeof (tx as any).customerReturn?.aggregate === "function") {
-          const retAgg = await (tx as any).customerReturn.aggregate({
-            _sum: { totalRefundAmount: true },
-            where: {
-              businessId,
-              status: "COMPLETED",
-              originalOrder: where,
-            },
-          });
-          returnedAmount = Math.round(Number(retAgg._sum?.totalRefundAmount ?? 0));
-        }
-      } else {
-        for (const o of orders) {
-          const amt = Math.round(Number(o.totalNetAmount ?? 0));
-          if (o.status === "DRAFT") {
-            draftCount++;
-            draftAmount += amt;
-          } else if (o.status === "COMPLETED") {
-            completedCount++;
-            completedAmount += amt;
-          }
-          returnedAmount += returnStats.get(o.id)?.amount ?? 0;
-        }
+        returnedAmount = Math.round(Number(retAgg._sum?.totalRefundAmount ?? 0));
       }
 
       return {
@@ -224,8 +234,9 @@ export class SalesService {
           const preview = names.slice(0, 2).join(", ");
           const itemsSummary = preview ? `${preview}${names.length > 2 ? ", ..." : ""} (${totalQty} SP)` : `${totalQty} SP`;
           const stats = returnStats.get(o.id);
+          const { orderItems, ...listRow } = o;
           return {
-            ...o,
+            ...(compact ? listRow : { ...listRow, orderItems }),
             returnCount: stats?.count ?? 0,
             returnedAmount: stats?.amount ?? 0,
             itemsSummary,
@@ -234,9 +245,9 @@ export class SalesService {
         pagination: pagination(f.page, f.pageSize, total),
         summary: {
           orderCount: total,
-          revenueOrderCount: revenue._count._all,
-          totalNetAmount: (revenue._sum.totalNetAmount ?? zero()).toFixed(2),
-          totalDiscountAmount: (revenue._sum.discountAmount ?? zero()).toFixed(2),
+          revenueOrderCount: revenue.count,
+          totalNetAmount: revenue.amount.toFixed(2),
+          totalDiscountAmount: revenue.discount.toFixed(2),
           totalOrders: total,
           draftCount,
           draftAmount,
@@ -249,41 +260,38 @@ export class SalesService {
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
   }
 
-  async get(businessId: string, value: string) {
+  async get(businessId: string, value: string, includeLedger = true) {
     const id = uuid(value, "orderId");
-    return prisma.$transaction(async tx => {
-      const order = await tx.order.findFirst({ where: { id, businessId }, include });
+    const read = async (tx: Prisma.TransactionClient) => {
+      const order = await tx.order.findFirst({ where: { id, businessId }, include: {
+        ...include,
+        customerReturns: {
+          where: { businessId }, orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          include: {
+            cashier: { select: { id: true, fullName: true, email: true } },
+            orders: { select: { id: true, orderCode: true, totalNetAmount: true, createdAt: true } },
+            customerReturnItems: { include: {
+              variant: { select: { id: true, sku: true, template: { select: { name: true, unitOfMeasure: true } } } },
+              lotItem: { select: { id: true, lot: { select: { lotNumber: true } } } },
+            } },
+          },
+        },
+        exchangeFromReturn: {
+          where: { businessId },
+          select: { id: true, returnCode: true, totalRefundAmount: true, originalOrder: { select: { id: true, orderCode: true } } },
+        },
+      } });
       if (!order) throw new HttpError(404, "Order not found.");
-      const inventoryLedger = await tx.inventoryLedger.findMany({ where: { businessId, referenceDocType: "ORDER", referenceDocId: id }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] });
-      const customerReturns = typeof (tx as any).customerReturn?.findMany === "function"
-        ? await tx.customerReturn.findMany({
-            where: { businessId, originalOrderId: id },
-            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-            include: {
-              cashier: { select: { id: true, fullName: true, email: true } },
-              orders: { select: { id: true, orderCode: true, totalNetAmount: true, createdAt: true } },
-              customerReturnItems: {
-                include: {
-                  variant: { select: { id: true, sku: true, template: { select: { name: true, unitOfMeasure: true } } } },
-                  lotItem: { select: { id: true, lot: { select: { lotNumber: true } } } },
-                },
-              },
-            },
-          })
+      const inventoryLedger = includeLedger
+        ? await tx.inventoryLedger.findMany({ where: { businessId, referenceDocType: "ORDER", referenceDocId: id }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] })
         : [];
-      const exchangeFromReturn = order.exchangeFromReturnId && typeof (tx as any).customerReturn?.findFirst === "function"
-        ? await tx.customerReturn.findFirst({
-            where: { id: order.exchangeFromReturnId, businessId },
-            select: {
-              id: true,
-              returnCode: true,
-              totalRefundAmount: true,
-              originalOrder: { select: { id: true, orderCode: true } },
-            },
-          })
-        : null;
-      return { ...order, inventoryLedger, customerReturns, exchangeFromReturn };
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+      return { ...order, inventoryLedger, customerReturns: order.customerReturns ?? [], exchangeFromReturn: order.exchangeFromReturn ?? null };
+    };
+    // The receipt is one joined SELECT with its own consistent snapshot. Only
+    // the explicit stock audit needs an additional statement and transaction.
+    return includeLedger
+      ? prisma.$transaction(read, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead })
+      : read(prisma);
   }
 
   async createCustomer(businessId: string, value: unknown) {
@@ -376,9 +384,11 @@ export class SalesService {
       if (customerId && !await tx.customer.findFirst({ where: { id: customerId, businessId } })) throw new HttpError(404, "Customer not found.");
       const items = [];
       const cart: PromotionCartLine[] = [];
+      const segments = new Map<string, LotSegment[]>();
       let total = zero();
       for (const line of lines.sort((a, b) => a.variantId.localeCompare(b.variantId))) {
-        const { variant } = await allocateStock(tx, businessId, line.variantId, line.quantity);
+        const { variant, allocations } = await allocateStock(tx, businessId, line.variantId, line.quantity);
+        segments.set(line.variantId, lotSegments(allocations));
         const subtotal = money(variant.basePrice.mul(line.quantity).toFixed(2), "subtotal");
         total = total.plus(subtotal);
         items.push({ ...line, unitPrice: variant.basePrice, unitCost: variant.costPrice, subtotal });
@@ -390,11 +400,11 @@ export class SalesService {
         });
       }
       money(total.toFixed(2), "totalGrossAmount");
-      const promotion = await promotionsService.bestForCart(tx, businessId, cart);
-      const discountAmount = promotion?.discountAmount ?? zero();
+      const pricing = await promotionsService.priceCart(tx, businessId, cart, segments);
+      const discountAmount = pricing.total;
       const discountedItems = items.map(item => ({
         ...item,
-        discountAmount: promotion?.lineDiscounts.get(item.variantId) ?? zero(),
+        discountAmount: pricing.lineDiscounts.get(item.variantId) ?? zero(),
       }));
       const totalNetAmount = total.minus(discountAmount);
       money(totalNetAmount.toFixed(2), "totalNetAmount");
@@ -409,8 +419,8 @@ export class SalesService {
           totalGrossAmount: total,
           discountAmount,
           totalNetAmount,
-          promotionId: promotion?.promotion.id,
-          promotionSnapshot: promotionsService.snapshot(promotion) ?? Prisma.DbNull,
+          promotionId: pricing.orderLevel && pricing.plan.orderLevelAmount.gt(0) ? pricing.orderLevel.promotion.id : undefined,
+          promotionSnapshot: (pricing.snapshot as Prisma.InputJsonValue | null) ?? Prisma.DbNull,
           orderItems: { create: discountedItems },
         },
         include,
@@ -427,6 +437,9 @@ export class SalesService {
     const amount = money(body.amount, "amount");
     if (amount.lt(0)) throw new HttpError(400, "Payment cannot be negative.");
     const paymentReference = body.paymentReference === undefined ? undefined : requiredText(body.paymentReference, "paymentReference", 100);
+    // Tender and change belong to the receipt; cash income remains the order total.
+    const cashReceived = body.cashReceived === undefined ? null : money(body.cashReceived, "cashReceived");
+    if (cashReceived !== null && paymentMethod !== "CASH") throw new HttpError(400, "Tiền khách đưa chỉ áp dụng cho thanh toán tiền mặt.");
     return atomic(async tx => {
       const userId = await actor(tx, authUserId);
       const order = await tx.order.findFirst({ where: { id, businessId }, include });
@@ -436,6 +449,9 @@ export class SalesService {
       await openShift(tx, businessId, userId, order.shiftId);
       if (order.cashierId !== userId) throw new HttpError(403, "Only the order cashier can complete this draft.");
       if (!amount.eq(order.totalNetAmount)) throw new HttpError(400, "Payment must equal the order total.");
+      if (cashReceived !== null && completedPaymentMethod !== "CASH") throw new HttpError(400, "Đơn được giảm toàn bộ không cần ghi nhận tiền khách đưa.");
+      if (cashReceived !== null && cashReceived.lt(amount)) throw new HttpError(400, "Tiền khách đưa chưa đủ thanh toán đơn hàng.");
+      const changeAmount = cashReceived === null ? null : cashReceived.minus(amount);
       if (amount.isZero() && !order.totalNetAmount.isZero()) throw new HttpError(400, "A zero payment is allowed only for a fully discounted order.");
       if (order.orderPayments.length) throw new HttpError(409, "Draft already has payments; reconciliation required.");
       if (!order.orderItems.length) throw new HttpError(409, "Empty draft contents; reconciliation required.");
@@ -446,46 +462,44 @@ export class SalesService {
         quantity: line.quantity,
         unitPrice: line.unitPrice,
       }));
-      const promotion = await promotionsService.bestForCart(tx, businessId, cart);
-      await promotionsService.assertSnapshotStillValid(tx, businessId, promotion, order.promotionSnapshot);
-      if (!order.discountAmount.eq(promotion?.discountAmount ?? zero())) {
+      // The stock is allocated before the price is worked out, because a lot promotion discounts only the units that come from its lot.
+      const sortedLines = [...order.orderItems].sort((a, b) => a.variantId.localeCompare(b.variantId));
+      const stock = new Map<string, Awaited<ReturnType<typeof allocateStock>>>();
+      for (const line of sortedLines) stock.set(line.variantId, await allocateStock(tx, businessId, line.variantId, line.quantity));
+      const pricing = await promotionsService.priceCart(tx, businessId, cart, new Map([...stock].map(([variantId, { allocations }]) => [variantId, lotSegments(allocations)])));
+      await promotionsService.assertPricingStillValid(tx, businessId, pricing, order.promotionSnapshot);
+      if (!order.discountAmount.eq(pricing.total)) {
         throw new HttpError(409, "The order discount no longer matches its promotion. Reload the order before charging the customer.");
       }
-      const discountByVariant = new Map(order.orderItems.map(line => [line.variantId, line.discountAmount]));
       let cogs = zero();
       await tx.orderItem.deleteMany({ where: { orderId: id } });
-      for (const line of [...order.orderItems].sort((a, b) => a.variantId.localeCompare(b.variantId))) {
-        const { variant, allocations } = await allocateStock(tx, businessId, line.variantId, line.quantity);
-        const lineDiscount = discountByVariant.get(line.variantId) ?? zero();
-        let remainingDiscount = lineDiscount;
+      for (const line of sortedLines) {
+        const { variant, allocations } = stock.get(line.variantId)!;
+        const discounts = pricing.segmentsByVariant.get(line.variantId) ?? [];
         for (const [allocationIndex, { balance, quantity }] of allocations.entries()) {
           const cost = variant.costPrice.mul(quantity);
           cogs = cogs.plus(cost);
           money(cogs.toFixed(2), "totalCogsAmount");
           const balanceAfter = balance.quantityOnHand - quantity;
-          const allocatedDiscount = allocationIndex === allocations.length - 1
-            ? remainingDiscount
-            : Prisma.Decimal.min(
-                remainingDiscount,
-                lineDiscount.mul(quantity).div(line.quantity).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP),
-              );
-          remainingDiscount = remainingDiscount.minus(allocatedDiscount);
+          const part = discounts[allocationIndex];
           await tx.inventoryBalance.update({ where: { id: balance.id }, data: { quantityOnHand: balanceAfter, updatedAt: new Date(), outOfStockSince: balanceAfter === 0 ? new Date() : null } });
-          await tx.orderItem.create({ data: { orderId: id, variantId: variant.id, lotItemId: balance.lotItemId, quantity, unitPrice: line.unitPrice, unitCost: variant.costPrice, discountAmount: allocatedDiscount, subtotal: line.unitPrice.mul(quantity) } });
+          await tx.orderItem.create({ data: { orderId: id, variantId: variant.id, lotItemId: balance.lotItemId, quantity, unitPrice: line.unitPrice, unitCost: variant.costPrice, discountAmount: part?.amount ?? zero(), subtotal: line.unitPrice.mul(quantity), ...(part?.lotPromotionId ? { promotionId: part.lotPromotionId } : {}) } });
           await tx.inventoryLedger.create({ data: { businessId, variantId: variant.id, lotItemId: balance.lotItemId, transactionType: "POS_SALE", quantityChanged: -quantity, balanceAfter, unitCost: variant.costPrice, totalCostValue: cost.negated(), referenceDocType: "ORDER", referenceDocId: id, createdBy: userId } });
         }
       }
-      if (promotion) {
+      // Only what the order-level promotion actually gave counts as a use of it; a lot promotion that replaced it on every part leaves it unused.
+      const orderLevelUsed = pricing.orderLevel !== null && pricing.plan.orderLevelAmount.gt(0);
+      if (pricing.orderLevel && orderLevelUsed) {
         await tx.promotionRedemption.create({
           data: {
             businessId,
-            promotionId: promotion.promotion.id,
+            promotionId: pricing.orderLevel.promotion.id,
             orderId: id,
-            discountAmount: promotion.discountAmount,
+            discountAmount: pricing.plan.orderLevelAmount,
           },
         });
       }
-      await tx.orderPayment.create({ data: { orderId: id, shiftId: order.shiftId, paymentMethod: completedPaymentMethod, amount, paymentReference } });
+      await tx.orderPayment.create({ data: { orderId: id, shiftId: order.shiftId, paymentMethod: completedPaymentMethod, amount, paymentReference, cashReceived, changeAmount } });
       if (completedPaymentMethod === "CASH") {
         await tx.cashTransaction.create({
           data: {

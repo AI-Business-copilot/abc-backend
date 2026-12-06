@@ -134,7 +134,7 @@ components:
           example: "AUDIT-2026-10-001"
         scopeType:
           type: string
-          enum: [FULL_STORE, CATEGORY, SHELF]
+          enum: [FULL_STORE, CATEGORY, SHELF, MANUAL]
         status:
           type: string
           enum: [DRAFT, IN_PROGRESS, PENDING_APPROVAL, APPLIED, CANCELLED]
@@ -450,6 +450,32 @@ components:
             - $ref: '#/components/schemas/ShelfCellLocation'
           nullable: true
           description: The shelf and position the lot sits on, null when it has no location yet.
+        scrapTask:
+          allOf:
+            - $ref: '#/components/schemas/ScrapTask'
+          nullable: true
+          description: >
+            The employee the Owner handed this lot over to. Null when nobody was given the lot,
+            and then any employee may file the scrap order.
+
+    ScrapTask:
+      type: object
+      description: >
+        The task the Owner put on an expired lot: the employee who files the scrap order. A lot
+        with a task is reserved for that employee, because the evidence photos have to be taken
+        by the person who stands in front of the goods.
+      properties:
+        assignedToUserId:
+          type: string
+          format: uuid
+          description: The employee who files the scrap order.
+        assignedToUserName:
+          type: string
+        assignedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the Owner handed the lot over.
 
     ScannedLotItem:
       type: object
@@ -926,8 +952,26 @@ paths:
                   type: string
                 scopeType:
                   type: string
-                  enum: [FULL_STORE, CATEGORY, SHELF]
-                  description: "Phạm vi kiểm kê. Mọi phạm vi đều sinh dòng cho mọi lô hàng còn tồn kho, bỏ qua lô đã hủy hàng và lô đang cách ly (lô chỉ hết hạn vẫn được kiểm kê). FULL_STORE sinh dòng cho toàn bộ cửa hàng (không gồm SKU không có lô). CATEGORY sinh dòng cho lô của danh mục (kèm danh mục con). SHELF sinh dòng cho lô nằm trong ô kệ đã chọn. Mọi phạm vi đều sinh dòng tự động, chủ gán 2 người kiểm kê sau."
+                  enum: [FULL_STORE, CATEGORY, SHELF, MANUAL]
+                  description: "Phạm vi kiểm kê. Mọi phạm vi đều sinh dòng cho mọi lô hàng còn tồn kho, bỏ qua lô đã hủy hàng và lô đang cách ly (lô chỉ hết hạn vẫn được kiểm kê). FULL_STORE sinh dòng cho toàn bộ cửa hàng (không gồm SKU không có lô). CATEGORY sinh dòng cho lô của danh mục (kèm danh mục con). SHELF sinh dòng cho lô nằm trong ô kệ đã chọn. MANUAL sinh dòng cho đúng những lô mà chủ cửa hàng tự chọn (productIds, variantIds, lotItemIds). Mọi phạm vi đều sinh dòng tự động, chủ gán 2 người kiểm kê sau."
+                productIds:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+                  description: "Chỉ dùng khi scopeType là MANUAL: các mặt hàng chủ cửa hàng chọn mà không thu hẹp SKU, nên mọi SKU và mọi lô của chúng được kiểm kê."
+                variantIds:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+                  description: "Chỉ dùng khi scopeType là MANUAL: các SKU chủ cửa hàng chọn. SKU nào không thu hẹp lô thì mọi lô của SKU đó được kiểm kê."
+                lotItemIds:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+                  description: "Chỉ dùng khi scopeType là MANUAL: các lô chủ cửa hàng chọn. Lô nào không thể kiểm kê (đã hủy hàng, đang cách ly, không còn tồn kho, đang có phiếu hủy chờ duyệt) thì đợt kiểm kê bị từ chối."
                 note:
                   type: string
                   nullable: true
@@ -1544,6 +1588,73 @@ paths:
                   shelfCell:
                     $ref: '#/components/schemas/ShelfCellLocation'
 
+  /inventory/lots/{lotId}/items/{itemId}/scrap-task:
+    patch:
+      tags: [F08 Scrap Management]
+      summary: Hand an expired lot to an employee
+      description: >
+        "Permission: inventory.scrap.assign (Owner only). The evidence photos of a scrap order
+        have to be taken by the person who stands in front of the goods, so the Owner never files
+        the order himself. Handing the lot over puts the work on one employee's desk. The task is
+        optional: a lot nobody was given can still be scrapped by any employee, as before. Only an
+        expired lot can be given over, and a lot that already has an order waiting for review is
+        left alone. The employee must be an active STAFF member of this business."
+      parameters:
+        - $ref: '#/components/parameters/businessIdHeader'
+        - $ref: '#/components/parameters/lotId'
+        - $ref: '#/components/parameters/lotItemId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [assignedToUserId]
+              properties:
+                assignedToUserId:
+                  type: string
+                  format: uuid
+                  description: The employee who files the scrap order.
+      responses:
+        '200':
+          description: The task was handed over
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScrapTask'
+        '400':
+          description: No employee chosen, or the employee is not an active staff member
+        '409':
+          description: The lot still has shelf life, or it already has an order waiting for review
+    delete:
+      tags: [F08 Scrap Management]
+      summary: Take the task back
+      description: >
+        "Permission: inventory.scrap.assign (Owner only). Removes the task from the lot, so any
+        employee may file the scrap order again."
+      parameters:
+        - $ref: '#/components/parameters/businessIdHeader'
+        - $ref: '#/components/parameters/lotId'
+        - $ref: '#/components/parameters/lotItemId'
+      responses:
+        '200':
+          description: The task was removed
+          content:
+            application/json:
+              schema:
+                type: object
+                nullable: true
+                properties:
+                  assignedToUserId:
+                    type: string
+                    format: uuid
+                  assignedToUserName:
+                    type: string
+                  assignedAt:
+                    type: string
+                    format: date-time
+                    nullable: true
+
   /inventory/shelves:
     get:
       tags: [F08 Lot Management]
@@ -1793,7 +1904,7 @@ paths:
     post:
       tags: [F08 Scrap Management]
       summary: Create scrap order with images
-      description: "Permission: inventory.scrap.create. Multipart/form-data upload. Only an expired lot can be scrapped, and creating the order quarantines the whole lot right away, so the goods leave the shelf without a separate quarantine step. The order always covers the whole stock of the lot item: the server reads the balance and decides the quantity, so no quantity is sent. The staff scans the label of the lot item before the order is written, and the code is sent as scannedBarcode so the server can check that the order is about the lot in front of the staff."
+      description: "Permission: inventory.scrap.create. Multipart/form-data upload. Only an expired lot can be scrapped, and creating the order quarantines the whole lot right away, so the goods leave the shelf without a separate quarantine step. The order always covers the whole stock of the lot item: the server reads the balance and decides the quantity, so no quantity is sent. The staff scans the label of the lot item before the order is written, and the code is sent as scannedBarcode so the server can check that the order is about the lot in front of the staff. When the Owner handed the lot over to one employee (see PATCH /inventory/lots/{lotId}/items/{itemId}/scrap-task), only that employee may file the order; a lot nobody was given can be scrapped by any employee."
       parameters:
         - $ref: '#/components/parameters/businessIdHeader'
       requestBody:

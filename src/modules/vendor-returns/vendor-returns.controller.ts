@@ -77,6 +77,16 @@ export class VendorReturnsController {
     }
   }
 
+  async lotSource(req: Request, res: Response) {
+    try {
+      const businessId = String(res.locals.businessId || "");
+      const result = await vendorReturnsService.lotSource(businessId, String(req.query.lotItemId || ""));
+      return res.json(result);
+    } catch (err: any) {
+      return fail(res, err);
+    }
+  }
+
   async getSuppliers(req: Request, res: Response) {
     try {
       const businessId = String(res.locals.businessId || "");

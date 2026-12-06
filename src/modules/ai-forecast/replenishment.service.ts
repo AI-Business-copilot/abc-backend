@@ -8,6 +8,7 @@ import { atomic } from "../purchases/purchases-transaction";
 import { addDays, businessToday } from "../ai-insights/snapshot/build-snapshot";
 import { activeHides, alertHides, hideLookup, type HideRow } from "../ai-insights/alert-hides";
 import { forgetLiveSupply, loadLiveSupply, presentSupply, type LiveSupply } from "../ai-insights/live-supply.service";
+import { loadInsightSettings } from "../ai-insights/settings-store";
 import type { Snapshot } from "../ai-insights/types";
 import type { ReplenishmentSuggestion } from "./replenishment";
 
@@ -330,7 +331,7 @@ export class ReplenishmentService {
   }
 
   async forecastDetail(businessId: string, variantId: string) {
-    const [forecast, history, availability] = await Promise.all([
+    const [forecast, history, availability, settings] = await Promise.all([
       prisma.aiForecast.findUnique({ where: { businessId_variantId: { businessId, variantId } } }),
       prisma.$queryRaw<Array<{ day: string; units: number }>>`
         SELECT (d.day::date)::text AS "day",
@@ -350,10 +351,18 @@ export class ReplenishmentService {
         ORDER BY d.day
       `,
       forecastAvailability(businessId),
+      loadInsightSettings(businessId),
     ]);
     if (!forecast) throw new HttpError(404, "Forecast not found.");
+    const asOf = isoDate(forecast.asOf) as string;
+    // The days the shop declared closed within the 28 days the forecast covers: the forecast counts no sales on them.
+    const first = addDays(asOf, 1);
+    const last = addDays(asOf, 28);
+    const closedRanges = settings.forecast.closedRanges
+      .filter((range) => range.to >= first && range.from <= last)
+      .map((range) => ({ from: range.from < first ? first : range.from, to: range.to > last ? last : range.to, note: range.note ?? null }));
     return {
-      asOf: isoDate(forecast.asOf), status: forecast.status, forecast: forecast.result, history,
+      asOf, status: forecast.status, forecast: forecast.result, history, closedRanges,
       stale: !availability.ready || forecast.runId !== availability.runId,
     };
   }

@@ -19,7 +19,10 @@ const tx = {
     count: async ({ where }) => { seen.push(['customerCount', where]); return state.customer ? 1 : 0; },
     create: async ({ data }) => state.customer = { id: oid, ...data },
   },
-  productVariant: { findFirst: async ({ where }) => where.businessId === bid && where.id === vid ? state.variant : null },
+  productVariant: {
+    findFirst: async ({ where }) => where.businessId === bid && where.id === vid ? state.variant : null,
+    findMany: async ({ where }) => where.businessId === bid && where.id.in.includes(vid) ? [state.variant] : [],
+  },
   // SKU không theo lô bị chặn bán khi còn hàng đang cách ly.
   variantQuarantine: { findFirst: async ({ where }) => state.quarantine && where.businessId === bid && where.variantId === vid ? state.quarantine : null },
   inventoryBalance: {
@@ -32,6 +35,12 @@ const tx = {
     update: async ({ data }) => Object.assign(state.order, data),
     findMany: async args => { seen.push(['orders', args]); return state.order ? [state.order] : []; },
     count: async ({ where }) => { seen.push(['orderCount', where]); return state.order ? 1 : 0; },
+    groupBy: async ({ where }) => {
+      seen.push(['orderStats', where]);
+      return state.order && (!where.status || where.status === state.order.status)
+        ? [{ status: state.order.status, _count: { id: 1 }, _sum: { totalNetAmount: state.order.totalNetAmount, discountAmount: state.order.discountAmount ?? D(0) } }]
+        : [];
+    },
     aggregate: async ({ where }) => {
       seen.push(['orderAggregate', where]);
       const statusFilter = where.status;
@@ -81,6 +90,31 @@ test('draft checks stock and server price, without payment, reservation or stock
   assert.equal(result.shiftId, sid); assert.equal(result.cashierId, uid);
   assert.equal(state.balances[0].quantityOnHand, 10); assert.equal(state.ledger.length, 0); assert.equal(result.orderPayments.length, 0);
 });
+
+test('unpriced SKUs cannot be sold until a positive listed price is set', async () => {
+  for (const price of [0, -1]) {
+    state.variant.basePrice = D(price);
+    await assert.rejects(draft(), e => e.statusCode === 409 && /chưa có giá niêm yết/.test(e.message));
+    assert.equal(state.order, null);
+    assert.equal(state.balances[0].quantityOnHand, 10);
+    assert.equal(state.ledger.length, 0);
+  }
+  state.variant.basePrice = D(25000);
+  const result = await draft();
+  assert.equal(result.totalNetAmount.toString(), '75000');
+  assert.equal(result.orderItems[0].unitPrice.toString(), '25000');
+});
+
+test('a stale cart cannot be paid after the listed price is cleared', async () => {
+  await draft();
+  state.variant.basePrice = D(0);
+  await assert.rejects(pay(), e => e.statusCode === 409 && /chưa có giá niêm yết/.test(e.message));
+  assert.equal(state.order.status, 'DRAFT');
+  assert.equal(state.order.orderPayments.length, 0);
+  assert.equal(state.balances[0].quantityOnHand, 10);
+  assert.equal(state.ledger.length, 0);
+  assert.equal(state.cashTransactions.length, 0);
+});
 test('payment atomically completes order, links shift, decreases stock and writes negative sale ledger', async () => {
   await draft(); const result = await pay();
   assert.equal(result.status, 'COMPLETED'); assert.equal(result.totalCogsAmount.toString(), '60'); assert.equal(result.grossProfit.toString(), '90');
@@ -90,6 +124,64 @@ test('payment atomically completes order, links shift, decreases stock and write
   assert.equal(state.cashTransactions.length, 1); assert.equal(state.cashTransactions[0].transactionType, 'IN');
   assert.equal(state.cashTransactions[0].amount.toString(), '150'); assert.equal(state.cashTransactions[0].refDocId, oid);
   await assert.rejects(pay(), status(409)); assert.equal(state.ledger.length, 1); assert.equal(state.order.orderPayments.length, 1);
+});
+
+test('cash payments persist customer tender and server-calculated change for later receipts without inflating revenue or cash', async () => {
+  await draft();
+  const result = await pay({ cashReceived: '200.00', changeAmount: '999.00' });
+  const payment = result.orderPayments[0];
+  assert.equal(payment.amount.toFixed(2), '150.00');
+  assert.equal(payment.cashReceived.toFixed(2), '200.00');
+  assert.equal(payment.changeAmount.toFixed(2), '50.00');
+  assert.equal(result.totalNetAmount.toFixed(2), '150.00');
+  assert.equal(state.cashTransactions[0].amount.toFixed(2), '150.00');
+  const reloaded = await service.get(bid, oid);
+  assert.equal(reloaded.orderPayments[0].cashReceived.toFixed(2), '200.00');
+  assert.equal(reloaded.orderPayments[0].changeAmount.toFixed(2), '50.00');
+  await assert.rejects(pay({ cashReceived: '200.00' }), status(409));
+  assert.equal(state.order.orderPayments.length, 1);
+});
+
+test('cash change preserves fractional money and exact tender records a zero change', async () => {
+  state.variant.basePrice = D('50.05');
+  await draft();
+  const result = await pay({ amount: '150.15', cashReceived: '200.50' });
+  assert.equal(result.orderPayments[0].changeAmount.toFixed(2), '50.35');
+});
+
+test('exact cash tender persists zero change', async () => {
+  await draft();
+  const result = await pay({ cashReceived: '150' });
+  assert.equal(result.orderPayments[0].cashReceived.toFixed(2), '150.00');
+  assert.equal(result.orderPayments[0].changeAmount.toFixed(2), '0.00');
+});
+
+test('invalid or insufficient cash tender cannot complete an order or change cash and inventory', async () => {
+  await draft();
+  for (const cashReceived of ['149.99', '0', '-1', '200.001', '10000000000', '', null, true]) {
+    await assert.rejects(pay({ cashReceived }), status(400));
+    assert.equal(state.order.status, 'DRAFT');
+    assert.equal(state.order.orderPayments.length, 0);
+    assert.equal(state.cashTransactions.length, 0);
+    assert.equal(state.ledger.length, 0);
+    assert.equal(state.balances[0].quantityOnHand, 10);
+  }
+  await assert.rejects(pay({ paymentMethod: 'BANK_TRANSFER', cashReceived: '200' }), status(400));
+});
+
+test('bank and older clients without cash tender retain unknown tender and change', async () => {
+  await draft();
+  const result = await pay({ paymentMethod: 'BANK_TRANSFER' });
+  assert.equal(result.orderPayments[0].cashReceived, null);
+  assert.equal(result.orderPayments[0].changeAmount, null);
+  assert.equal(state.cashTransactions.length, 0);
+});
+
+test('cash payments from older clients do not invent a customer tender', async () => {
+  await draft();
+  const result = await pay();
+  assert.equal(result.orderPayments[0].cashReceived, null);
+  assert.equal(result.orderPayments[0].changeAmount, null);
 });
 test('automatic promotion is snapshotted on the draft and redeemed only when payment commits', async () => {
   const promo = {
@@ -174,6 +266,82 @@ test('FEFO skips expired and damaged stock, splits lots, and reallocates at paym
   assert.equal(result.orderPayments[0].paymentMethod, 'BANK_TRANSFER');
   assert.equal(state.cashTransactions.length, 0);
 });
+const lotStock = () => {
+  state.variant.template.hasLotTracking = true;
+  const lot = (id, expires, qty, damaged = 0) => ({ id, lotItemId: id, lotItem: { expirationDate: new Date(expires) }, quantityOnHand: qty, damagedQuantity: damaged });
+  // 3 units at 50: 2 sellable ones come from the lot that expires first, then 1 from the later lot.
+  state.balances = [lot('late', '2099-12-01', 5), lot('early', '2099-01-01', 3, 1)];
+};
+const lotPromo = (overrides = {}) => ({
+  id: '99999999-9999-4999-8999-999999999999', businessId: bid, name: 'Giảm lô', discountType: 'PERCENTAGE', discountValue: D(30), scope: 'LOT',
+  minOrderAmount: null, startsAt: new Date('2020-01-01T00:00:00.000Z'), endsAt: new Date('2099-01-01T00:00:00.000Z'), priority: 0,
+  updatedAt: new Date('2026-11-07T10:00:00.000Z'), usageLimit: null, targets: [{ targetType: 'LOT', lotItemId: 'early', categoryId: null, productTemplateId: null }], ...overrides,
+});
+const storePromo = () => ({
+  id: '77777777-7777-4777-8777-777777777777', businessId: bid, name: '10% off', discountType: 'PERCENTAGE', discountValue: D(10), scope: 'STORE',
+  minOrderAmount: null, startsAt: new Date('2020-01-01T00:00:00.000Z'), endsAt: new Date('2099-01-01T00:00:00.000Z'), priority: 0,
+  updatedAt: new Date('2026-11-07T10:00:00.000Z'), targets: [], usageLimit: null,
+});
+
+test('a lot promotion discounts only the units sold from its lot and is recorded on that line', async () => {
+  lotStock(); state.promotions = [lotPromo()];
+  const created = await draft();
+  assert.equal(created.discountAmount.toString(), '30');
+  assert.equal(created.totalNetAmount.toString(), '120');
+  assert.equal(created.promotionId, undefined, 'no order-level promotion');
+  assert.equal(created.promotionSnapshot.name, 'Giảm lô');
+  assert.equal(created.promotionSnapshot.lotDiscounts[0].lotItemId, 'early');
+
+  const result = await pay({ amount: '120' });
+  assert.deepEqual(result.orderItems.map(l => [l.lotItemId, l.quantity, l.discountAmount.toString(), l.promotionId ?? null]), [['early', 2, '30', lotPromo().id], ['late', 1, '0', null]]);
+  assert.equal(state.redemptions.length, 0, 'a lot promotion is not an order-level use');
+});
+
+test('a lot promotion replaces the order-level discount on its units, never stacks with it', async () => {
+  lotStock(); state.promotions = [storePromo(), lotPromo()];
+  const created = await draft();
+  // The 10% store promotion gives 15 over 3 units (10 on the 2 early ones, 5 on the late one); the lot's 30% gives 30 on the early ones.
+  assert.equal(created.discountAmount.toString(), '35');
+  assert.equal(created.promotionSnapshot.name, '10% off + Giảm lô');
+  assert.equal(created.promotionId, storePromo().id);
+
+  const result = await pay({ amount: '115' });
+  assert.deepEqual(result.orderItems.map(l => [l.lotItemId, l.discountAmount.toString(), l.promotionId ?? null]), [['early', '30', lotPromo().id], ['late', '5', null]]);
+  assert.equal(state.redemptions.length, 1);
+  assert.equal(state.redemptions[0].discountAmount.toString(), '5', 'only what the order-level promotion gave counts as its use');
+});
+
+test('a lot promotion does nothing when the sale does not reach its lot', async () => {
+  lotStock(); state.promotions = [lotPromo({ targets: [{ targetType: 'LOT', lotItemId: 'late', categoryId: null, productTemplateId: null }] })];
+  const created = await draft({ items: [{ variantId: vid, quantity: 2 }] });
+  assert.equal(created.discountAmount.toString(), '0');
+  assert.equal(created.promotionSnapshot, null);
+});
+
+test('payment is refused when a lot promotion was edited, or the sale now comes from other lots', async () => {
+  lotStock(); state.promotions = [lotPromo()];
+  await draft();
+  state.promotions[0].discountValue = D(40); state.promotions[0].updatedAt = new Date('2026-11-07T10:05:00.000Z');
+  await assert.rejects(pay({ amount: '120' }), status(409));
+  assert.equal(state.order.status, 'DRAFT');
+
+  lotStock(); state.promotions = [lotPromo()]; state.redemptions = [];
+  await draft();
+  state.balances.find(b => b.id === 'early').quantityOnHand = 1; // its last sellable unit is gone: the whole sale now comes from the later lot
+  await assert.rejects(pay({ amount: '120' }), status(409));
+  assert.equal(state.order.status, 'DRAFT'); assert.equal(state.order.orderPayments.length, 0);
+});
+
+test('the price preview shows the lot discount, and still prices a cart the stock cannot cover', async () => {
+  lotStock(); state.promotions = [lotPromo()];
+  const preview = await service.previewPromotion(bid, { items: [{ variantId: vid, quantity: 3 }] });
+  assert.deepEqual([preview.totalGrossAmount, preview.discountAmount, preview.totalNetAmount, preview.promotion.name], ['150.00', '30.00', '120.00', 'Giảm lô']);
+  assert.deepEqual(preview.lineDiscounts, { [vid]: '30.00' });
+  const tooMany = await service.previewPromotion(bid, { items: [{ variantId: vid, quantity: 50 }] });
+  assert.equal(tooMany.discountAmount, '0.00');
+  assert.equal(tooMany.promotion, null);
+});
+
 test('stock changed after draft blocks payment and rolls back draft lines', async () => {
   await draft(); state.balances[0].quantityOnHand = 4;
   await assert.rejects(pay(), status(409));
@@ -227,7 +395,7 @@ test('list rows and counts share business scope, paging and date/status filters'
   assert.equal(args.where.businessId, bid); assert.equal(args.where.status, 'DRAFT'); assert.equal(args.skip, 5);
   assert.equal(args.where.createdAt.lt.toISOString(), '2026-11-02T17:00:00.000Z');
   assert.equal(args.where.createdAt.gte.toISOString(), '2026-10-31T17:00:00.000Z');
-  assert.deepEqual(seen.find(([name]) => name === 'orderCount')[1], args.where);
+  assert.deepEqual(seen.find(([name]) => name === 'orderStats')[1], args.where);
   await service.list(bid, { search: '123' }, true);
   assert.equal(seen.find(([name]) => name === 'customers')[1].where.businessId, bid);
   for (const query of [{ pageSize: '101' }, { status: 'BAD' }, { from: '2026-11-03', to: '2026-11-02' }]) await assert.rejects(service.list(bid, query), status(400));
@@ -238,7 +406,8 @@ test('list supports sorting, revenue summary excluding cancelled, and customer s
   assert.deepEqual(seen.find(([name]) => name === 'orders')[1].orderBy, [{ totalNetAmount: 'desc' }, { id: 'desc' }]);
   assert.equal(result.summary.orderCount, 1); assert.equal(result.summary.revenueOrderCount, 1);
   assert.equal(result.summary.totalNetAmount, '150.00'); assert.equal(result.summary.totalDiscountAmount, '0.00');
-  assert.deepEqual(seen.find(([name]) => name === 'orderAggregate')[1].status, { not: 'CANCELLED' });
+  assert.equal(seen.filter(([name]) => name === 'orderStats').length, 1);
+  assert.equal(seen.some(([name]) => name === 'orderAggregate' || name === 'orderCount'), false);
   state.order.status = 'CANCELLED';
   const cancelled = await service.list(bid, {});
   assert.equal(cancelled.summary.orderCount, 1); assert.equal(cancelled.summary.revenueOrderCount, 0);

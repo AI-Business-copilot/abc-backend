@@ -9,8 +9,10 @@ import { persistForecasts, persistReplenishment } from "../ai-forecast/replenish
 import { analyze } from "./engine";
 import { alertHides, activeHides, hideLookup, insightHiddenWhere, type HideRow } from "./alert-hides";
 import { loadInsightSettings, saveInsightSettings, type SaveOptions } from "./settings-store";
-import { isStockRiskType, liveInsightsFor, STOCK_RISK_TYPES, type LiveInsight, type StoredInsight } from "./insight-live";
+import { isStockRiskType, liveInsightsFor, liveSupplyOf, STOCK_RISK_TYPES, type LiveInsight, type StoredInsight } from "./insight-live";
 import { addDays, buildSnapshot, businessToday, windowStart } from "./snapshot/build-snapshot";
+import { buildSalesHistory } from "./sales-history";
+import { loadPromotionNotes } from "./promotion-notes";
 import {
   INSIGHT_GROUPS,
   INSIGHT_GROUP_TYPES,
@@ -185,6 +187,41 @@ export class AiInsightsService {
     if (!row) throw new HttpError(404, "Insight not found.");
     const live = await this.liveSafely(businessId, [row]);
     return presentInsight(row, freshness, hideLookup(hides).forInsight(row), live.get(row.id));
+  }
+
+  /** The sales of the product behind an alert, from the series the alert rules read, so the numbers match. */
+  async salesHistory(businessId: string, id: string) {
+    const row = await prisma.aiInsight.findFirst({ where: { id, businessId }, select: { variantId: true } });
+    if (!row) throw new HttpError(404, "Insight not found.");
+    const today = await businessToday();
+    const snapshot = await buildSnapshot(businessId, today, { variantId: row.variantId });
+    const variant = snapshot.variants[0];
+    if (!variant) return { history: null };
+    // The promotions are context only: if they cannot be read, the sales are still shown.
+    let promotions: Awaited<ReturnType<typeof loadPromotionNotes>> | null = null;
+    try {
+      promotions = await loadPromotionNotes(businessId, variant, today, windowStart(snapshot.asOf), addDays(today, 28));
+    } catch (error) {
+      console.error(`Promotions unavailable for business ${businessId}.`, error);
+    }
+    return { history: buildSalesHistory(variant, snapshot.asOf, promotions) };
+  }
+
+  /** The stock over the next days behind a stock-risk alert, drawn on the evidence screen. */
+  async stockProjection(businessId: string, id: string) {
+    const row = await prisma.aiInsight.findFirst({
+      where: { id, businessId },
+      select: { id: true, type: true, variantId: true, severity: true, valueAtRisk: true, priorityScore: true, metrics: true },
+    });
+    if (!row) throw new HttpError(404, "Insight not found.");
+    if (!isStockRiskType(row.type)) throw new HttpError(400, "Only stock alerts have a stock projection.");
+    const live = await liveSupplyOf(businessId, row);
+    return {
+      startDate: live?.today ?? null,
+      evaluatedAt: live?.evaluatedAt ?? null,
+      forecastAsOf: live?.forecastAsOf ?? null,
+      projection: live?.projection ?? null,
+    };
   }
 
   /** The live view of stock-risk alerts; if it cannot be read, the stored alerts are shown rather than failing the page. */

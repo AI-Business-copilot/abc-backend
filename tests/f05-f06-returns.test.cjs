@@ -130,9 +130,21 @@ test("SalesService get includes customerReturns and exchangeFromReturn while lis
         orderItems: [],
         orderPayments: [],
         customer: null,
+        customerReturns: [{ id: "ret-1", returnCode: "RET-100", status: "COMPLETED" }],
+        exchangeFromReturn: {
+          id: "ret-parent",
+          returnCode: "RET-099",
+          totalRefundAmount: new Prisma.Decimal("50000"),
+          originalOrder: { id: "ord-0", orderCode: "POS-499" },
+        },
       }),
       findMany: async () => [{ id: oid, orderCode: "POS-500", totalNetAmount: new Prisma.Decimal("500000"), status: "COMPLETED", orderItems: [] }],
       count: async () => 1,
+      groupBy: async () => [{
+        status: "COMPLETED",
+        _count: { id: 1 },
+        _sum: { totalNetAmount: new Prisma.Decimal("500000"), discountAmount: new Prisma.Decimal("0") },
+      }],
       aggregate: async () => ({
         _sum: { totalNetAmount: new Prisma.Decimal("500000"), discountAmount: new Prisma.Decimal("0") },
         _count: { _all: 1 },
@@ -141,6 +153,7 @@ test("SalesService get includes customerReturns and exchangeFromReturn while lis
     inventoryLedger: { findMany: async () => [] },
     customerReturn: {
       groupBy: async () => [{ originalOrderId: oid, _count: { id: 2 }, _sum: { totalRefundAmount: 50000 } }],
+      aggregate: async () => ({ _sum: { totalRefundAmount: new Prisma.Decimal("50000") } }),
       findMany: async () => [{ id: "ret-1", returnCode: "RET-100", status: "COMPLETED" }],
       findFirst: async () => ({ id: "ret-parent", returnCode: "RET-099", originalOrder: { id: "ord-0", orderCode: "POS-499" } }),
     },
@@ -213,4 +226,37 @@ test("VendorReturnsService validates linked receipt belongs to selected supplier
     ),
     (err) => err.statusCode === 404,
   );
+});
+
+test("VendorReturnsService.lotSource gives the supplier of the latest receipt and what is on hand of the lot now", async () => {
+  let receiptWhere = null;
+  prismaMock = {
+    productLotItem: {
+      findFirst: async () => ({
+        id: "li-1", variantId: "v-1", expirationDate: new Date("2027-01-03T00:00:00Z"), lot: { lotNumber: "L1" },
+        variant: { sku: "KEM-1", costPrice: new Prisma.Decimal("60000"), template: { name: "Kem dưỡng" } },
+      }),
+    },
+    inventoryBalance: { findFirst: async () => ({ quantityOnHand: 37 }) },
+    purchaseReceiptItem: {
+      findFirst: async ({ where }) => {
+        receiptWhere = where;
+        return { actualCost: new Prisma.Decimal("58000"), receipt: { id: "rec-1", receiptCode: "PN-1", supplier: { id: "sup-1", name: "NCC A", isActive: true } } };
+      },
+    },
+  };
+  const source = await new VendorReturnsService().lotSource("biz-1", "li-1");
+  assert.deepEqual(receiptWhere, { lotItemId: "li-1", receipt: { businessId: "biz-1", status: "RECEIVED" } });
+  assert.deepEqual(source, {
+    lotItemId: "li-1", lotNumber: "L1", variantId: "v-1", sku: "KEM-1", productName: "Kem dưỡng", expirationDate: "2027-01-03", quantityOnHand: 37, unitCost: 60000,
+    supplier: { id: "sup-1", name: "NCC A", isActive: true }, receipt: { id: "rec-1", code: "PN-1", unitCost: 58000 },
+  });
+
+  prismaMock.purchaseReceiptItem.findFirst = async () => null;
+  const opening = await new VendorReturnsService().lotSource("biz-1", "li-1");
+  assert.equal(opening.supplier, null);
+  assert.equal(opening.receipt, null);
+
+  prismaMock.productLotItem.findFirst = async () => null;
+  await assert.rejects(new VendorReturnsService().lotSource("biz-1", "missing"), (err) => err.statusCode === 404);
 });

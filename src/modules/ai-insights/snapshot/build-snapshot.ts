@@ -1,6 +1,8 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "../../../shared/infrastructure/database/prisma.client";
+import { loadExpiryOverrides } from "../sku-expiry-thresholds";
 import { resolveSupply, type LeadTimeHistory, type SupplierOption } from "../../ai-forecast/supply";
+import { IMPORTANCE_MIN_AGE_DAYS, classifyImportance } from "../../ai-forecast/safety-stock";
 import { MAX_FORECAST_DISCOUNT } from "../../ai-forecast/forecast-context";
 import {
   SALES_WINDOW_DAYS,
@@ -121,7 +123,7 @@ export async function buildSnapshot(businessId: string, today: string, options: 
   const only = (column: string) => (ids ? Prisma.sql`AND ${Prisma.raw(column)} = ANY(${ids}::uuid[])` : Prisma.empty);
   const unlessStockOnly = <T,>(read: () => Promise<T[]>): Promise<T[]> => (options.stockOnly ? Promise.resolve([]) : read());
 
-  const [variants, stocks, lots, sales, lastSales, ledgerDays, ledgerTotals, onHandRows, supplierRows, historyRows, incomingRows] =
+  const [variants, stocks, lots, sales, lastSales, ledgerDays, ledgerTotals, onHandRows, supplierRows, historyRows, incomingRows, profitRows] =
     await Promise.all([
     prisma.$queryRaw<
       Array<{
@@ -252,11 +254,12 @@ export async function buildSnapshot(businessId: string, today: string, options: 
       WHERE sp."business_id" = ${businessId}::uuid AND sp."is_active" AND COALESCE(s."is_active", TRUE)
         ${only('sp."variant_id"')}
     `,
-    prisma.$queryRaw<Array<{ variantId: string; supplierId: string; medianDays: number; receipts: number }>>`
+    prisma.$queryRaw<Array<{ variantId: string; supplierId: string; medianDays: number; receipts: number; spreadDays: number | null }>>`
       SELECT pri."variant_id" AS "variantId", po."supplier_id" AS "supplierId",
              (PERCENTILE_CONT(0.5) WITHIN GROUP (
                ORDER BY ((pr."received_at" AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - po."order_date")
              ))::float8 AS "medianDays",
+             (STDDEV_SAMP(((pr."received_at" AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - po."order_date")::float8))::float8 AS "spreadDays",
              COUNT(DISTINCT pr."id")::int AS "receipts"
       FROM "purchase_receipt_items" pri
       JOIN "purchase_receipts" pr ON pr."id" = pri."receipt_id" AND pr."status" = 'RECEIVED'
@@ -266,6 +269,15 @@ export async function buildSnapshot(businessId: string, today: string, options: 
       GROUP BY pri."variant_id", po."supplier_id"
     `,
     incomingSupplyRows(prisma, businessId, ids ?? undefined),
+    // The whole shop is read even for one product: its importance is its rank among the others.
+    prisma.$queryRaw<Array<{ variantId: string; profit: number; units: number }>>`
+      SELECT "variant_id" AS "variantId", COALESCE(SUM("net_revenue" - "net_cogs"), 0)::float8 AS "profit",
+             COALESCE(SUM("units_sold"), 0)::int AS "units"
+      FROM "channel_daily_product_metrics"
+      WHERE "business_id" = ${businessId}::uuid AND "channel" = 'POS'
+        AND "metric_date" BETWEEN ${from}::date AND ${asOf}::date
+      GROUP BY "variant_id"
+    `,
   ]);
 
   const suppliersByVariant = new Map<string, SupplierOption[]>();
@@ -277,7 +289,7 @@ export async function buildSnapshot(businessId: string, today: string, options: 
   const historyByVariant = new Map<string, Map<string, LeadTimeHistory>>();
   for (const row of historyRows) {
     const bySupplier = historyByVariant.get(row.variantId) ?? new Map<string, LeadTimeHistory>();
-    bySupplier.set(row.supplierId, { medianDays: row.medianDays, receipts: row.receipts });
+    bySupplier.set(row.supplierId, { medianDays: row.medianDays, receipts: row.receipts, spreadDays: row.spreadDays });
     historyByVariant.set(row.variantId, bySupplier);
   }
   const incomingByVariant = new Map<string, IncomingSupply[]>();
@@ -342,6 +354,8 @@ export async function buildSnapshot(businessId: string, today: string, options: 
     discountById.set(row.variantId, discount);
   }
 
+  const expiryOverrides = await loadExpiryOverrides(businessId, ids ?? undefined);
+  const importanceById = classifyImportance(profitRows);
   return {
     asOf,
     today,
@@ -384,6 +398,8 @@ export async function buildSnapshot(businessId: string, today: string, options: 
         daysSinceLastSale: lastSale ? daysBetween(lastSale, today) : null,
         possibleStockoutBias: recentStockout || (stock?.recentStockout ?? false),
         lots: (lotsById.get(row.id) ?? []).sort((a, b) => a.expirationDate.localeCompare(b.expirationDate)),
+        expiryOverride: expiryOverrides.get(row.id),
+        importance: ageDays >= IMPORTANCE_MIN_AGE_DAYS ? importanceById.get(row.id) ?? "B" : "B",
         basePrice: row.basePrice,
         productTemplateId: row.templateId,
         categoryId: row.categoryId,

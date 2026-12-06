@@ -28,6 +28,13 @@ test('no permissions means no source data is queried or leaked', async t => {
 
 test('sources are restricted to the store, current assignee and active workflow', async t => {
   stub(t, 'productLotItem', 'findMany', async query => {
+    // The lot list asks for the lots near their expiry date; the task list asks for the lots
+    // the Owner handed to this member.
+    if (query.where.scrapAssignedToUserId) {
+      assert.equal(query.where.businessId, 'store-a');
+      assert.equal(query.where.scrapAssignedToUserId, 'member-a');
+      return [];
+    }
     assert.equal(query.where.businessId, 'store-a');
     assert.deepEqual(query.where.status.in, ['HEALTHY', 'WARNING', 'UNUSABLE']);
     assert.deepEqual(query.where.inventoryBalances.some, { businessId: 'store-a', quantityOnHand: { gt: 0 } });
@@ -59,8 +66,31 @@ test('fails explicitly when an in-progress audit task has no timestamp', async t
   );
 });
 
-test('expiry escalation creates a new unread identity at warning, unusable and expired stages', async t => {
+test('a lot the Owner handed to a member shows up as a task for that member only', async t => {
   emptySources(t);
+  stub(t, 'productLotItem', 'findMany', async query => {
+    // The lot list asks for the lots near their expiry date; the task list asks for the lots
+    // the Owner handed to this member.
+    if (query.where.scrapAssignedToUserId) {
+      assert.equal(query.where.businessId, 'store-a');
+      assert.equal(query.where.scrapAssignedToUserId, 'member-a');
+      return [{
+        id: 'lot-b',
+        scrapAssignedAt: new Date('2026-11-15'),
+        lot: { lotNumber: 'L02' },
+        variant: { sku: 'SKU2', template: { name: 'Kem' } },
+      }];
+    }
+    return [];
+  });
+  const items = await activeNotifications(scope, new Date('2026-11-16T18:00:00Z'));
+  assert.equal(items.length, 1);
+  assert.equal(items[0].type, 'SCRAP_ASSIGNED');
+  assert.equal(items[0].id, 'scrap-task:lot-b');
+  assert.equal(items[0].href, '/inventory/lots');
+});
+
+test('expiry escalation creates a new unread identity at warning, unusable and expired stages', async t => {  emptySources(t);
   prisma.productLotItem.findMany.mock.mockImplementation(async () => [{ id: 'lot', expirationDate: new Date('2026-12-01'), lot: { lotNumber: 'L' }, variant: { sku: 'S', template: { name: 'P' } } }]);
   const id = async day => (await activeNotifications(scope, new Date(day)))[0].id;
   assert.match(await id('2026-11-01T00:00:00Z'), /:warning$/);

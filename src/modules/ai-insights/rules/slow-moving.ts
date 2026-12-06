@@ -28,6 +28,8 @@ export function detectSlowMoving(snapshot: Snapshot, settings: InsightSettings):
         daysWithoutSale,
         neverSold: v.daysSinceLastSale === null,
         ageDays: v.ageDays,
+        noSaleDays,
+        maxUnitsInWindow,
       },
     });
   }

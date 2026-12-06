@@ -1,4 +1,5 @@
 import type { ForecastResult } from "../ai-forecast/forecast";
+import type { Importance } from "../ai-forecast/safety-stock";
 
 export const INSIGHT_TYPES = [
   "LOW_STOCK",
@@ -30,6 +31,9 @@ export type InsightStatus = (typeof INSIGHT_STATUSES)[number];
 
 export const SALES_WINDOW_DAYS = 60;
 
+/** Where a lot stands as its expiry day nears: time to plan, to discount, or to clear it out. */
+export type ExpiryStage = "PLAN" | "DISCOUNT" | "CLEARANCE";
+
 export interface IncomingSupply {
   poId: string;
   poCode: string;
@@ -49,6 +53,10 @@ export interface SupplyProfile {
   orderMultiple: number;
   leadTimeDays: number;
   leadTimeSource: "SUPPLIER" | "HISTORY" | "VARIANT";
+  /** Spread (standard deviation, days) of this supplier's past delivery times; null until enough receipts have been seen. */
+  leadTimeSpreadDays: number | null;
+  /** How many past receipts the observed delivery times come from. */
+  leadTimeReceipts: number;
   reviewPeriodDays: number;
   /** True when the product has no active supplier, so a PO cannot be drafted without choosing one. */
   noSupplier: boolean;
@@ -90,6 +98,8 @@ export interface VariantSnapshot {
   daysSinceLastSale: number | null;
   possibleStockoutBias: boolean;
   lots: LotSnapshot[];
+  /** Expiry thresholds this SKU sets for itself; a missing one falls back to the shop's setting. */
+  expiryOverride?: Partial<ExpiryThresholds>;
   /** Open purchase orders not yet received. Draft POs are not counted. */
   incoming?: IncomingSupply[];
   basePrice?: number;
@@ -100,6 +110,8 @@ export interface VariantSnapshot {
   supply?: SupplyProfile;
   /** Set by attachForecasts before analysis. */
   forecast?: ForecastResult;
+  /** How much the product matters to the shop's profit (A best sellers .. C), from the last 60 days; B when it cannot be told. */
+  importance?: Importance;
 }
 
 export interface Snapshot {
@@ -135,4 +147,8 @@ export interface InsightSettings {
   overstock: { thresholdDays: number; targetDays: number };
   forecast: { minSeriesDays: number; serviceLevelPct: number; closedRanges: ClosedRange[] };
   stockout: { highSlackDays: number; mediumSlackDays: number };
+  /** Days before expiry at which a lot enters each stage: planning, discounting, clearance. Each is shorter than the one before. */
+  expiry: ExpiryThresholds;
 }
+
+export interface ExpiryThresholds { planDays: number; discountDays: number; clearanceDays: number }

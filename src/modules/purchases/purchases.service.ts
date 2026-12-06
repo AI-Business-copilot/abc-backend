@@ -3,7 +3,7 @@ import { Prisma } from "@prisma/client";
 
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import { HttpError } from "../../shared/http/http-error";
-import { filters, pagination, uuid, type PurchaseQuery } from "./purchases.query";
+import { filters, pagination, text, uuid, type PurchaseQuery } from "./purchases.query";
 import { receiptDocumentInclude } from "./receipt-document";
 import { purchaseAmount } from "./purchases.input";
 
@@ -24,12 +24,35 @@ const orderInclude = {
   purchaseReceipts: { orderBy: [{ receivedAt: "asc" }, { id: "asc" }], include: receiptInclude },
 } satisfies Prisma.PurchaseOrderInclude;
 
-function orderResult(row: Prisma.PurchaseOrderGetPayload<{ include: typeof orderInclude }>) {
+const orderSummarySelect = {
+  id: true, poCode: true, supplierId: true, status: true, orderDate: true, expectedDeliveryDate: true,
+  supplier: { select: { id: true, name: true } },
+  purchaseOrderItems: { select: {
+    orderedQty: true, receivedQty: true, unitPrice: true,
+    purchaseQty: true, purchasePrice: true, extraQty: true, extraPrice: true,
+  } },
+  purchaseReceipts: { select: { status: true, totalAmount: true, paidAmount: true } },
+} satisfies Prisma.PurchaseOrderSelect;
+
+type OrderTotalsSource = Pick<Prisma.PurchaseOrderGetPayload<{ select: typeof orderSummarySelect }>, "purchaseOrderItems" | "purchaseReceipts">;
+
+function orderTotals(row: OrderTotalsSource) {
   // Cancelled deliveries stay visible in history but do not contribute to payment totals.
   const receipts = row.purchaseReceipts.filter((receipt) => receipt.status === "RECEIVED");
   const sum = (field: "totalAmount" | "paidAmount") => receipts.reduce((total, receipt) => total.plus(receipt[field]), new Prisma.Decimal(0));
   const totalReceivedAmount = sum("totalAmount");
   const paidAmount = sum("paidAmount");
+  return {
+    orderedQty: row.purchaseOrderItems.reduce((sum, item) => sum + item.orderedQty, 0),
+    receivedQty: row.purchaseOrderItems.reduce((sum, item) => sum + item.receivedQty, 0),
+    orderedAmount: row.purchaseOrderItems.reduce((sum, item) => sum.plus(purchaseAmount(item, item.orderedQty, item.unitPrice)), new Prisma.Decimal(0)).toFixed(2),
+    receivedAmount: totalReceivedAmount.toFixed(2),
+    paidAmount: paidAmount.toFixed(2),
+    debtAmount: totalReceivedAmount.minus(paidAmount).toFixed(2),
+  };
+}
+
+function orderResult(row: Prisma.PurchaseOrderGetPayload<{ include: typeof orderInclude }>) {
   return {
     ...row,
     purchaseOrderItems: row.purchaseOrderItems.map((item) => ({
@@ -38,14 +61,7 @@ function orderResult(row: Prisma.PurchaseOrderGetPayload<{ include: typeof order
       remainingQty: Math.max(0, item.orderedQty - item.receivedQty),
     })),
     purchaseReceipts: row.purchaseReceipts.map(receiptResult),
-    totals: {
-      orderedQty: row.purchaseOrderItems.reduce((sum, item) => sum + item.orderedQty, 0),
-      receivedQty: row.purchaseOrderItems.reduce((sum, item) => sum + item.receivedQty, 0),
-      orderedAmount: row.purchaseOrderItems.reduce((sum, item) => sum.plus(purchaseAmount(item, item.orderedQty, item.unitPrice)), new Prisma.Decimal(0)).toFixed(2),
-      receivedAmount: totalReceivedAmount.toFixed(2),
-      paidAmount: paidAmount.toFixed(2),
-      debtAmount: totalReceivedAmount.minus(paidAmount).toFixed(2),
-    },
+    totals: orderTotals(row),
   };
 }
 
@@ -56,6 +72,8 @@ function receiptResult<T extends { totalAmount: Prisma.Decimal; paidAmount: Pris
 export class PurchasesService {
   async listOrders(businessId: string, query: PurchaseQuery) {
     const f = filters(query, ORDER_STATUSES);
+    const view = text(query.view, "view");
+    if (view !== undefined && view !== "summary") throw new HttpError(400, "Invalid order list view.");
     const where: Prisma.PurchaseOrderWhereInput = {
       businessId, supplierId: f.supplierId, status: f.status, orderDate: f.dateRange,
       ...(f.ids ? { id: { in: f.ids } } : {}),
@@ -66,6 +84,21 @@ export class PurchasesService {
       ] } : {}),
     };
     // Newest first: within a day the order created last comes first. Rows from before the creation time was kept sort last.
+    if (view === "summary") {
+      const [rows, total] = await prisma.$transaction([
+        prisma.purchaseOrder.findMany({
+          where, select: orderSummarySelect, relationLoadStrategy: "join",
+          orderBy: [{ orderDate: "desc" }, { createdAt: { sort: "desc", nulls: "last" } }, { id: "desc" }], skip: f.skip, take: f.pageSize,
+        }),
+        prisma.purchaseOrder.count({ where }),
+      ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+      return {
+        items: rows.map(({ purchaseOrderItems, purchaseReceipts, ...row }) => ({
+          ...row, totals: orderTotals({ purchaseOrderItems, purchaseReceipts }),
+        })),
+        pagination: pagination(f.page, f.pageSize, total),
+      };
+    }
     const [rows, total] = await prisma.$transaction([
       prisma.purchaseOrder.findMany({ where, include: orderInclude, orderBy: [{ orderDate: "desc" }, { createdAt: { sort: "desc", nulls: "last" } }, { id: "desc" }], skip: f.skip, take: f.pageSize }),
       prisma.purchaseOrder.count({ where }),

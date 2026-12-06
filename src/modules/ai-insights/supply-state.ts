@@ -3,6 +3,7 @@ import { detectLowStock } from "./rules/low-stock";
 import { detectStockoutRisk } from "./rules/stockout-risk";
 import { suggestReplenishment, unsellableLotUnits, type ReplenishmentSuggestion } from "../ai-forecast/replenishment";
 import { addDays } from "./snapshot/build-snapshot";
+import { buildStockProjection, type StockProjection } from "./stock-projection";
 import type { Finding, IncomingSupply, InsightSettings, Severity, VariantSnapshot } from "./types";
 
 /**
@@ -32,6 +33,8 @@ export interface SupplyEvaluation {
   incoming: IncomingSupply[];
   onOrder: number;
   hasOverdueOrder: boolean;
+  /** The stock over the next days; null without a forecast or sales average to walk with. */
+  projection: StockProjection | null;
 }
 
 /** Sales-based facts a live stock check does not read; they come from the stored alert instead. */
@@ -88,5 +91,6 @@ export function evaluateSupply(
     stockAvailable: v.stockAvailable, sellableStock, incoming,
     onOrder: incoming.reduce((sum, po) => sum + po.qty, 0),
     hasOverdueOrder: incoming.some((po) => po.overdue),
+    projection: buildStockProjection(v, today, suggestion),
   };
 }

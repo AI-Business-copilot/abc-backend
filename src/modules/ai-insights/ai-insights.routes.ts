@@ -10,6 +10,7 @@ import { createPlan, deletePlan, saveInsightSettings, settingsScreen, updatePlan
 import { replenishmentService } from "../ai-forecast/replenishment.service";
 import { forecastHistory } from "../ai-forecast/forecast-history.service";
 import { inventoryOutlook } from "./inventory-outlook.service";
+import { deleteSkuThreshold, listSkuThresholds, saveSkuThreshold, searchSkuVariants, skuThresholdOf } from "./sku-expiry-thresholds";
 
 const router = Router();
 router.use(requireSupabaseIdentity, requireBusinessScope);
@@ -69,6 +70,33 @@ router.post("/run", requirePermission("ai_insights.manage"), async (_req, res) =
   res.json(await aiInsightsService.run(businessId(res.locals), "MANUAL", String(res.locals.userId)));
 });
 
+// Expiry thresholds a SKU sets for itself; they are applied from the next analysis.
+const variantParam = (value: unknown) => {
+  if (typeof value !== "string" || !UUID.test(value)) throw new HttpError(400, "Mã sản phẩm không hợp lệ.");
+  return value;
+};
+
+router.get("/expiry-thresholds", requirePermission("analytics.read"), async (_req, res) => {
+  res.json(await listSkuThresholds(businessId(res.locals)));
+});
+
+router.get("/expiry-thresholds/variants", requirePermission("analytics.read"), async (req, res) => {
+  res.json({ items: await searchSkuVariants(businessId(res.locals), typeof req.query.search === "string" ? req.query.search : "") });
+});
+
+router.get("/expiry-thresholds/:variantId", requirePermission("analytics.read"), async (req, res) => {
+  res.json(await skuThresholdOf(businessId(res.locals), variantParam(req.params.variantId)));
+});
+
+router.put("/expiry-thresholds/:variantId", requirePermission("ai_insights.manage"), async (req, res) => {
+  res.json(await saveSkuThreshold(businessId(res.locals), String(res.locals.userId), variantParam(req.params.variantId), req.body));
+});
+
+router.delete("/expiry-thresholds/:variantId", requirePermission("ai_insights.manage"), async (req, res) => {
+  await deleteSkuThreshold(businessId(res.locals), variantParam(req.params.variantId));
+  res.status(204).end();
+});
+
 router.get("/replenishment", requirePermission("analytics.read"), async (req, res) => {
   res.json(await replenishmentService.list(businessId(res.locals), req.query));
 });
@@ -105,6 +133,14 @@ router.get("/forecasts/:variantId/history", requirePermission("analytics.read"),
 
 router.get("/", requirePermission("analytics.read"), async (req, res) => {
   res.json(await aiInsightsService.list(businessId(res.locals), req.query));
+});
+
+router.get("/:id/sales-history", requirePermission("analytics.read"), async (req, res) => {
+  res.json(await aiInsightsService.salesHistory(businessId(res.locals), String(req.params.id)));
+});
+
+router.get("/:id/stock-projection", requirePermission("analytics.read"), async (req, res) => {
+  res.json(await aiInsightsService.stockProjection(businessId(res.locals), String(req.params.id)));
 });
 
 router.get("/:id", requirePermission("analytics.read"), async (req, res) => {

@@ -8,6 +8,10 @@ import { loadPromotionContext } from "../ai-forecast/forecast-context";
 import { aiInsightsService } from "../ai-insights/ai-insights.service";
 import { addDays, buildSnapshot, businessToday } from "../ai-insights/snapshot/build-snapshot";
 import { SimulationDecimal, analyzeComparison } from "./profit-simulation-analysis";
+import { buildLotScenarios, markDayOf, segmentRates, startDays, type DiscountLevel } from "./lot-simulation";
+import { hasOverride, mergeExpiry } from "../ai-insights/expiry-thresholds";
+import { loadExpiryOverrides } from "../ai-insights/sku-expiry-thresholds";
+import { loadInsightSettings } from "../ai-insights/settings-store";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const RECENT_DAYS = 28;
@@ -293,13 +297,8 @@ export async function simulateProfit(businessId: string, body: unknown) {
 export const PRICE_RESPONSE_DISCOUNTS = [0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5];
 const round1 = (value: number) => Math.round(value * 10) / 10;
 
-/**
- * How many units this SKU is expected to sell over the next `days` days at each discount.
- * Needs a fresh forecast run (so that yesterday's sales are in the metrics) and the v2 forecast service.
- */
-export async function getPriceResponse(businessId: string, query: Record<string, unknown>) {
-  const id = variantId(query.variantId);
-  const days = horizon(Number(query.days));
+/** What a price-response request needs: the fresh forecast checks done and the product read once. Null reason means it is ready. */
+async function priceContext(businessId: string, id: string) {
   const today = await businessToday();
   const [latest, forecast] = await Promise.all([
     prisma.aiInsightRun.findFirst({ where: { businessId }, orderBy: [{ startedAt: "desc" }, { id: "desc" }],
@@ -308,21 +307,127 @@ export async function getPriceResponse(businessId: string, query: Record<string,
       select: { runId: true, asOf: true, status: true, model: true, confidence: true, result: true, updatedAt: true } }),
   ]);
   const ready = simulationForecast(today, latest, forecast);
-  if (ready.status !== "READY") return { status: "UNAVAILABLE" as const, reason: ready.reason };
+  if (ready.status !== "READY") return { ok: false as const, reason: ready.reason };
 
   const snapshot = await buildSnapshot(businessId, today, { variantId: id });
   const variant = snapshot.variants[0];
   if (!variant) throw new HttpError(404, "Không tìm thấy SKU trong cửa hàng.");
   const [settings, promotions] = await Promise.all([aiInsightsService.getSettings(businessId), loadPromotionContext(businessId, snapshot.asOf)]);
   const payload = toV2Variant(variant, snapshot.asOf, settings, promotions);
-  const answer = await fetchPriceResponse(payload, snapshot.asOf, days, PRICE_RESPONSE_DISCOUNTS);
-  if (answer.status !== "OK") return { status: "UNAVAILABLE" as const, reason: "Chưa đủ dữ liệu bán ổn định để ước lượng theo mức giảm giá." };
+  return { ok: true as const, today, asOf: snapshot.asOf, payload, variant };
+}
+
+const NO_PRICE_RESPONSE = "Chưa đủ dữ liệu bán ổn định để ước lượng theo mức giảm giá.";
+
+/**
+ * How many units this SKU is expected to sell over the next `days` days at each discount.
+ * Needs a fresh forecast run (so that yesterday's sales are in the metrics) and the v2 forecast service.
+ */
+export async function getPriceResponse(businessId: string, query: Record<string, unknown>) {
+  const id = variantId(query.variantId);
+  const days = horizon(Number(query.days));
+  const context = await priceContext(businessId, id);
+  if (!context.ok) return { status: "UNAVAILABLE" as const, reason: context.reason };
+  const answer = await fetchPriceResponse(context.payload, context.asOf, days, PRICE_RESPONSE_DISCOUNTS);
+  if (answer.status !== "OK") return { status: "UNAVAILABLE" as const, reason: NO_PRICE_RESPONSE };
   return {
-    status: "READY" as const, start: addDays(today, 1), days, model: answer.model, selectionReason: answer.selectionReason, clipped: answer.clipped,
-    plannedPromotion: payload.plan.slice(1, 1 + days).some((day) => day.discount > 0),
+    status: "READY" as const, start: addDays(context.today, 1), days, model: answer.model, selectionReason: answer.selectionReason, clipped: answer.clipped,
+    plannedPromotion: context.payload.plan.slice(1, 1 + days).some((day) => day.discount > 0),
     levels: answer.levels.map((level) => ({
       discountPercent: Math.round(level.discount * 100), units: round1(level.units), upliftPercent: Math.round(level.uplift * 100),
       low: round1(level.low), high: round1(level.high),
     })),
+  };
+}
+
+const daysBetween = (from: string, to: string) => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
+
+/**
+ * Selling one lot before it expires: the lot, and for each discount and start day how much of it is expected to sell
+ * at the full price, at the discount, or be left on the expiry day (low, expected and high cases). The numbers come
+ * from the same price-response model as the product simulation, replayed day by day over the lots that expire sooner.
+ * When the model cannot answer, the lot is still returned so the owner can work the numbers by hand.
+ */
+export async function getLotSimulation(businessId: string, query: Record<string, unknown>) {
+  const lotItemId = variantId(query.lotItemId);
+  const item = await prisma.productLotItem.findFirst({
+    where: { id: lotItemId, businessId },
+    select: {
+      variantId: true, expirationDate: true, status: true, lot: { select: { lotNumber: true } },
+      variant: { select: { sku: true, basePrice: true, costPrice: true, template: { select: { name: true, hasLotTracking: true } } } },
+    },
+  });
+  if (!item) throw new HttpError(404, "Không tìm thấy lô hàng trong cửa hàng.");
+  const today = await businessToday();
+  const expiryDay = item.expirationDate.toISOString().slice(0, 10);
+  const daysToExpiry = daysBetween(today, expiryDay);
+
+  const siblings = await prisma.productLotItem.findMany({
+    where: { businessId, variantId: item.variantId, expirationDate: { gte: new Date(`${today}T00:00:00.000Z`) }, status: { notIn: ["QUARANTINED", "SCRAPPED"] } },
+    select: { id: true, expirationDate: true, lot: { select: { lotNumber: true } }, inventoryBalances: { select: { quantityOnHand: true, damagedQuantity: true } } },
+  });
+  const lots = siblings
+    .map((row) => ({
+      id: row.id, lotNumber: row.lot.lotNumber, expirationDate: row.expirationDate.toISOString().slice(0, 10),
+      quantity: row.inventoryBalances.reduce((sum, balance) => sum + Math.max(0, balance.quantityOnHand - balance.damagedQuantity), 0),
+    }))
+    .filter((row) => row.quantity > 0);
+  const target = lots.find((row) => row.id === lotItemId);
+  // The handling mark is the shop's setting, or the SKU's own: the day the lot has `clearanceDays` left.
+  const [settings, overrides] = await Promise.all([loadInsightSettings(businessId), loadExpiryOverrides(businessId, [item.variantId])]);
+  const own = overrides.get(item.variantId);
+  const thresholds = { ...mergeExpiry(settings.expiry, own), custom: hasOverride(own) };
+  const markDay = markDayOf(daysToExpiry, thresholds.clearanceDays);
+  const lot = {
+    id: lotItemId, lotNumber: item.lot.lotNumber, expirationDate: expiryDay, daysToExpiry, quantity: target?.quantity ?? 0,
+    variantId: item.variantId, sku: item.variant.sku, productName: item.variant.template.name,
+    unitPrice: item.variant.basePrice.toFixed(2), unitCost: item.variant.costPrice.toFixed(2),
+    /** Lots of the same product that expire sooner and still hold stock; they are sold first. */
+    earlierLots: lots.filter((row) => row.expirationDate < expiryDay).sort((a, b) => a.expirationDate.localeCompare(b.expirationDate))
+      .map((row) => ({ lotNumber: row.lotNumber, expirationDate: row.expirationDate, quantity: row.quantity })),
+  };
+  const phases = {
+    thresholds,
+    /** The last day of the promotion phase, as a day count from tomorrow and as a date; below 1 the lot is already past the mark. */
+    markDay, markDate: addDays(expiryDay, -thresholds.clearanceDays),
+  };
+  const unavailable = (reason: string) => ({ status: "UNAVAILABLE" as const, reason, today, lot, ...phases });
+  if (!item.variant.template.hasLotTracking) return unavailable("Sản phẩm này không theo dõi lô.");
+  if (daysToExpiry < 1) return unavailable("Lô đã hết hạn hoặc hết hạn trong hôm nay, không còn thời gian để khuyến mãi.");
+  if (!target) return unavailable("Lô này không còn hàng có thể bán.");
+
+  const context = await priceContext(businessId, item.variantId);
+  if (!context.ok) return unavailable(context.reason);
+  let answers;
+  try {
+    answers = await Promise.all(([7, 14, 28] as const).map((days) => fetchPriceResponse(context.payload, context.asOf, days, PRICE_RESPONSE_DISCOUNTS)));
+  } catch (error) {
+    if (error instanceof HttpError) return unavailable(error.message);
+    throw error;
+  }
+  if (answers.some((answer) => answer.status !== "OK")) return unavailable(NO_PRICE_RESPONSE);
+  const [a7, a14, a28] = answers as Array<Extract<(typeof answers)[number], { status: "OK" }>>;
+  const unitsAt = (which: "units" | "low" | "high", index: number) => segmentRates({ d7: a7.levels[index][which], d14: a14.levels[index][which], d28: a28.levels[index][which] });
+  const baseline = unitsAt("units", 0);
+  const levels: DiscountLevel[] = a28.levels.slice(1).map((level, offset) => ({
+    discountPercent: Math.round(level.discount * 100), mid: unitsAt("units", offset + 1), low: unitsAt("low", offset + 1), high: unitsAt("high", offset + 1),
+  }));
+  const sim = buildLotScenarios({
+    daysToExpiry, targetId: lotItemId, baseline, levels, discountDays: thresholds.discountDays, clearanceDays: thresholds.clearanceDays,
+    lots: lots.map((row) => ({ id: row.id, quantity: row.quantity, expiresInDays: daysBetween(today, row.expirationDate) })),
+  });
+  // Without a model that lifts sales as the price falls, the numbers only show what the discount costs.
+  const responsive = a28.model !== "MEAN_28" && a28.levels[a28.levels.length - 1].uplift > 0;
+  return {
+    status: "READY" as const, today, lot, responsive, ...phases,
+    model: { name: a28.model, selectionReason: a28.selectionReason, clipped: a28.clipped },
+    baselinePerDay: round1(baseline[0] * 10) / 10,
+    /** Selling normally to the expiry day: what happens if nothing is done. */
+    baseline: sim.baseline,
+    /** Selling normally to the handling mark, with nothing done in the promotion phase; null when the lot is already past the mark. */
+    noPromotion: sim.noPromotion,
+    /** Each discount to the handling mark. What is left at the mark goes to the second phase. */
+    scenarios: sim.scenarios,
+    startDays: startDays(daysToExpiry, thresholds.discountDays, thresholds.clearanceDays).map((start) => ({ startDay: start, date: addDays(today, start), windowDays: markDay - start + 1 })),
   };
 }

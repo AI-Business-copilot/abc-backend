@@ -20,6 +20,7 @@ import { LotStatusService } from "./lot-status.service";
 import { ScrapImageService, type ScrapImageDto } from "./scrap-image.service";
 import {
   assertOwner,
+  assertScrapTaskHolder,
   assertStaff,
   assertUuid,
   assertVariantNotLockedForAudit,
@@ -246,6 +247,9 @@ export class ScrapService {
     if (!lotItem) {
       throw new HttpError(404, "Lot item not found");
     }
+    // The Owner may have handed this lot to one employee, who then files the order. A lot nobody
+    // was given stays open to every employee, as before.
+    assertScrapTaskHolder(actor, lotItem.scrapAssignedToUserId);
     if (lotItem.variant.isLockedForAudit) {
       throw new HttpError(409, "This SKU is locked for a stock audit. Finish the count before scrapping its stock.");
     }
@@ -390,6 +394,11 @@ export class ScrapService {
                 quarantinedAt: new Date(),
                 quarantinedBy: actor.userId,
                 quarantineNote: `Tự động cách ly khi tạo phiếu hủy ${order.scrapCode}`,
+                // The task is done: the order exists, so the lot is no longer reserved for the
+                // employee it was handed to.
+                scrapAssignedToUserId: null,
+                scrapAssignedBy: null,
+                scrapAssignedAt: null,
               },
             });
 

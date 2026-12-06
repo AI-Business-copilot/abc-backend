@@ -4,7 +4,7 @@ import { HttpError } from "../../shared/http/http-error";
 export type NotificationScope = { businessId: string; userId: string; permissions: string[] };
 export type Notification = {
   id: string;
-  type: "LOT_EXPIRY" | "SCRAP_PENDING" | "AUDIT_ASSIGNED";
+  type: "LOT_EXPIRY" | "SCRAP_PENDING" | "AUDIT_ASSIGNED" | "SCRAP_ASSIGNED";
   title: string;
   message: string;
   href: string;
@@ -20,7 +20,7 @@ export async function activeNotifications(scope: NotificationScope, now = new Da
     timeZone: "Asia/Ho_Chi_Minh", year: "numeric", month: "2-digit", day: "2-digit",
   }).format(now) + "T00:00:00Z");
   const cutoff = new Date(today.getTime() + 60 * 86400000);
-  const [lots, scraps, tasks] = await Promise.all([
+  const [lots, scraps, tasks, scrapTasks] = await Promise.all([
     can("inventory.read") && can("inventory.lot.read") ? prisma.productLotItem.findMany({
       where: { businessId, status: { in: ["HEALTHY", "WARNING", "UNUSABLE"] },
         expirationDate: { lte: cutoff }, inventoryBalances: { some: { businessId, quantityOnHand: { gt: 0 } } } },
@@ -33,6 +33,16 @@ export async function activeNotifications(scope: NotificationScope, now = new Da
     can("inventory.read") && can("inventory.audit.count") ? prisma.stockAuditItem.findMany({
       where: { assignedToUserId: userId, itemStatus: "IN_PROGRESS", audit: { businessId, status: "IN_PROGRESS" } },
       select: { id: true, auditId: true, rejectedAt: true, audit: { select: { countStartAt: true } }, variant: { select: { sku: true } } },
+    }) : [],
+    // F08: the Owner handed this employee an expired lot, so the lot waits for their scrap order.
+    can("inventory.read") && can("inventory.lot.read") ? prisma.productLotItem.findMany({
+      where: { businessId, scrapAssignedToUserId: userId },
+      select: {
+        id: true,
+        scrapAssignedAt: true,
+        lot: { select: { lotNumber: true } },
+        variant: { select: { sku: true, template: { select: { name: true } } } },
+      },
     }) : [],
   ]);
   const notifications: Notification[] = [];
@@ -66,6 +76,12 @@ export async function activeNotifications(scope: NotificationScope, now = new Da
       occurredAt: occurredAt.toISOString(),
     });
   }
+  for (const task of scrapTasks) notifications.push({
+    id: `scrap-task:${task.id}`, type: "SCRAP_ASSIGNED", title: "Bạn có lô hàng cần lập phiếu hủy",
+    message: `${task.variant.template?.name ?? task.variant.sku} (${task.variant.sku}), lô ${task.lot.lotNumber} đã hết hạn và đang chờ bạn lập phiếu hủy.`,
+    href: "/inventory/lots",
+    occurredAt: (task.scrapAssignedAt ?? new Date(0)).toISOString(),
+  });
   return notifications.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt) || a.id.localeCompare(b.id));
 }
 

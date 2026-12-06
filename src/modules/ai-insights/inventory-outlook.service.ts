@@ -28,11 +28,12 @@ type RunSource = { id: string; dataAsOf: Date; finishedAt: Date | null };
 type Warning = { code: string; message: string; count?: number };
 
 const metricKeys = [
-  "stockAvailable", "avgDaily30", "leadTimeDays", "safetyStockQty", "reorderPoint",
+  "stockAvailable", "avgDaily30", "leadTimeDays", "safetyStockQty", "safetyStock", "reorderPoint",
   "shortfallToReorderPoint", "daysOfCover", "sold30", "sold60", "daysWithoutSale",
   "neverSold", "ageDays", "periodDays", "recentUnits", "previousUnits", "dropPct",
   "thresholdDays", "targetDays", "excessQty", "lotNumber", "expirationDate", "daysToExpiry",
-  "lotQuantity", "alertDaysBefore", "projectedSellableQty", "atRiskQty", "lotStatus",
+  "lotQuantity", "stage", "customThresholds", "projectedSellableQty", "atRiskQty", "lotStatus",
+  "noSaleDays", "maxUnitsInWindow", "mediumPct", "highPct",
   "possibleStockoutBias", "rateSource", "stockoutInDays", "stockoutDate", "restockInDays",
   "gapDays", "slackDays", "model", "confidence", "onOrderQty", "dailyRate", "restockSource",
   "leadTimeSource", "lostUnits", "worstCaseOnly",
@@ -42,6 +43,9 @@ const detailKeys = [
   "leadTimeSource", "reviewPeriodDays", "protectionDays", "safetyStock", "safetyStockSource",
   "stockAvailable", "unsellableLotUnits", "sellableStock", "onOrder", "position",
   "reorderPoint", "target", "rawNeed", "minOrderQty", "orderMultiple", "noSupplier", "slackDays",
+  "safetyAuto", "safetyDemandPart", "safetyLeadTimePart", "safetyManualMin", "safetyUsedManual", "safetyWindowDays",
+  "safetyMethod", "serviceLevelPct", "baseServiceLevelPct", "importance", "leadTimeMeasured", "leadTimeSpreadDays",
+  "leadTimeReceipts", "landsInDays", "stockWhenLands", "landingInPeriod", "demandAfterLanding",
 ] as const;
 
 function safeFields(value: Prisma.JsonValue, keys: readonly string[]) {

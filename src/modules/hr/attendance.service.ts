@@ -374,7 +374,8 @@ export class AttendanceService {
   }
 
   // === Import Excel ===
-  private async readImportSheet(file: Express.Multer.File) {
+  private async readImportSheet(file: Express.Multer.File, kind: ImportKind = "shifts") {
+    const noun = { shifts: "ca lam viec", holidays: "ngay le", schedules: "lich lam viec" }[kind];
     const workbook = new ExcelJS.Workbook();
     try {
       await workbook.xlsx.load(file.buffer as unknown as Parameters<typeof workbook.xlsx.load>[0]);
@@ -382,8 +383,8 @@ export class AttendanceService {
       throw new HttpError(400, "Khong doc duoc file. Hay dung mau Excel .xlsx.");
     }
     const sheet = workbook.worksheets[0];
-    if (!sheet || sheet.rowCount < 2) throw new HttpError(400, "File can co tieu de o dong dau va it nhat mot dong du lieu.");
-    if (sheet.rowCount > 1001) throw new HttpError(400, "Moi file toi da 1000 dong du lieu.");
+    if (!sheet || sheet.rowCount < 2) throw new HttpError(400, `File can co tieu de o dong dau va it nhat mot ${noun}.`);
+    if (sheet.rowCount > 1001) throw new HttpError(400, `Moi file toi da 1000 ${noun}.`);
     const headers = Array.from(
       { length: Math.max(sheet.columnCount, 8) },
       (_, index) => normalize(cellText(sheet.getRow(1), index + 1)),

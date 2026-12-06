@@ -3,6 +3,7 @@ import type { Request, Response } from "express";
 import { inventoryService, auditService } from "./inventory.service";
 import { LotService } from "./services/lot.service";
 import { ScrapService } from "./services/scrap.service";
+import { scrapTaskService } from "./services/scrap-task.service";
 import { ScrapImageService } from "./services/scrap-image.service";
 import { AuditImageService } from "./services/audit-image.service";
 import { LotStatusService } from "./services/lot-status.service";
@@ -160,6 +161,8 @@ export class InventoryController {
         search: String(req.query.search || ""),
         categoryId: String(req.query.categoryId || ""),
         limit: Number(req.query.limit) || 20,
+        includeCategories: req.query.includeCategories !== "false",
+        pricedOnly: req.query.pricedOnly === "true",
       });
       return res.json(result);
     } catch (err: any) {
@@ -587,6 +590,9 @@ export class InventoryController {
   async getExpiringLots(req: Request, res: Response) {
     try {
       const businessId = String(res.locals.businessId || "");
+      // `scope=all` asks for every lot of the shop, including the ones another employee has
+      // taken. The alerts screen uses it, because it is a heads-up list and not a work queue.
+      const scopeAll = String(req.query.scope || "") === "all";
       const focus = String(req.query.focus || "");
       const result = await lotService.getExpiringLots(businessId, {
         status: (String(req.query.status || "").toUpperCase() as any) || undefined,
@@ -597,6 +603,8 @@ export class InventoryController {
         focusLotItemId: UUID_PATTERN.test(focus) ? focus : undefined,
         skip: Math.max(0, Number(req.query.skip) || 0),
         take: Math.min(100, Math.max(1, Number(req.query.take) || 20)),
+        // Without an actor the list is not narrowed down.
+        actor: scopeAll ? undefined : actorOf(res),
       });
       return res.json(result);
     } catch (err: any) {
@@ -706,6 +714,37 @@ export class InventoryController {
         businessId,
         String(req.params.itemId),
         req.body ?? {},
+      );
+      return res.json(result);
+    } catch (err: any) {
+      return fail(res, err);
+    }
+  }
+
+  /** Owner only: hands an expired lot to one employee, who then files the scrap order. */
+  async assignScrapTask(req: Request, res: Response) {
+    try {
+      const businessId = String(res.locals.businessId || "");
+      const result = await scrapTaskService.assignScrapTask(
+        businessId,
+        actorOf(res),
+        // The lot item is named by the path; the body only carries who it is given to.
+        { ...(req.body ?? {}), lotItemId: String(req.params.itemId) },
+      );
+      return res.json(result);
+    } catch (err: any) {
+      return fail(res, err);
+    }
+  }
+
+  /** Owner only: takes the task back, so any employee may file the order again. */
+  async unassignScrapTask(req: Request, res: Response) {
+    try {
+      const businessId = String(res.locals.businessId || "");
+      const result = await scrapTaskService.unassignScrapTask(
+        businessId,
+        actorOf(res),
+        String(req.params.itemId),
       );
       return res.json(result);
     } catch (err: any) {

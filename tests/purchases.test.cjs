@@ -7,10 +7,11 @@ const { filters, uuid } = require("../src/modules/purchases/purchases.query.ts")
 const calls = [];
 let order;
 let receipt;
+let orders;
 const db = {
   purchaseOrder: {
     findFirst: async (args) => { calls.push(["order", args]); return order; },
-    findMany: async (args) => { calls.push(["orders", args]); return []; },
+    findMany: async (args) => { calls.push(["orders", args]); return orders; },
     count: async (args) => { calls.push(["orderCount", args]); return 0; },
   },
   purchaseReceipt: {
@@ -33,7 +34,7 @@ const service = new PurchasesService();
 const id = "11111111-1111-4111-8111-111111111111";
 const businessId = "22222222-2222-4222-8222-222222222222";
 const money = (value) => new Prisma.Decimal(value);
-beforeEach(() => { calls.length = 0; order = undefined; receipt = undefined; });
+beforeEach(() => { calls.length = 0; order = undefined; receipt = undefined; orders = []; });
 
 test("rejects invalid paging, UUID, status and dates before querying", () => {
   for (const query of [
@@ -90,6 +91,35 @@ test("PO totals preserve decimals, partial receipts and cancelled history", asyn
   assert.equal(result.purchaseOrderItems[0].remainingQty, 6);
   assert.equal(result.purchaseReceipts.length, 3);
   assert.deepEqual(calls[0][1].where, { id, businessId });
+});
+
+test("summary lists retain exact package/loose totals and exclude cancelled receipts without detail payloads", async () => {
+  order = {
+    id, poCode: 'PO-SUMMARY', supplier: { id, name: 'Supplier' },
+    purchaseOrderItems: [
+      { orderedQty: 17, receivedQty: 7, unitPrice: money('14.29'), purchaseQty: 2, purchasePrice: money(100), extraQty: 3, extraPrice: money('14.29') },
+      { orderedQty: 3, receivedQty: 1, unitPrice: money('0.10') },
+    ],
+    purchaseReceipts: [
+      { status: 'RECEIVED', totalAmount: money('100.10'), paidAmount: money('40.05') },
+      { status: 'CANCELLED', totalAmount: money(999), paidAmount: money(999) },
+    ],
+  };
+  orders = [order];
+  const summary = await service.listOrders(businessId, { view: 'summary', page: '2', pageSize: '5', supplierId: id, search: 'SKU' });
+  const full = await service.getOrder(businessId, id);
+  assert.deepEqual(summary.items[0].totals, full.totals);
+  assert.equal(summary.items[0].totals.orderedAmount, '243.17');
+  assert.equal(summary.items[0].totals.debtAmount, '60.05');
+  assert.equal('purchaseOrderItems' in summary.items[0], false);
+  assert.equal('purchaseReceipts' in summary.items[0], false);
+  assert.equal(calls[0][1].where.businessId, businessId);
+  assert.equal(calls[0][1].where.supplierId, id);
+  assert.deepEqual(calls[0][1].where, calls[1][1].where);
+  assert.equal(calls[0][1].skip, 5);
+  assert.equal(calls[0][1].take, 5);
+  assert.equal(calls[0][1].select.purchaseOrderItems.select.variant, undefined);
+  await assert.rejects(service.listOrders(businessId, { view: 'invalid' }), error => error.statusCode === 400);
 });
 
 test("PO and receipt reads return exact purchase totals rather than rounded base-price products", async () => {
