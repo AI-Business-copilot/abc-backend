@@ -69,6 +69,17 @@ export interface LotSnapshot {
   quantity: number;
   alertDaysBefore: number;
   status: string;
+  /**
+   * Near-expiry return terms the lot was bought on: true, the supplier takes what is left at the handling mark back and
+   * refunds `refundPct`% of its cost; false or null (never stated), it is quarantined and written off. Optional so
+   * hand-built snapshots can leave it out (read as null).
+   */
+  returnable?: boolean | null;
+  refundPct?: number | null;
+  /** Where the terms come from (the receipt line, the supplier's catalog, or nowhere), the supplier, and the receipt to state them on. */
+  returnSource?: "RECEIPT" | "CATALOG" | "NONE";
+  supplierName?: string | null;
+  receiptId?: string | null;
 }
 
 export interface VariantSnapshot {

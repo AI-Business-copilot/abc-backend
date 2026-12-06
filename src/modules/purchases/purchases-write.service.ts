@@ -11,6 +11,7 @@ import { recordSupplierPayment } from "./purchases-payments.service";
 import { actor, atomic, supplierInBusiness, changeDebt } from "./purchases-transaction";
 import { orderFingerprint } from "./purchases-fingerprint";
 import { receiptDocumentInclude, receiptDocumentSnapshot } from "./receipt-document";
+import { catalogReturnTerms, parseReturnTerms, termsOrCatalog } from "./return-terms";
 
 export class PurchasesWriteService {
   async createSupplier(businessId: string, value: unknown) {
@@ -75,6 +76,9 @@ export class PurchasesWriteService {
         include: { template: { select: { hasLotTracking: true } } },
       });
       const variantMap = new Map(variants.map((variant) => [variant.id, variant]));
+      // A lot line keeps the near-expiry return terms it was bought on: what the line states, else the supplier's catalog.
+      const catalogTerms = await catalogReturnTerms(tx, businessId, order.supplierId,
+        input.items.filter((line) => line.returnTerms === undefined).map((line) => poItems.get(line.poItemId)!.variantId));
       const receipt = await tx.purchaseReceipt.create({ data: {
         businessId, poId: id, supplierId: order.supplierId, createdBy, receiptCode: input.receiptCode,
         totalAmount: input.totalAmount, paidAmount: input.paidAmount, status: "RECEIVED",
@@ -126,7 +130,10 @@ export class PurchasesWriteService {
           lotItemId = lotItem.id;
         } else if (line.lotNumber || line.expirationDate || line.manufacturingDate) {
           throw new HttpError(400, "SKU does not use lot tracking.");
+        } else if (line.returnTerms) {
+          throw new HttpError(400, "Điều kiện đổi trả cận date chỉ áp dụng cho sản phẩm theo dõi lô.");
         }
+        const terms = lotItemId ? termsOrCatalog(line.returnTerms, catalogTerms.get(variant.id)) : null;
         const total = await tx.inventoryBalance.aggregate({ where: { businessId, variantId: variant.id }, _sum: { quantityOnHand: true } });
         const onHand = total._sum.quantityOnHand ?? 0;
         if (onHand + line.receivedQty > 2_147_483_647) throw new HttpError(400, "Inventory quantity exceeds supported range.");
@@ -146,7 +153,8 @@ export class PurchasesWriteService {
           await tx.inventoryBalance.create({ data: { businessId, variantId: variant.id, lotItemId, quantityOnHand: line.receivedQty } });
         }
         await tx.purchaseReceiptItem.create({ data: { receiptId: receipt.id, poItemId: item.id, variantId: variant.id, lotItemId, receivedQty: line.receivedQty, actualCost: line.actualCost,
-          purchaseUnit: line.purchaseUnit, purchaseQty: line.purchaseQty, unitsPerPurchase: line.unitsPerPurchase, purchasePrice: line.purchasePrice, purchaseGroup: line.purchaseGroup } });
+          purchaseUnit: line.purchaseUnit, purchaseQty: line.purchaseQty, unitsPerPurchase: line.unitsPerPurchase, purchasePrice: line.purchasePrice, purchaseGroup: line.purchaseGroup,
+          ...(terms ?? {}) } });
         await tx.inventoryLedger.create({ data: {
           businessId, variantId: variant.id, lotItemId, transactionType: "PURCHASE_RECEIPT",
           quantityChanged: line.receivedQty, balanceAfter: onHand + line.receivedQty,
@@ -166,6 +174,26 @@ export class PurchasesWriteService {
         data: { documentSnapshot: receiptDocumentSnapshot(document) },
         include: { purchaseReceiptItems: true },
       });
+    });
+  }
+
+  /**
+   * Changes the near-expiry return terms of one received lot line, for when they were agreed or renegotiated after the
+   * goods came in. Only the terms change: stock, cost and debt stay as they are.
+   */
+  async updateReturnTerms(businessId: string, receiptId: string, itemId: string, value: unknown) {
+    const id = uuid(receiptId, "receiptId");
+    const lineId = uuid(itemId, "receiptItemId");
+    const body = object(value);
+    if (Object.keys(body).some((key) => key !== "nearExpiryReturnable" && key !== "nearExpiryRefundPct")) throw new HttpError(400, "Invalid return terms fields.");
+    const terms = parseReturnTerms(body);
+    if (!terms) throw new HttpError(400, "Hãy chọn nhà cung cấp có nhận trả hàng cận date hay không.");
+    return atomic(async (tx) => {
+      const line = await tx.purchaseReceiptItem.findFirst({ where: { id: lineId, receiptId: id, receipt: { businessId } }, select: { id: true, lotItemId: true, receipt: { select: { status: true } } } });
+      if (!line) throw new HttpError(404, "Purchase receipt line not found.");
+      if (line.receipt.status !== "RECEIVED") throw new HttpError(409, "Only received documents can be changed.");
+      if (!line.lotItemId) throw new HttpError(400, "Điều kiện đổi trả cận date chỉ áp dụng cho dòng hàng theo lô.");
+      return tx.purchaseReceiptItem.update({ where: { id: line.id }, data: terms, select: { id: true, lotItemId: true, nearExpiryReturnable: true, nearExpiryRefundPct: true } });
     });
   }
 

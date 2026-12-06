@@ -367,6 +367,17 @@ export class ReplenishmentService {
     };
   }
 
+  /** The stock over the next days of a product, the same drawing as on an alert, for the screen of the suggestions. */
+  async stockProjection(businessId: string, variantId: string) {
+    const live = (await loadLiveSupply(businessId, [{ variantId }])).get(variantId);
+    return {
+      startDate: live?.today ?? null,
+      evaluatedAt: live?.evaluatedAt ?? null,
+      forecastAsOf: live?.forecastAsOf ?? null,
+      projection: live?.projection ?? null,
+    };
+  }
+
   /** Active suppliers that sell the product of a suggestion, so the owner can order from another one. */
   async suppliers(businessId: string, id: string) {
     const item = await prisma.aiReplenishmentItem.findFirst({ where: { id, businessId }, select: { variantId: true, supplierId: true } });

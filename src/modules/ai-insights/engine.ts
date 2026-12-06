@@ -52,6 +52,14 @@ export function mergeStockoutWithLowStock(stockout: Finding[], lowStock: Finding
   return { stockout: merged, lowStock: lowStock.filter((f) => !covered.has(f.variantId)) };
 }
 
+/**
+ * Without a forecast the stockout-risk rows are not recomputed, so the merge above cannot see them and would add a low-stock
+ * row beside the stockout row that is kept. A product that still has an open stockout-risk row is shown once, by that row.
+ */
+export function withoutLowStockCoveredBy<T extends Pick<Finding, "type" | "variantId">>(findings: T[], keptStockoutVariantIds: ReadonlySet<string>): T[] {
+  return findings.filter((finding) => finding.type !== "LOW_STOCK" || !keptStockoutVariantIds.has(finding.variantId));
+}
+
 /** Pure analysis step: no database access. Demand-based rules skip products that are too new to judge. */
 export function analyze(snapshot: Snapshot, settings: InsightSettings): AnalysisResult {
   const mature = { ...snapshot, variants: snapshot.variants.filter((v) => v.ageDays >= settings.minHistoryDays) };

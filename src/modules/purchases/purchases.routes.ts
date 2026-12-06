@@ -81,6 +81,9 @@ router.get("/suppliers/:id/debt-reconciliation", async (req: Request, res: Respo
 router.post("/suppliers/:id/debt-reconciliation", requirePermission("inventory.receive"), async (req: Request, res: Response) => {
   res.json(await purchasesLifecycleService.reconcileDebt(String(res.locals.businessId), req.identity!.id, String(req.params.id), req.body));
 });
+router.patch("/receipts/:id/items/:itemId/return-terms", requirePermission("inventory.receive"), async (req: Request, res: Response) => {
+  res.json(await purchasesWriteService.updateReturnTerms(String(res.locals.businessId), String(req.params.id), String(req.params.itemId), req.body));
+});
 router.patch("/receipts/:id/items", requirePermission("inventory.receive"), requirePermission("inventory.adjust"), async (req: Request, res: Response) => {
   res.json(await purchasesCorrectionService.correctReceipt(String(res.locals.businessId), req.identity!.id, String(req.params.id), req.body));
 });

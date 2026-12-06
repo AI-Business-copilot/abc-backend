@@ -8,7 +8,8 @@ import { loadPromotionContext } from "../ai-forecast/forecast-context";
 import { aiInsightsService } from "../ai-insights/ai-insights.service";
 import { addDays, buildSnapshot, businessToday } from "../ai-insights/snapshot/build-snapshot";
 import { SimulationDecimal, analyzeComparison } from "./profit-simulation-analysis";
-import { buildLotScenarios, markDayOf, segmentRates, startDays, type DiscountLevel } from "./lot-simulation";
+import { buildLotScenarios, markDayOf, moneyOf, pickRecommended, segmentRates, startDays, type DiscountLevel } from "./lot-simulation";
+import { lotReturnTerms } from "../purchases/lot-return-terms";
 import { hasOverride, mergeExpiry } from "../ai-insights/expiry-thresholds";
 import { loadExpiryOverrides } from "../ai-insights/sku-expiry-thresholds";
 import { loadInsightSettings } from "../ai-insights/settings-store";
@@ -343,10 +344,12 @@ export async function getPriceResponse(businessId: string, query: Record<string,
 const daysBetween = (from: string, to: string) => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
 
 /**
- * Selling one lot before it expires: the lot, and for each discount and start day how much of it is expected to sell
- * at the full price, at the discount, or be left on the expiry day (low, expected and high cases). The numbers come
- * from the same price-response model as the product simulation, replayed day by day over the lots that expire sooner.
- * When the model cannot answer, the lot is still returned so the owner can work the numbers by hand.
+ * Selling one lot before its handling mark: the lot, what happens to what is left at the mark (returned to the supplier
+ * on the terms it was bought on, or quarantined), and for keeping the price and for each discount and start day how
+ * much of it is expected to sell, be left at the mark, and what that comes to in money (low, expected and high cases).
+ * The numbers come from the same price-response model as the product simulation, replayed day by day over the lots
+ * that expire sooner. A lot at or past its mark gets only what handling it now comes to. When the model cannot answer,
+ * the lot is still returned.
  */
 export async function getLotSimulation(businessId: string, query: Record<string, unknown>) {
   const lotItemId = variantId(query.lotItemId);
@@ -358,6 +361,8 @@ export async function getLotSimulation(businessId: string, query: Record<string,
     },
   });
   if (!item) throw new HttpError(404, "Không tìm thấy lô hàng trong cửa hàng.");
+  // A variant whose product row is gone (broken data) cannot be priced or named.
+  if (!item.variant?.template) throw new HttpError(404, "Không tìm thấy sản phẩm của lô hàng này; hãy kiểm tra lại dữ liệu sản phẩm.");
   const today = await businessToday();
   const expiryDay = item.expirationDate.toISOString().slice(0, 10);
   const daysToExpiry = daysBetween(today, expiryDay);
@@ -386,15 +391,29 @@ export async function getLotSimulation(businessId: string, query: Record<string,
     earlierLots: lots.filter((row) => row.expirationDate < expiryDay).sort((a, b) => a.expirationDate.localeCompare(b.expirationDate))
       .map((row) => ({ lotNumber: row.lotNumber, expirationDate: row.expirationDate, quantity: row.quantity })),
   };
+  // What happens at the mark: the terms the lot was bought on. Not stated counts as not returnable.
+  const terms = await lotReturnTerms(businessId, lotItemId);
+  const returnable = terms.returnable === true;
+  const returnTerms = {
+    returnable: terms.returnable, refundPct: returnable ? terms.refundPct ?? 0 : null, source: terms.source,
+    supplierName: terms.supplier?.name ?? null, receiptId: terms.receipt?.id ?? null, receiptCode: terms.receipt?.code ?? null,
+  };
   const phases = {
     thresholds,
-    /** The last day of the promotion phase, as a day count from tomorrow and as a date; below 1 the lot is already past the mark. */
+    /** The last day the lot sells, as a day count from tomorrow and as a date; below 1 the lot is already at or past the mark. */
     markDay, markDate: addDays(expiryDay, -thresholds.clearanceDays),
+    returnTerms,
+    handling: returnable ? "RETURN" as const : "QUARANTINE" as const,
   };
+  const money = { price: Number(item.variant.basePrice), cost: Number(item.variant.costPrice), quantity: target?.quantity ?? 0, refundPct: returnTerms.refundPct };
   const unavailable = (reason: string) => ({ status: "UNAVAILABLE" as const, reason, today, lot, ...phases });
   if (!item.variant.template.hasLotTracking) return unavailable("Sản phẩm này không theo dõi lô.");
   if (daysToExpiry < 1) return unavailable("Lô đã hết hạn hoặc hết hạn trong hôm nay, không còn thời gian để khuyến mãi.");
   if (!target) return unavailable("Lô này không còn hàng có thể bán.");
+  // At or past the mark the lot no longer sells: only handling all of it now is left.
+  if (markDay < 1) {
+    return { status: "AT_MARK" as const, today, lot, ...phases, now: moneyOf({ fullPriceUnits: 0, discountedUnits: 0, leftover: target.quantity }, 0, money) };
+  }
 
   const context = await priceContext(businessId, item.variantId);
   if (!context.ok) return unavailable(context.reason);
@@ -413,7 +432,7 @@ export async function getLotSimulation(businessId: string, query: Record<string,
     discountPercent: Math.round(level.discount * 100), mid: unitsAt("units", offset + 1), low: unitsAt("low", offset + 1), high: unitsAt("high", offset + 1),
   }));
   const sim = buildLotScenarios({
-    daysToExpiry, targetId: lotItemId, baseline, levels, discountDays: thresholds.discountDays, clearanceDays: thresholds.clearanceDays,
+    daysToExpiry, targetId: lotItemId, baseline, levels, discountDays: thresholds.discountDays, clearanceDays: thresholds.clearanceDays, ...money,
     lots: lots.map((row) => ({ id: row.id, quantity: row.quantity, expiresInDays: daysBetween(today, row.expirationDate) })),
   });
   // Without a model that lifts sales as the price falls, the numbers only show what the discount costs.
@@ -422,12 +441,12 @@ export async function getLotSimulation(businessId: string, query: Record<string,
     status: "READY" as const, today, lot, responsive, ...phases,
     model: { name: a28.model, selectionReason: a28.selectionReason, clipped: a28.clipped },
     baselinePerDay: round1(baseline[0] * 10) / 10,
-    /** Selling normally to the expiry day: what happens if nothing is done. */
-    baseline: sim.baseline,
-    /** Selling normally to the handling mark, with nothing done in the promotion phase; null when the lot is already past the mark. */
-    noPromotion: sim.noPromotion,
-    /** Each discount to the handling mark. What is left at the mark goes to the second phase. */
+    /** The one baseline: keeping the price to the handling mark, then returning or quarantining what is left. */
+    noPromotion: sim.noPromotion!,
+    /** Each discount to the handling mark, with what is left then handled the same way. */
     scenarios: sim.scenarios,
+    /** The discount to advise, or null when none beats keeping the price or the model does not respond to price. */
+    recommendedId: pickRecommended(sim.noPromotion, sim.scenarios, responsive),
     startDays: startDays(daysToExpiry, thresholds.discountDays, thresholds.clearanceDays).map((start) => ({ startDay: start, date: addDays(today, start), windowDays: markDay - start + 1 })),
   };
 }

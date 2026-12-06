@@ -4,9 +4,10 @@ import { HttpError } from "../../shared/http/http-error";
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import { businessDataService } from "../business-data/business-data.service";
 import { attachForecasts } from "../ai-forecast/forecast-client";
+import { correctionsOf, loadAccuracyWindows, measureAccuracy, type AccuracyWindow, type ForecastAccuracy } from "../ai-forecast/forecast-accuracy";
 import { loadPromotionContext } from "../ai-forecast/forecast-context";
 import { persistForecasts, persistReplenishment } from "../ai-forecast/replenishment.service";
-import { analyze } from "./engine";
+import { analyze, withoutLowStockCoveredBy } from "./engine";
 import { alertHides, activeHides, hideLookup, insightHiddenWhere, type HideRow } from "./alert-hides";
 import { loadInsightSettings, saveInsightSettings, type SaveOptions } from "./settings-store";
 import { isStockRiskType, liveInsightsFor, liveSupplyOf, STOCK_RISK_TYPES, type LiveInsight, type StoredInsight } from "./insight-live";
@@ -381,9 +382,19 @@ export class AiInsightsService {
       await businessDataService.rebuildPosMetrics(businessId, windowStart(asOf), asOf);
       let snapshot = await buildSnapshot(businessId, today);
       let forecastAvailable = true;
+      let accuracy: ForecastAccuracy | null = null;
       try {
         const promotions = await loadPromotionContext(businessId, asOf);
-        snapshot = await attachForecasts(snapshot, settings, { promotions });
+        // What the past nightly forecasts of each product said about its level moves the next forecast; a failure here only skips that.
+        let windows = new Map<string, AccuracyWindow[]>();
+        try {
+          windows = await loadAccuracyWindows(businessId, snapshot.variants.map((variant) => variant.variantId), today);
+        } catch (error) {
+          console.error(`Forecast accuracy unavailable for business ${businessId}.`, error);
+        }
+        const corrections = correctionsOf(windows);
+        snapshot = await attachForecasts(snapshot, settings, { promotions, corrections });
+        accuracy = measureAccuracy(windows, corrections, today, await this.previousAccuracy(businessId));
       } catch (error) {
         if (!(error instanceof HttpError) || (error.statusCode !== 502 && error.statusCode !== 503)) throw error;
         console.error(`Forecast unavailable for business ${businessId}.`, error);
@@ -400,6 +411,7 @@ export class AiInsightsService {
         ...(forecastAvailable ? {
           forecasts: await persistForecasts(tx, businessId, run.id, snapshot),
           replenishment: await persistReplenishment(tx, businessId, run.id, analysis.replenishment),
+          forecastAccuracy: accuracy,
         } : {}),
       }), forecastAvailable);
       return { runId: run.id, ...summary, warnings: analysis.warnings };
@@ -410,6 +422,15 @@ export class AiInsightsService {
       });
       throw error;
     }
+  }
+
+  /** The accuracy measured by the last successful analysis, to tell a lasting drift from a bad week. */
+  private async previousAccuracy(businessId: string): Promise<ForecastAccuracy | null> {
+    const last = await prisma.aiInsightRun.findFirst({
+      where: { businessId, status: "SUCCEEDED" }, orderBy: [{ startedAt: "desc" }, { id: "desc" }], select: { summary: true },
+    });
+    const value = (last?.summary as { forecastAccuracy?: ForecastAccuracy | null } | null)?.forecastAccuracy;
+    return value ?? null;
   }
 
   private async persist(
@@ -432,6 +453,8 @@ export class AiInsightsService {
         }
         const existing = await tx.aiInsight.findMany({ where: { businessId } });
         const byFingerprint = new Map(existing.map((row) => [row.fingerprint, row]));
+        const keptStockout = new Set(existing.filter((row) => row.type === "STOCKOUT_RISK" && row.status !== "RESOLVED").map((row) => row.variantId));
+        const findings = forecastAvailable ? analysis.findings : withoutLowStockCoveredBy(analysis.findings, keptStockout);
         const seen = new Set<string>();
         const now = new Date();
         let created = 0;
@@ -439,7 +462,7 @@ export class AiInsightsService {
         let reopened = 0;
 
         const toCreate: Prisma.AiInsightCreateManyInput[] = [];
-        for (const finding of analysis.findings) {
+        for (const finding of findings) {
           seen.add(finding.fingerprint);
           const common = {
             severity: finding.severity,
@@ -485,7 +508,7 @@ export class AiInsightsService {
         await alertHides.clearEnded(tx, businessId, today, forecastAvailable);
         const summary = {
           variantsAnalyzed: analysis.variantsAnalyzed,
-          findings: analysis.findings.length,
+          findings: findings.length,
           hasSyntheticSku: analysis.hasSyntheticSku,
           ...outcome,
           publicationVersion: 1,

@@ -228,21 +228,27 @@ test("VendorReturnsService.lotSource gives the supplier of the latest receipt an
     purchaseReceiptItem: {
       findFirst: async ({ where }) => {
         receiptWhere = where;
-        return { actualCost: new Prisma.Decimal("58000"), receipt: { id: "rec-1", receiptCode: "PN-1", supplier: { id: "sup-1", name: "NCC A", isActive: true } } };
+        return {
+          id: "ri-1", variantId: "v-1", actualCost: new Prisma.Decimal("58000"), nearExpiryReturnable: true, nearExpiryRefundPct: new Prisma.Decimal("40"),
+          receipt: { id: "rec-1", receiptCode: "PN-1", receivedAt: null, supplier: { id: "sup-1", name: "NCC A", isActive: true } },
+        };
       },
     },
+    supplierProduct: { findMany: async () => [] },
   };
   const source = await new VendorReturnsService().lotSource("biz-1", "li-1");
   assert.deepEqual(receiptWhere, { lotItemId: "li-1", receipt: { businessId: "biz-1", status: "RECEIVED" } });
   assert.deepEqual(source, {
     lotItemId: "li-1", lotNumber: "L1", variantId: "v-1", sku: "KEM-1", productName: "Kem dưỡng", expirationDate: "2027-01-03", quantityOnHand: 37, unitCost: 60000,
     supplier: { id: "sup-1", name: "NCC A", isActive: true }, receipt: { id: "rec-1", code: "PN-1", unitCost: 58000 },
+    returnTerms: { returnable: true, refundPct: 40, source: "RECEIPT" },
   });
 
   prismaMock.purchaseReceiptItem.findFirst = async () => null;
   const opening = await new VendorReturnsService().lotSource("biz-1", "li-1");
   assert.equal(opening.supplier, null);
   assert.equal(opening.receipt, null);
+  assert.deepEqual(opening.returnTerms, { returnable: null, refundPct: null, source: "NONE" });
 
   prismaMock.productLotItem.findFirst = async () => null;
   await assert.rejects(new VendorReturnsService().lotSource("biz-1", "missing"), (err) => err.statusCode === 404);

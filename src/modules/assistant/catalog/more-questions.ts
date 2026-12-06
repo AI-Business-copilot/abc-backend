@@ -21,7 +21,7 @@ export const MORE_QUESTIONS: Record<string, string[]> = {
   "inventory.movements": ["{item} nhập xuất gần đây ra sao?", "Lịch sử tồn kho của {item}"],
   "lots.expired": ["Kho còn hàng quá hạn không?", "Lô nào đã hết hạn mà chưa xử lý?"],
   "lots.value_at_risk": ["Hàng sắp hết hạn {days} ngày tới có giá trị bao nhiêu?", "Nếu không bán kịp thì hàng sắp hết hạn trị giá bao nhiêu?"],
-  "lots.sell_through_risk": ["Hàng nào có nguy cơ không bán kịp trước hạn?", "Lô nào cần xả gấp vì sắp hết hạn mà bán chậm?"],
+  "lots.sell_through_risk": ["Hàng nào có nguy cơ không bán kịp trước hạn?", "Lô nào cần đẩy bán gấp vì sắp hết hạn mà bán chậm?"],
   "purchasing.item_suggestion": ["{item} có nên đặt thêm không?", "Cần nhập bao nhiêu {item}?"],
   "purchasing.in_transit": ["Hàng đặt đã về chưa?", "Đơn nhập nào còn chờ nhận hàng?"],
   "purchasing.late": ["Nhà cung cấp nào giao trễ?", "Có đơn nhập nào quá hẹn không?"],

@@ -99,9 +99,10 @@ test("history response uses run completion and exposes both later segment evalua
   ];
   const tx = { $queryRaw: async () => rows.shift() };
   const result = await forecastHistoryInTransaction(tx, "business", "variant", "2025-02-01");
-  assert.equal(result.items[0].evaluations[0].status, "PARTIAL_START");
+  // Nothing was sold on the first days, so the forecast published during them had not missed any sale.
+  assert.equal(result.items[0].evaluations[0].status, "COMPARABLE");
   assert.deepEqual(result.items[0].segmentEvaluations.map((row) => [row.predicted, row.status]), [
-    [14, "PARTIAL_START"], [42, "COMPARABLE"],
+    [14, "COMPARABLE"], [42, "COMPARABLE"],
   ]);
   assert.deepEqual(result.items[0].nextDayEvaluation, { status: "UNAVAILABLE", reason: "NOT_RECORDED" });
 });
@@ -117,6 +118,31 @@ test("history evaluates only the shifted forecast stored with the original snaps
   assert.deepEqual(result.items[0].nextDayEvaluation.evaluations.map((row) => [row.predicted, row.status]), [
     [8, "COMPARABLE"], [22, "COMPARABLE"], [64, "COMPARABLE"],
   ]);
+});
+
+test("a forecast published before the first sale of its first day still compares like a full window", () => {
+  const first = (day) => ({ "2025-01-02": new Date("2025-01-02T04:00:00Z") })[day] ?? null;
+  const before = new Date("2025-01-01T19:00:00Z");
+  const after = new Date("2025-01-02T05:00:00Z");
+  assert.equal(evaluateForecast("2025-01-01", before, predictions, "2025-01-02", "2025-01-29", sales, flags, first)[0].status, "COMPARABLE");
+  assert.equal(evaluateForecast("2025-01-01", after, predictions, "2025-01-02", "2025-01-29", sales, flags, first)[0].status, "PARTIAL_START");
+  assert.equal(evaluateForecast("2025-01-01", after, predictions, "2025-01-02", "2025-01-29", sales, flags, () => null)[0].status, "COMPARABLE");
+  assert.equal(evaluateNextDayForecast("2025-01-01", after, predictions, "2025-01-02", "2025-01-30", [0, ...sales], [false, ...flags], first)[0].status, "COMPARABLE");
+});
+
+test("history response keeps only nightly forecasts and exposes the forecast before its correction", async () => {
+  const strings = [];
+  const rows = [
+    [{ id: "history", runId: "run", asOf: new Date("2025-01-01T00:00:00Z"), issuedAt: new Date("2025-01-01T19:00:00Z"),
+       finishedAt: new Date("2025-01-01T19:01:00Z"), result: { totals: { d7: 12.5, d14: 25, d28: 50 }, details: { calibrationScale: 1.25 } } }],
+    [{ total: 5, count: 1, firstDay: "2025-01-02", invalid: 0 }], [{ quantity: 5 }], [], [],
+  ];
+  const tx = { $queryRaw: async (query) => { strings.push(query.join("?")); return rows.shift(); } };
+  const result = await forecastHistoryInTransaction(tx, "business", "variant", "2025-02-01");
+  assert.match(strings[0], /"trigger_type" = 'SCHEDULED'/);
+  assert.equal(result.items[0].calibrationScale, 1.25);
+  assert.deepEqual(result.items[0].evaluations.map((row) => [row.predicted, row.rawPredicted]), [[12.5, 10], [25, 20], [50, 40]]);
+  assert.equal(result.items[0].evaluations[0].status, "COMPARABLE");
 });
 
 test("records successful forecasts separately while excluding insufficient histories", async () => {

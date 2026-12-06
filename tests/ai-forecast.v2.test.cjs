@@ -165,6 +165,37 @@ test("v2 requests carry the plan, realised discounts, closed days and the true a
   assert.equal(result.variants[0].forecast.details.selectionReason, "MODEL");
 });
 
+test("a product's own correction is sent with it and kept beside its forecast", async (t) => {
+  const saved = Object.fromEntries(["FORECAST_RESEARCH_URL", "FORECAST_RESEARCH_TOKEN", "FORECAST_SERVICE_API"].map((key) => [key, process.env[key]]));
+  process.env.FORECAST_RESEARCH_URL = "http://127.0.0.1:8001";
+  process.env.FORECAST_RESEARCH_TOKEN = "token";
+  delete process.env.FORECAST_SERVICE_API;
+  t.after(() => { for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value; });
+  let request;
+  t.mock.method(global, "fetch", async (url, init) => {
+    request = JSON.parse(init.body);
+    const payload = envelope([okResult("a"), okResult("b")]);
+    payload.request_id = request.request_id;
+    payload.as_of = request.as_of;
+    return new Response(JSON.stringify(payload), { status: 200 });
+  });
+  const make = (variantId) => ({
+    variantId, category: null, ageDays: 400, grossDailySales: Array(60).fill(2), forecastStockoutDays: Array(60).fill(false),
+    historyDiscount: Array(60).fill(0), productTemplateId: "t", categoryId: null, basePrice: 1000,
+  });
+  const corrections = new Map([
+    ["a", { scale: 1.4, reason: "APPLIED", windows: 3, medianRatio: 1.6 }],
+    ["b", { scale: 1, reason: "INCONSISTENT", windows: 3, medianRatio: 1.02 }],
+  ]);
+  const result = await attachForecasts({ asOf: "2026-01-31", today: "2026-02-01", variants: [make("a"), make("b")] }, { forecast: { minSeriesDays: 28, closedRanges: [] } },
+    { promotions: contextOf(promotion()), corrections });
+  assert.equal(request.variants[0].calibration_scale, 1.4);
+  assert.equal("calibration_scale" in request.variants[1], false);
+  assert.equal(request.calibration, undefined);
+  assert.deepEqual(result.variants[0].forecast.details.correction, corrections.get("a"));
+  assert.equal(result.variants[1].forecast.details.correction.reason, "INCONSISTENT");
+});
+
 const priceAnswer = (levels, extra = {}) => ({
   request_id: "r", as_of: "2026-01-31", api_version: "v2", days: 7, status: "OK", model: "LIGHTGBM_V2", selection_reason: "MODEL", clipped: false,
   levels: levels.map(([discount, units]) => ({ discount, units, uplift: units / levels[0][1] - 1, low: units * 0.7, high: units * 1.4 })), ...extra,

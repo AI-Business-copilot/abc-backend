@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { HttpError } from "../../shared/http/http-error";
 import { uuid } from "./purchases.query";
+import { parseReturnTerms } from "./return-terms";
 
 export function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new HttpError(400, "JSON object required.");
@@ -118,6 +119,8 @@ export function receiptInput(value: unknown) {
       poItemId: uuid(item.poItemId, "poItemId"), receivedQty: qty, actualCost: price, ...units,
       lotNumber: item.lotNumber === undefined ? undefined : requiredText(item.lotNumber, "lotNumber", 100),
       manufacturingDate, expirationDate,
+      // Undefined: the supplier's catalog terms are copied when the line is received.
+      returnTerms: parseReturnTerms(item),
     };
   });
   const totalAmount = lines.reduce((sum, line) => sum.plus(purchaseAmount(line, line.receivedQty, line.actualCost)), new Prisma.Decimal(0));

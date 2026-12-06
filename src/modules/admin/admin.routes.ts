@@ -7,6 +7,7 @@ import { getAccessContext } from "../../shared/auth/access-context.service";
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import { HttpError } from "../../shared/http/http-error";
 import { isConfiguredSystemAdminEmail } from "../../shared/auth/system-admin-bootstrap.service";
+import { forecastHealth } from "../ai-forecast/forecast-health.service";
 
 const router = Router();
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -101,6 +102,11 @@ router.get("/dashboard", requireSupabaseIdentity, async (req, res) => {
     totals: { users: userCount, activeUsers: activeUserCount, suspendedUsers: suspendedUserCount, businesses: businessCount, activeBusinesses: activeBusinessCount, suspendedBusinesses: suspendedBusinessCount, newBusinesses30d: newBusinessCount },
     recentActivity: recentLogs,
   });
+});
+
+router.get("/forecast-health", requireSupabaseIdentity, async (req, res) => {
+  await requirePlatformAccess(req, "platform.businesses.manage");
+  res.json(await forecastHealth());
 });
 
 router.get("/users", requireSupabaseIdentity, async (req, res) => {

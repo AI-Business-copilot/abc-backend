@@ -526,6 +526,10 @@ model SupplierProduct {
   isActive            Boolean  @default(true) @map("is_active")
   priceUpdatedAt      DateTime @default(now()) @map("price_updated_at") @db.Timestamptz(6)
   note                String?  @db.Text
+  /// Does this supplier take this SKU back when a lot nears its expiry? Null: not stated yet (treated as no).
+  /// SQL CHECK: a refund share (0-100% of cost) is given exactly when the answer is yes.
+  nearExpiryReturnable Boolean? @map("near_expiry_returnable")
+  nearExpiryRefundPct  Decimal? @map("near_expiry_refund_pct") @db.Decimal(5, 2)
   createdAt           DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt           DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
@@ -859,6 +863,10 @@ model PurchaseReceiptItem {
   unitsPerPurchase Int?     @map("units_per_purchase")
   purchasePrice    Decimal? @map("purchase_price") @db.Decimal(12, 2)
   purchaseGroup    String?  @map("purchase_group") @db.VarChar(100)
+  /// The near-expiry return terms this lot was bought on, copied from the supplier's catalog when it was received and
+  /// editable afterwards. Null: not stated (treated as no return). SQL CHECK as on supplier_products.
+  nearExpiryReturnable Boolean? @map("near_expiry_returnable")
+  nearExpiryRefundPct  Decimal? @map("near_expiry_refund_pct") @db.Decimal(5, 2)
   /// SQL GENERATED from purchase quantity/price when present, otherwise received_qty * actual_cost.
   subtotal         Decimal? @default(dbgenerated()) @db.Decimal(14, 2)
 

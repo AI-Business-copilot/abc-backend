@@ -44,7 +44,7 @@ const expiring: Intent = {
       headline: `${int(rows.length)} lô (${int(units)} cái) sẽ hết hạn trong ${slots.days} ngày tới; gần nhất là ${first.name}, lô ${first.lot}, còn ${int(daysLeft(ctx.today, first.expires))} ngày.`, tone: daysLeft(ctx.today, first.expires) <= 7 ? "bad" : "warn",
       table: { columns: [{ key: "name", label: "Sản phẩm" }, { key: "lot", label: "Lô" }, { key: "expires", label: "Hết hạn", kind: "date" }, { key: "left", label: "Còn (ngày)", kind: "number" }, { key: "qty", label: "Còn tồn", kind: "number" }],
         rows: rows.slice(0, slots.topN).map((row) => ({ name: row.name, lot: row.lot, expires: row.expires, left: daysLeft(ctx.today, row.expires), qty: row.qty })), total: rows.length, link: { label: "Xem tất cả lô hàng", to: "/inventory/lots" } },
-      basis, actions: [...LOT_ACTIONS, { label: "Tạo khuyến mãi xả hàng", to: "/promotions" }],
+      basis, actions: [...LOT_ACTIONS, { label: "Tạo khuyến mãi cho lô", to: "/promotions" }],
       followUps: [{ label: "Giá trị có nguy cơ hủy?", intent: "lots.value_at_risk", slots: { days: slots.days } }],
     };
   },
@@ -74,7 +74,7 @@ const atRiskValue: Intent = {
   keywords: ["trị giá", "mất bao nhiêu", "thiệt hại", "giá trị hết hạn"],
   async run(ctx, slots) {
     const rows = await lots(ctx.businessId, within(ctx.today, slots.days));
-    const basis = { sources: ["Lô hàng còn tồn", "Giá vốn trong danh mục sản phẩm"], period: `Hết hạn từ hôm nay đến ${fullDay(addDays(ctx.today, slots.days))}`, notes: ["Giá trị tính theo giá vốn, là mức tối đa có thể mất nếu không bán được hết trước hạn."] };
+    const basis = { sources: ["Lô hàng còn tồn", "Giá vốn trong danh mục sản phẩm"], period: `Hết hạn từ hôm nay đến ${fullDay(addDays(ctx.today, slots.days))}`, notes: ["Giá trị tính theo giá vốn, là mức tối đa có thể mất nếu không bán hết trước mốc xử lý và nhà cung cấp không nhận trả."] };
     if (!rows.length) return { headline: `Không có lô nào hết hạn trong ${slots.days} ngày tới.`, tone: "good", empty: true, basis, actions: LOT_ACTIONS };
     const total = rows.reduce((sum, row) => sum + row.qty * row.cost, 0);
     const ranked = [...rows].sort((a, b) => b.qty * b.cost - a.qty * a.cost);
@@ -89,7 +89,7 @@ const atRiskValue: Intent = {
 };
 
 const risk: Intent = {
-  id: "lots.sell_through_risk", group: "lots", title: "Lô có nguy cơ không bán hết trước hạn", permissions: ["analytics.read"], slots: [topNSpec],
+  id: "lots.sell_through_risk", group: "lots", title: "Lô có nguy cơ không bán hết trước mốc xử lý", permissions: ["analytics.read"], slots: [topNSpec],
   questions: ["Lô nào có nguy cơ không bán hết trước khi hết hạn?", "Hàng nào bán không kịp trước hạn dùng?", "Lô nào cần đẩy bán gấp?"],
   keywords: ["không bán hết", "bán không kịp", "đẩy bán", "nguy cơ hủy"],
   async run(ctx, slots) {
@@ -97,11 +97,11 @@ const risk: Intent = {
     const current = items.filter((row) => row.current);
     const basis = insightBasis(analysis, "Phân tích hạn dùng và tốc độ bán");
     const actions = [{ label: "Mở Cảnh báo & ưu tiên", to: "/app/today" }, ...LOT_ACTIONS];
-    if (!analysis || !current.length) return { headline: !analysis ? "Chưa có lần phân tích nào, nên chưa thể trả lời." : "Hiện chưa có lô nào có nguy cơ không bán hết trước hạn.", tone: !analysis ? "warn" : "good", empty: true, basis, actions };
+    if (!analysis || !current.length) return { headline: !analysis ? "Chưa có lần phân tích nào, nên chưa thể trả lời." : "Hiện chưa có lô nào có nguy cơ không bán hết trước mốc xử lý.", tone: !analysis ? "warn" : "good", empty: true, basis, actions };
     const row = (item: (typeof current)[number]): Record<string, Cell> => ({ name: item.productName, lot: item.lotNumber, expires: item.expirationDate, atRisk: metric(item, "atRiskQty"), level: SEVERITY_LABEL[item.severity] ?? item.severity });
     return {
-      headline: `${int(current.length)} lô có nguy cơ không bán hết trước hạn; đáng chú ý nhất là ${current[0].productName}${current[0].lotNumber ? `, lô ${current[0].lotNumber}` : ""}.`, tone: "warn",
-      table: { columns: [{ key: "name", label: "Sản phẩm" }, { key: "lot", label: "Lô" }, { key: "expires", label: "Hết hạn", kind: "date" }, { key: "atRisk", label: "Có thể dư", kind: "number" }, { key: "level", label: "Mức độ" }], rows: current.slice(0, slots.topN).map(row), total: current.length },
+      headline: `${int(current.length)} lô có nguy cơ không bán hết trước mốc xử lý (từ mốc đó phải trả nhà cung cấp hoặc cách ly); đáng chú ý nhất là ${current[0].productName}${current[0].lotNumber ? `, lô ${current[0].lotNumber}` : ""}.`, tone: "warn",
+      table: { columns: [{ key: "name", label: "Sản phẩm" }, { key: "lot", label: "Lô" }, { key: "expires", label: "Hết hạn", kind: "date" }, { key: "atRisk", label: "Còn tại mốc xử lý", kind: "number" }, { key: "level", label: "Mức độ" }], rows: current.slice(0, slots.topN).map(row), total: current.length },
       basis, actions,
     };
   },

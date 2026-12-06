@@ -168,6 +168,8 @@ export interface V2Variant {
   age_days: number;
   history: Array<{ date: string; units_sold: number; stockout: boolean | null; discount: number; store_open: boolean }>;
   plan: ReturnType<typeof buildPlan>;
+  /** Level correction of this product learned from its own past forecasts; left out when there is none. */
+  calibration_scale?: number;
 }
 
 /** Shapes one snapshot variant into the v2 payload; throws when the verified history is missing or misaligned. */

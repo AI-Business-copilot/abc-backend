@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "../../../shared/infrastructure/database/prisma.client";
 import { loadExpiryOverrides } from "../sku-expiry-thresholds";
+import { lotsReturnTerms } from "../../purchases/lot-return-terms";
 import { resolveSupply, type LeadTimeHistory, type SupplierOption } from "../../ai-forecast/supply";
 import { IMPORTANCE_MIN_AGE_DAYS, classifyImportance } from "../../ai-forecast/safety-stock";
 import { MAX_FORECAST_DISCOUNT } from "../../ai-forecast/forecast-context";
@@ -322,6 +323,8 @@ export async function buildSnapshot(businessId: string, today: string, options: 
   const stockById = new Map(stocks.map((row) => [row.variantId, row]));
   const lastSaleById = new Map(lastSales.map((row) => [row.variantId, row.lastSale]));
 
+  // What the supplier does with each lot at the handling mark: take it back (refunding part of the cost) or not.
+  const returnTerms = await lotsReturnTerms(businessId, lots.map((lot) => lot.lotItemId));
   const lotsById = new Map<string, LotSnapshot[]>();
   for (const lot of lots) {
     const list = lotsById.get(lot.variantId) ?? [];
@@ -332,6 +335,11 @@ export async function buildSnapshot(businessId: string, today: string, options: 
       quantity: lot.qty,
       alertDaysBefore: lot.alertDaysBefore ?? 30,
       status: lot.status,
+      returnable: returnTerms.get(lot.lotItemId)?.returnable ?? null,
+      refundPct: returnTerms.get(lot.lotItemId)?.refundPct ?? null,
+      returnSource: returnTerms.get(lot.lotItemId)?.source ?? "NONE",
+      supplierName: returnTerms.get(lot.lotItemId)?.supplierName ?? null,
+      receiptId: returnTerms.get(lot.lotItemId)?.receiptId ?? null,
     });
     lotsById.set(lot.variantId, list);
   }

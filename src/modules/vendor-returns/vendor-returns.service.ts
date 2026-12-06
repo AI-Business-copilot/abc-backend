@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import { HttpError } from "../../shared/http/http-error";
+import { lotReturnTerms } from "../purchases/lot-return-terms";
 
 export interface CreateVendorReturnItemInput {
   variantId: string;
@@ -196,13 +197,14 @@ export class VendorReturnsService {
     });
     if (!lot) throw new HttpError(404, "Không tìm thấy lô hàng.");
 
-    const [balance, line] = await Promise.all([
+    const [balance, line, terms] = await Promise.all([
       prisma.inventoryBalance.findFirst({ where: { businessId, variantId: lot.variantId, lotItemId: lot.id }, select: { quantityOnHand: true } }),
       prisma.purchaseReceiptItem.findFirst({
         where: { lotItemId: lot.id, receipt: { businessId, status: "RECEIVED" } },
         orderBy: { receipt: { receivedAt: "desc" } },
         select: { actualCost: true, receipt: { select: { id: true, receiptCode: true, supplier: { select: { id: true, name: true, isActive: true } } } } },
       }),
+      lotReturnTerms(businessId, lot.id),
     ]);
 
     return {
@@ -216,6 +218,8 @@ export class VendorReturnsService {
       unitCost: Number(lot.variant.costPrice),
       supplier: line ? { id: line.receipt.supplier.id, name: line.receipt.supplier.name, isActive: line.receipt.supplier.isActive } : null,
       receipt: line ? { id: line.receipt.id, code: line.receipt.receiptCode, unitCost: Number(line.actualCost) } : null,
+      /** The near-expiry terms the lot was bought on: whether this supplier takes it back and the share of cost refunded. */
+      returnTerms: { returnable: terms.returnable, refundPct: terms.refundPct, source: terms.source },
     };
   }
 

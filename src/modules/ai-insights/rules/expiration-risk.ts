@@ -15,11 +15,23 @@ export function expiryStageOf(daysToExpiry: number, expiry: ExpiryThresholds): E
 const STAGE_SEVERITY = { PLAN: "LOW", DISCOUNT: "MEDIUM", CLEARANCE: "HIGH" } as const;
 
 /**
+ * What is lost on what is left of a lot at the handling mark: all of its cost when it is quarantined and written off,
+ * the part the supplier does not refund when it takes the lot back.
+ */
+export function lossAtMark(units: number, costPrice: number, returnable: boolean | null | undefined, refundPct: number | null | undefined) {
+  const kept = returnable === true && refundPct != null ? Math.max(0, 1 - refundPct / 100) : 1;
+  return Math.round(units * costPrice * kept * 100) / 100;
+}
+
+/**
  * II06: lots that will not be sold before they expire.
  * Lots are consumed first-expired-first-out, so a lot only gets the demand left over by earlier lots.
  * A lot is looked at from `planDays` before its expiry; the closer it gets, the later the stage
  * (plan, discount, clearance) and the higher the severity. The thresholds are the shop's, unless the SKU sets its own;
  * the alert days stored on a lot are not used.
+ * The shop stops selling a lot at its handling mark (`clearanceDays` before expiry): what is left then goes back to the
+ * supplier when the lot was bought on near-expiry return terms, otherwise it is quarantined until it can be scrapped.
+ * So only the days up to the mark count as selling time, and a lot at or past the mark is reported whole.
  */
 export function detectExpirationRisk(snapshot: Snapshot, settings: InsightSettings): Finding[] {
   const findings: Finding[] = [];
@@ -48,6 +60,11 @@ export function detectExpirationRisk(snapshot: Snapshot, settings: InsightSettin
         daysToExpiry: lot.daysToExpiry,
         lotQuantity: lot.quantity,
         costPrice: v.costPrice,
+        returnable: lot.returnable ?? null,
+        refundPct: lot.refundPct ?? null,
+        returnSource: lot.returnSource ?? "NONE",
+        supplierName: lot.supplierName ?? null,
+        receiptId: lot.receiptId ?? null,
       };
 
       if (lot.daysToExpiry <= 0) {
@@ -74,15 +91,18 @@ export function detectExpirationRisk(snapshot: Snapshot, settings: InsightSettin
         continue;
       }
 
+      // Days the lot can still be sold: up to its handling mark, not its expiry.
+      const sellDays = Math.max(0, lot.daysToExpiry - expiry.clearanceDays);
       const projectedDemand = useForecast
-        ? forecast.dailyRates.slice(0, lot.daysToExpiry).reduce((sum, value) => sum + value, 0)
-        : rate * lot.daysToExpiry;
+        ? forecast.dailyRates.slice(0, sellDays).reduce((sum, value) => sum + value, 0)
+        : rate * sellDays;
       const sellable = Math.min(lot.quantity, Math.max(0, Math.floor(projectedDemand - sellableAhead)));
       sellableAhead += sellable;
       const atRiskQty = lot.quantity - sellable;
 
       if (atRiskQty <= 0 || lot.daysToExpiry > expiry.planDays) continue;
       const stage = expiryStageOf(lot.daysToExpiry, expiry);
+      const handling = lot.returnable === true ? "RETURN" : "QUARANTINE";
       if (stage === "PLAN" && atRiskQty < lot.quantity * PLAN_MIN_RISK_SHARE) continue;
       // With no sales at all the lot is not a planning matter yet; it is reported once it is time to discount.
       if (!(rate > 0) && stage === "PLAN") continue;
@@ -90,11 +110,11 @@ export function detectExpirationRisk(snapshot: Snapshot, settings: InsightSettin
       findings.push({
         ...base,
         severity: STAGE_SEVERITY[stage],
-        reasonCode: rate > 0 ? "DEMAND_BELOW_STOCK_BEFORE_EXPIRY" : "NO_DEMAND_BEFORE_EXPIRY",
-        suggestedAction: stage === "CLEARANCE" ? "CLEARANCE" : "PROMOTE",
-        valueAtRisk: Math.round(atRiskQty * v.costPrice * 100) / 100,
+        reasonCode: stage === "CLEARANCE" ? "AT_HANDLING_MARK" : rate > 0 ? "DEMAND_BELOW_STOCK_BEFORE_EXPIRY" : "NO_DEMAND_BEFORE_EXPIRY",
+        suggestedAction: stage === "CLEARANCE" ? (handling === "RETURN" ? "RETURN_TO_SUPPLIER" : "QUARANTINE") : "PROMOTE",
+        valueAtRisk: lossAtMark(atRiskQty, v.costPrice, lot.returnable, lot.refundPct),
         metrics: {
-          formula: "atRiskQty = lotQuantity - clamp(projectedDemand - units earlier-expiring lots can still sell, 0, lotQuantity)",
+          formula: "atRiskQty = lotQuantity - clamp(projectedDemand over the days to the handling mark - units earlier-expiring lots can still sell, 0, lotQuantity); valueAtRisk = atRiskQty × cost × (1 - refund share when the supplier takes it back)",
           ...common,
           stage,
           planDays: expiry.planDays,
@@ -105,6 +125,8 @@ export function detectExpirationRisk(snapshot: Snapshot, settings: InsightSettin
           rateSource: useForecast ? "FORECAST" : "AVG_30",
           projectedSellableQty: sellable,
           atRiskQty,
+          sellDays,
+          handling,
         },
       });
     }
