@@ -11,11 +11,13 @@ import {
 } from "../../shared/infrastructure/storage/supabase-storage";
 import { date, id, isoDate } from "./hr.input";
 import {
+  annualKey,
   attendanceMinutes,
   earlyLeaveMinutes,
   lateMinutes,
   localShiftTimes,
   scheduleOccursOnDate,
+  shiftsOverlap,
 } from "./attendance-calculations";
 
 const TIMEZONE = "Asia/Ho_Chi_Minh";
@@ -86,6 +88,7 @@ function presentOccurrence(
   settings: Settings,
   now: Date,
   urls: Map<string, string>,
+  overlapBlocked = false,
 ) {
   const shiftName = record?.shiftName ?? schedule?.shift.name ?? "Ca đã lưu";
   const times = record
@@ -116,11 +119,23 @@ function presentOccurrence(
     actualMinutes: record ? attendanceMinutes(timing, now) : 0,
     lateMinutes: record ? lateMinutes(timing) : 0,
     earlyLeaveMinutes: record ? earlyLeaveMinutes(timing) : 0,
-    canCheckIn: !record && now >= checkInOpensAt && now <= checkInClosesAt,
+    canCheckIn: !record && !overlapBlocked && now >= checkInOpensAt && now <= checkInClosesAt,
     canCheckOut: Boolean(record && !record.checkOutAt && now >= checkOutOpensAt && now <= checkOutClosesAt),
+    overlapBlocked,
     checkInPhotoUrl: photoUrl(record?.checkInImagePath ?? null, urls),
     checkOutPhotoUrl: photoUrl(record?.checkOutImagePath ?? null, urls),
   };
+}
+
+function scheduleTimes(schedule: Schedule, workDate: Date) {
+  return localShiftTimes(workDate, schedule.shift.startTime, schedule.shift.endTime);
+}
+
+function isEarlierSchedule(first: Schedule, second: Schedule, workDate: Date) {
+  const firstTimes = scheduleTimes(first, workDate);
+  const secondTimes = scheduleTimes(second, workDate);
+  return firstTimes.start < secondTimes.start
+    || (firstTimes.start.getTime() === secondTimes.start.getTime() && first.id < second.id);
 }
 
 async function loadSettings(businessId: string): Promise<Settings> {
@@ -160,10 +175,11 @@ async function getScheduleOccurrence(
     include: { shift: true, assignments: { include: { employee: true } } },
   });
   if (!schedule) throw new HttpError(404, "Không tìm thấy ca được phân cho tài khoản này.");
-  const holiday = await prisma.holiday.findFirst({
-    where: { businessId, date: workDate },
-    select: { id: true },
+  const holidays = await prisma.holiday.findMany({
+    where: { businessId },
+    select: { id: true, date: true },
   });
+  const holiday = holidays.find((row) => annualKey(row.date) === annualKey(workDate));
   if (!scheduleOccursOnDate(schedule, workDate, holiday?.id)) {
     throw new HttpError(400, "Ngày này không nằm trong lịch làm việc đã được phân.");
   }
@@ -240,13 +256,13 @@ export class AttendanceRecordsService {
         },
         include: { shift: true, assignments: { include: { employee: true } } },
       }),
-      prisma.holiday.findMany({ where: { businessId, date: { gte: from, lte: to } }, select: { id: true, date: true } }),
+      prisma.holiday.findMany({ where: { businessId }, select: { id: true, date: true } }),
       prisma.attendanceRecord.findMany({
         where: { businessId, employeeId: employee.id, workDate: { gte: from, lte: to } },
       }),
     ]);
     const recordMap = new Map(records.filter((row) => row.scheduleId).map((row) => [`${row.scheduleId}:${isoDate(row.workDate)}`, row]));
-    const holidayByDate = new Map(holidays.map((holiday) => [isoDate(holiday.date), holiday.id]));
+    const holidayByDate = new Map(holidays.map((holiday) => [annualKey(holiday.date), holiday.id]));
     const occurrences: Array<{
       workDate: Date;
       schedule: Schedule | null;
@@ -256,7 +272,7 @@ export class AttendanceRecordsService {
       const start = schedule.startDate > from ? schedule.startDate : from;
       const end = schedule.endDate && schedule.endDate < to ? schedule.endDate : to;
       for (let cursor = new Date(start); cursor <= end; cursor = addDays(cursor, 1)) {
-        const holidayId = holidayByDate.get(isoDate(cursor));
+        const holidayId = holidayByDate.get(annualKey(cursor));
         if (!scheduleOccursOnDate(schedule, cursor, holidayId)) continue;
         const key = `${schedule.id}:${isoDate(cursor)}`;
         occurrences.push({ workDate: cursor, schedule, record: recordMap.get(key) });
@@ -267,6 +283,27 @@ export class AttendanceRecordsService {
       const key = `${record.scheduleId}:${isoDate(record.workDate)}`;
       if (!occurrenceKeys.has(key)) occurrences.push({ workDate: record.workDate, schedule: null, record });
     }
+    // Cung mot ngay co nhieu lich trung gio: chi ca bat dau som nhat duoc cham cong.
+    const blocked = new Set<(typeof occurrences)[number]>();
+    for (let index = 0; index < occurrences.length; index += 1) {
+      const first = occurrences[index];
+      if (!first.schedule) continue;
+      for (let otherIndex = index + 1; otherIndex < occurrences.length; otherIndex += 1) {
+        const second = occurrences[otherIndex];
+        if (!second.schedule || isoDate(first.workDate) !== isoDate(second.workDate)) continue;
+        if (!shiftsOverlap(
+          scheduleTimes(first.schedule, first.workDate),
+          scheduleTimes(second.schedule, second.workDate),
+        )) continue;
+        if (first.record && !second.record) {
+          blocked.add(second);
+        } else if (second.record && !first.record) {
+          blocked.add(first);
+        } else if (!first.record && !second.record) {
+          blocked.add(isEarlierSchedule(first.schedule, second.schedule, first.workDate) ? second : first);
+        }
+      }
+    }
     const urls = await createSignedUrls(records.flatMap((row) => [row.checkInImagePath, row.checkOutImagePath].filter((path): path is string => Boolean(path))));
     const now = new Date();
     return {
@@ -275,7 +312,16 @@ export class AttendanceRecordsService {
       occurrences: occurrences
         .sort((a, b) => a.workDate.getTime() - b.workDate.getTime()
           || (a.schedule?.shift.startTime ?? "").localeCompare(b.schedule?.shift.startTime ?? ""))
-        .map(({ workDate, schedule, record }) => presentOccurrence(employee, workDate, schedule, record, settings, now, urls)),
+        .map((item) => presentOccurrence(
+          employee,
+          item.workDate,
+          item.schedule,
+          item.record,
+          settings,
+          now,
+          urls,
+          blocked.has(item),
+        )),
     };
   }
 
@@ -289,6 +335,42 @@ export class AttendanceRecordsService {
       loadSettings(businessId),
     ]);
     const { start, end } = localShiftTimes(workDate, schedule.shift.startTime, schedule.shift.endTime);
+    const holidays = await prisma.holiday.findMany({ where: { businessId }, select: { id: true, date: true } });
+    const holidayId = holidays.find((row) => annualKey(row.date) === annualKey(workDate))?.id;
+    const otherSchedules = await prisma.workSchedule.findMany({
+      where: {
+        businessId,
+        id: { not: schedule.id },
+        status: "ACTIVE",
+        startDate: { lte: workDate },
+        OR: [{ endDate: null }, { endDate: { gte: workDate } }],
+        assignments: { some: { businessId, employeeId: employee.id } },
+      },
+      include: { shift: true, assignments: { include: { employee: true } } },
+    });
+    const overlapping = otherSchedules.filter((row) =>
+      scheduleOccursOnDate(row, workDate, holidayId)
+      && shiftsOverlap(
+        { start, end },
+        localShiftTimes(workDate, row.shift.startTime, row.shift.endTime),
+      ),
+    );
+    const earlier = overlapping.find((row) => isEarlierSchedule(row, schedule, workDate));
+    if (earlier) {
+      throw new HttpError(
+        409,
+        `Ca này trùng khung giờ với ca "${earlier.shift.name}" (${earlier.shift.startTime}–${earlier.shift.endTime}). Chỉ một ca trong nhóm trùng khung giờ được chấm công.`,
+      );
+    }
+    const existingOverlap = overlapping.length
+      ? await prisma.attendanceRecord.findFirst({
+        where: { businessId, employeeId: employee.id, workDate, scheduleId: { in: overlapping.map((row) => row.id) } },
+        select: { id: true },
+      })
+      : null;
+    if (existingOverlap) {
+      throw new HttpError(409, "Bạn đã chấm công một ca trùng khung giờ trong ngày.");
+    }
     const now = new Date();
     assertWithinWindow(
       now,
@@ -377,7 +459,7 @@ export class AttendanceRecordsService {
         },
         include: { shift: true, assignments: { include: { employee: true } } },
       }),
-      prisma.holiday.findMany({ where: { businessId, date: { gte: from, lte: to } }, select: { id: true, date: true } }),
+      prisma.holiday.findMany({ where: { businessId }, select: { id: true, date: true } }),
       prisma.attendanceRecord.findMany({
         where: { businessId, workDate: { gte: from, lte: to }, ...(employeeId ? { employeeId } : {}) },
         include: { employee: { select: { id: true, code: true, fullName: true } } },
@@ -386,14 +468,14 @@ export class AttendanceRecordsService {
     const recordMap = new Map<string, ManagerRecordRow>(
       records.filter((row) => row.scheduleId).map((row) => [`${row.employeeId}:${row.scheduleId}:${isoDate(row.workDate)}`, row]),
     );
-    const holidayByDate = new Map(holidays.map((holiday) => [isoDate(holiday.date), holiday.id]));
+    const holidayByDate = new Map(holidays.map((holiday) => [annualKey(holiday.date), holiday.id]));
     const rows: Array<{ employee: { id: string; code: string; fullName: string }; workDate: Date; schedule: Schedule | null; record: RecordRow | undefined }> = [];
     const keys = new Set<string>();
     for (const schedule of schedules) {
       const start = schedule.startDate > from ? schedule.startDate : from;
       const end = schedule.endDate && schedule.endDate < to ? schedule.endDate : to;
       for (let cursor = new Date(start); cursor <= end; cursor = addDays(cursor, 1)) {
-        const holidayId = holidayByDate.get(isoDate(cursor));
+        const holidayId = holidayByDate.get(annualKey(cursor));
         if (!scheduleOccursOnDate(schedule, cursor, holidayId)) continue;
         for (const assignment of schedule.assignments) {
           if (employeeId && assignment.employeeId !== employeeId) continue;

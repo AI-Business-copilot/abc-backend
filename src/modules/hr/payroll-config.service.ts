@@ -7,34 +7,17 @@ import {
   boolean, date, decimal, id, integer, isoDate, jsonArray, money, oneOf, optionalText, stringArray, text,
 } from "./hr.input";
 
-function presentSetting(row: {
-  startDayOfMonth: number; hasCommission: boolean; paidHolidayIds: unknown; periodType: string;
-  fromDate: Date | null; toDate: Date | null; applyToAll: boolean; employeeIds: unknown;
-}) {
+function presentSetting(row: { startDayOfMonth: number; hasCommission: boolean }) {
   return {
     startDayOfMonth: row.startDayOfMonth,
     hasCommission: row.hasCommission,
-    paidHolidayIds: row.paidHolidayIds,
-    periodType: row.periodType,
-    fromDate: isoDate(row.fromDate),
-    toDate: isoDate(row.toDate),
-    applyToAll: row.applyToAll,
-    employeeIds: row.employeeIds,
   };
 }
 
-function presentTemplate(
-  row: Prisma.SalaryTemplateGetPayload<Record<string, never>>,
-  monthlyStartDay = row.periodStartDay,
-) {
+function presentTemplate(row: Prisma.SalaryTemplateGetPayload<Record<string, never>>) {
   return {
     id: row.id,
     name: row.name,
-    periodType: row.periodType,
-    periodStartDay: row.periodType === "MONTH" ? monthlyStartDay : row.periodStartDay,
-    periodEndDay: row.periodType === "MONTH" ? null : row.periodEndDay,
-    customFrom: isoDate(row.customFrom),
-    customTo: isoDate(row.customTo),
     commissionEnabled: row.commissionEnabled,
     commissionType: row.commissionType,
     revenueMode: row.revenueMode,
@@ -58,6 +41,54 @@ function presentDeduction(row: {
     intervalMinutes: row.intervalMinutes, isActive: row.isActive,
   };
 }
+
+/** Doc mot o Excel thanh chuoi da trim, ho tro ca richText va hyperlink. */
+function sheetText(value: ExcelJS.CellValue): string {
+  if (value === null || value === undefined) return "";
+  if (typeof value === "object") {
+    if ("richText" in value) return value.richText.map((part) => part.text).join("").trim();
+    if ("text" in value) return String(value.text).trim();
+    return "";
+  }
+  return String(value).trim();
+}
+
+/** Chuyen nhan tieng Viet hoac ma tieng Anh trong Excel ve ma noi bo. */
+function excelChoice<T extends string>(value: string, map: Record<string, T>, label: string): T {
+  const key = value.trim().toLowerCase();
+  if (!key) throw new HttpError(400, `${label} khong duoc de trong.`);
+  const found = map[key];
+  if (!found) throw new HttpError(400, `${label} khong hop le: ${value}`);
+  return found;
+}
+
+function excelBoolean(value: string, fallback: boolean): boolean {
+  const key = value.trim().toLowerCase();
+  if (!key) return fallback;
+  if (["co", "có", "yes", "true", "1", "x", "dang ap dung", "đang áp dụng"].includes(key)) return true;
+  if (["khong", "không", "no", "false", "0", "ngung", "ngừng", "ngung ap dung", "ngừng áp dụng"].includes(key)) return false;
+  throw new HttpError(400, `Gia tri dung/sai khong hop le: ${value}`);
+}
+
+const AMOUNT_TYPE_LABELS: Record<string, "AMOUNT" | "PERCENT"> = {
+  "tien": "AMOUNT", "tiền": "AMOUNT", "amount": "AMOUNT",
+  "phan tram": "PERCENT", "phần trăm": "PERCENT", "percent": "PERCENT", "%": "PERCENT",
+};
+const ALLOWANCE_MODE_LABELS: Record<string, "FIXED" | "PER_DAY"> = {
+  "co dinh": "FIXED", "cố định": "FIXED", "fixed": "FIXED",
+  "theo ngay cong": "PER_DAY", "theo ngày công": "PER_DAY", "per_day": "PER_DAY",
+  "ngay cong": "PER_DAY", "ngày công": "PER_DAY",
+};
+const DEDUCTION_REASON_LABELS: Record<string, "LATE" | "EARLY" | "FIXED"> = {
+  "di muon": "LATE", "đi muộn": "LATE", "late": "LATE",
+  "ve som": "EARLY", "về sớm": "EARLY", "early": "EARLY",
+  "co dinh": "FIXED", "cố định": "FIXED", "fixed": "FIXED",
+};
+const DEDUCTION_CONDITION_LABELS: Record<string, "ONCE" | "PER_MINUTES"> = {
+  "moi lan vi pham": "ONCE", "mỗi lần vi phạm": "ONCE", "once": "ONCE",
+  "theo so phut vuot": "PER_MINUTES", "theo số phút vượt": "PER_MINUTES",
+  "per_minutes": "PER_MINUTES", "so phut": "PER_MINUTES", "số phút": "PER_MINUTES",
+};
 
 type CommissionBonusType = "FIXED" | "SALARY_PERCENT" | "EXCESS_REVENUE_PERCENT";
 type CommissionTier = {
@@ -87,78 +118,48 @@ function parseTiers(value: unknown): CommissionTier[] {
 export class PayrollConfigService {
   // === Cai dat luong ===
   async getSetting(businessId: string) {
-    const [setting, holidays, employees] = await Promise.all([
-      prisma.payrollSetting.findUnique({ where: { businessId } }),
-      prisma.holiday.findMany({ where: { businessId }, orderBy: { date: "asc" }, select: { id: true, name: true, date: true, isPaid: true } }),
-      prisma.employee.findMany({ where: { businessId, status: "ACTIVE" }, orderBy: { code: "asc" }, select: { id: true, code: true, fullName: true, email: true } }),
-    ]);
+    const setting = await prisma.payrollSetting.findUnique({ where: { businessId } });
     return {
-      setting: setting ? presentSetting(setting) : {
-        startDayOfMonth: 1, hasCommission: false, paidHolidayIds: [], periodType: "MONTH",
-        fromDate: null, toDate: null, applyToAll: true, employeeIds: [],
-      },
-      holidays: holidays.map((row) => ({ id: row.id, name: row.name, date: isoDate(row.date), isPaid: row.isPaid })),
-      employees,
+      setting: setting
+        ? presentSetting(setting)
+        : { startDayOfMonth: 1, hasCommission: false },
     };
   }
 
   async upsertSetting(businessId: string, body: Record<string, unknown>) {
     const startDayOfMonth = integer(body.startDayOfMonth, "Ngay bat dau tinh luong", 1, 28);
-    const periodType = oneOf(body.periodType, "Loai ky han", ["MONTH", "CUSTOM"] as const);
-    const fromDate = date(body.fromDate, "Tu ngay", periodType === "CUSTOM");
-    const toDate = date(body.toDate, "Den ngay", periodType === "CUSTOM");
-    if (fromDate && toDate && toDate < fromDate) throw new HttpError(400, "Den ngay phai sau tu ngay.");
-    const paidHolidayIds = stringArray(body.paidHolidayIds, "Ngay le tinh luong");
-    const employeeIds = stringArray(body.employeeIds, "Nhan vien ap dung");
     const hasCommission = boolean(body.hasCommission, "Co hoa hong");
-    const applyToAll = boolean(body.applyToAll, "Ap dung tat ca");
-    const [holidayCount, employeeCount] = await Promise.all([
-      prisma.holiday.count({ where: { businessId, id: { in: paidHolidayIds } } }),
-      prisma.employee.count({ where: { businessId, id: { in: employeeIds } } }),
-    ]);
-    if (holidayCount !== paidHolidayIds.length) throw new HttpError(400, "Ngay le chon khong hop le.");
-    if (employeeCount !== employeeIds.length) throw new HttpError(400, "Nhan vien chon khong hop le.");
-    const setting = await prisma.$transaction(async (tx) => {
-      const row = await tx.payrollSetting.upsert({
-        where: { businessId },
-        create: {
-          businessId, startDayOfMonth, periodType, fromDate, toDate, paidHolidayIds: paidHolidayIds as unknown as Prisma.InputJsonValue,
-          hasCommission, applyToAll, employeeIds: employeeIds as unknown as Prisma.InputJsonValue,
-        },
-        update: {
-          startDayOfMonth, periodType, fromDate, toDate, paidHolidayIds: paidHolidayIds as unknown as Prisma.InputJsonValue,
-          hasCommission, applyToAll, employeeIds: employeeIds as unknown as Prisma.InputJsonValue,
-        },
-      });
-      // Trang thai tinh luong cua ngay le duoc luu truc tiep tren bang ngay le.
-      await tx.holiday.updateMany({ where: { businessId }, data: { isPaid: false } });
-      if (paidHolidayIds.length) {
-        await tx.holiday.updateMany({ where: { businessId, id: { in: paidHolidayIds } }, data: { isPaid: true } });
-      }
-      return row;
+    const setting = await prisma.payrollSetting.upsert({
+      where: { businessId },
+      create: { businessId, startDayOfMonth, hasCommission },
+      update: { startDayOfMonth, hasCommission },
     });
     return { setting: presentSetting(setting) };
   }
 
+  /** Hoa hồng chỉ được bật khi thiết lập chung của doanh nghiệp đang bật. */
+  private async globalCommissionEnabled(businessId: string) {
+    const setting = await prisma.payrollSetting.findUnique({
+      where: { businessId },
+      select: { hasCommission: true },
+    });
+    return setting?.hasCommission ?? false;
+  }
+
   // === Mau luong ===
   async listTemplates(businessId: string) {
-    const [rows, setting] = await Promise.all([
-      prisma.salaryTemplate.findMany({ where: { businessId }, orderBy: { name: "asc" } }),
-      prisma.payrollSetting.findUnique({ where: { businessId }, select: { startDayOfMonth: true } }),
-    ]);
-    const monthlyStartDay = setting?.startDayOfMonth ?? 1;
-    return { templates: rows.map((row) => presentTemplate(row, monthlyStartDay)) };
+    const rows = await prisma.salaryTemplate.findMany({ where: { businessId }, orderBy: { name: "asc" } });
+    return { templates: rows.map(presentTemplate) };
   }
 
   async createTemplate(businessId: string, body: Record<string, unknown>) {
     const name = text(body.name, "Ten mau luong", 150);
     const duplicate = await prisma.salaryTemplate.findFirst({ where: { businessId, name } });
     if (duplicate) throw new HttpError(409, "Ten mau luong nay da ton tai.");
-    const periodType = oneOf(body.periodType, "Ky han", ["MONTH", "CUSTOM"] as const);
-    const monthlyStartDay = periodType === "MONTH"
-      ? (await prisma.payrollSetting.findUnique({ where: { businessId }, select: { startDayOfMonth: true } }))?.startDayOfMonth ?? 1
-      : null;
     const commissionEnabled = boolean(body.commissionEnabled, "Co hoa hong");
+    if (commissionEnabled && !(await this.globalCommissionEnabled(businessId))) {
+      throw new HttpError(400, "Bat hoa hong trong thiet lap ky luong truoc khi cau hinh mau luong.");
+    }
     const commissionType = commissionEnabled
       ? oneOf(body.commissionType, "Loai hoa hong", ["PERSONAL_REVENUE", "GROSS_PROFIT", "STORE_REVENUE"] as const)
       : null;
@@ -167,18 +168,13 @@ export class PayrollConfigService {
       : null;
     const row = await prisma.salaryTemplate.create({
       data: {
-        businessId, name, periodType,
-        periodStartDay: monthlyStartDay,
-        periodEndDay: null,
-        customFrom: periodType === "CUSTOM" ? date(body.customFrom, "Tu ngay") : null,
-        customTo: periodType === "CUSTOM" ? date(body.customTo, "Den ngay") : null,
-        commissionEnabled, commissionType, revenueMode,
+        businessId, name, commissionEnabled, commissionType, revenueMode,
         minRevenue: revenueMode === "ABOVE_MIN" ? decimal(body.minRevenue, "Doanh thu toi thieu", 0) : null,
         commissionTiers: parseTiers(body.commissionTiers) as unknown as Prisma.InputJsonValue,
         note: optionalText(body.note, "Ghi chu", 1000),
       },
     });
-    return { template: presentTemplate(row, monthlyStartDay) };
+    return { template: presentTemplate(row) };
   }
 
   async updateTemplate(businessId: string, templateId: string, body: Record<string, unknown>) {
@@ -188,12 +184,12 @@ export class PayrollConfigService {
     const name = body.name === undefined ? existing.name : text(body.name, "Ten mau luong", 150);
     const duplicate = await prisma.salaryTemplate.findFirst({ where: { businessId, name, id: { not: templateId } } });
     if (duplicate) throw new HttpError(409, "Ten mau luong nay da ton tai.");
-    const periodType = body.periodType === undefined ? existing.periodType : oneOf(body.periodType, "Ky han", ["MONTH", "CUSTOM"] as const);
-    const monthlyStartDay = periodType === "MONTH"
-      ? (await prisma.payrollSetting.findUnique({ where: { businessId }, select: { startDayOfMonth: true } }))?.startDayOfMonth ?? 1
-      : null;
-    const commissionEnabled = body.commissionEnabled === undefined
-      ? existing.commissionEnabled : boolean(body.commissionEnabled, "Co hoa hong");
+    const requestedCommission = body.commissionEnabled === undefined
+      ? undefined : boolean(body.commissionEnabled, "Co hoa hong");
+    if (requestedCommission === true && !(await this.globalCommissionEnabled(businessId))) {
+      throw new HttpError(400, "Bat hoa hong trong thiet lap ky luong truoc khi cau hinh mau luong.");
+    }
+    const commissionEnabled = requestedCommission === undefined ? existing.commissionEnabled : requestedCommission;
     const commissionType = commissionEnabled
       ? oneOf(body.commissionType ?? existing.commissionType, "Loai hoa hong", ["PERSONAL_REVENUE", "GROSS_PROFIT", "STORE_REVENUE"] as const)
       : null;
@@ -203,19 +199,14 @@ export class PayrollConfigService {
     const row = await prisma.salaryTemplate.update({
       where: { id: templateId },
       data: {
-        name, periodType,
-        periodStartDay: monthlyStartDay,
-        periodEndDay: null,
-        customFrom: periodType === "CUSTOM" ? date(body.customFrom ?? isoDate(existing.customFrom), "Tu ngay")! : null,
-        customTo: periodType === "CUSTOM" ? date(body.customTo ?? isoDate(existing.customTo), "Den ngay")! : null,
-        commissionEnabled, commissionType, revenueMode,
+        name, commissionEnabled, commissionType, revenueMode,
         minRevenue: revenueMode === "ABOVE_MIN" ? decimal(body.minRevenue ?? existing.minRevenue?.toString() ?? 0, "Doanh thu toi thieu", 0) : null,
         commissionTiers: (body.commissionTiers === undefined
           ? existing.commissionTiers : parseTiers(body.commissionTiers)) as unknown as Prisma.InputJsonValue,
         note: body.note === undefined ? existing.note : optionalText(body.note, "Ghi chu", 1000),
       },
     });
-    return { template: presentTemplate(row, monthlyStartDay) };
+    return { template: presentTemplate(row) };
   }
 
   async removeTemplate(businessId: string, templateId: string) {
@@ -279,6 +270,129 @@ export class PayrollConfigService {
     sheet.addRow(["Muc 1", "0", "5", "0"]);
     sheet.columns = [{ width: 24 }, { width: 20 }, { width: 16 }, { width: 22 }];
     return Buffer.from(await workbook.xlsx.writeBuffer());
+  }
+
+  /** Doc file Excel phu cap va upsert theo ten; dong loi khong lam hong cac dong hop le. */
+  async importAllowances(businessId: string, file: Express.Multer.File) {
+    const sheet = await this.readPolicySheet(file);
+    const errors: Array<{ row: number; message: string }> = [];
+    let created = 0;
+    let updated = 0;
+    for (let index = 2; index <= sheet.rowCount; index += 1) {
+      const row = sheet.getRow(index);
+      const nameValue = sheetText(row.getCell(1).value);
+      const typeValue = sheetText(row.getCell(2).value);
+      const amountValue = sheetText(row.getCell(3).value);
+      if (!nameValue && !typeValue && !amountValue) continue;
+      try {
+        const name = text(nameValue, "Ten phu cap", 150);
+        const amountType = excelChoice(typeValue, AMOUNT_TYPE_LABELS, "Don vi phu cap");
+        const amount = decimal(amountValue, "So tien phu cap", 0, amountType === "PERCENT" ? 100 : 1_000_000_000);
+        const applyMode = amountType === "PERCENT"
+          ? "FIXED"
+          : excelChoice(sheetText(row.getCell(4).value), ALLOWANCE_MODE_LABELS, "Cach ap dung phu cap");
+        const isActive = excelBoolean(sheetText(row.getCell(5).value), true);
+        const existing = await prisma.allowance.findFirst({ where: { businessId, name } });
+        if (existing) {
+          await prisma.allowance.update({
+            where: { id: existing.id },
+            data: { amountType, amount, applyMode, isActive },
+          });
+          updated += 1;
+        } else {
+          await prisma.allowance.create({
+            data: { businessId, name, amountType, amount, applyMode, isActive },
+          });
+          created += 1;
+        }
+      } catch (error) {
+        errors.push({ row: index, message: error instanceof Error ? error.message : "Dong khong hop le." });
+      }
+    }
+    if (!created && !updated && !errors.length) throw new HttpError(400, "File khong co dong phu cap nao.");
+    return { created, updated, errors };
+  }
+
+  async allowanceTemplate() {
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet("Phu cap");
+    sheet.addRow(["Ten phu cap", "Don vi", "Gia tri", "Cach ap dung", "Dang ap dung"]);
+    sheet.getRow(1).font = { bold: true };
+    sheet.addRow(["Phu cap xang xe", "Tien", "500000", "Co dinh", "Co"]);
+    sheet.addRow(["Phu cap an trua", "Phan tram", "5", "Co dinh", "Co"]);
+    sheet.addRow(["Phu cap chuyen can", "Tien", "100000", "Theo ngay cong", "Co"]);
+    sheet.columns = [{ width: 28 }, { width: 14 }, { width: 16 }, { width: 22 }, { width: 16 }];
+    return Buffer.from(await workbook.xlsx.writeBuffer());
+  }
+
+  /** Doc file Excel giam tru va upsert theo ten. */
+  async importDeductions(businessId: string, file: Express.Multer.File) {
+    const sheet = await this.readPolicySheet(file);
+    const errors: Array<{ row: number; message: string }> = [];
+    let created = 0;
+    let updated = 0;
+    for (let index = 2; index <= sheet.rowCount; index += 1) {
+      const row = sheet.getRow(index);
+      const nameValue = sheetText(row.getCell(1).value);
+      const typeValue = sheetText(row.getCell(2).value);
+      const amountValue = sheetText(row.getCell(3).value);
+      if (!nameValue && !typeValue && !amountValue) continue;
+      try {
+        const name = text(nameValue, "Ten giam tru", 150);
+        const amountType = excelChoice(typeValue, AMOUNT_TYPE_LABELS, "Don vi giam tru");
+        const amount = decimal(amountValue, "So tien giam tru", 0, amountType === "PERCENT" ? 100 : 1_000_000_000);
+        const reasonType = excelChoice(sheetText(row.getCell(4).value), DEDUCTION_REASON_LABELS, "Loai vi pham");
+        const conditionType = reasonType === "FIXED"
+          ? "ONCE"
+          : excelChoice(sheetText(row.getCell(5).value), DEDUCTION_CONDITION_LABELS, "Dieu kien giam tru");
+        const intervalMinutes = conditionType === "PER_MINUTES"
+          ? integer(sheetText(row.getCell(6).value), "So phut moi lan tru", 1, 480)
+          : null;
+        const isActive = excelBoolean(sheetText(row.getCell(7).value), true);
+        const existing = await prisma.deduction.findFirst({ where: { businessId, name } });
+        if (existing) {
+          await prisma.deduction.update({
+            where: { id: existing.id },
+            data: { amountType, amount, reasonType, conditionType, intervalMinutes, isActive },
+          });
+          updated += 1;
+        } else {
+          await prisma.deduction.create({
+            data: { businessId, name, amountType, amount, reasonType, conditionType, intervalMinutes, isActive },
+          });
+          created += 1;
+        }
+      } catch (error) {
+        errors.push({ row: index, message: error instanceof Error ? error.message : "Dong khong hop le." });
+      }
+    }
+    if (!created && !updated && !errors.length) throw new HttpError(400, "File khong co dong giam tru nao.");
+    return { created, updated, errors };
+  }
+
+  async deductionTemplate() {
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet("Giam tru");
+    sheet.addRow(["Ten giam tru", "Don vi", "Gia tri", "Loai vi pham", "Dieu kien", "So phut moi lan tru", "Dang ap dung"]);
+    sheet.getRow(1).font = { bold: true };
+    sheet.addRow(["Di muon", "Tien", "50000", "Di muon", "Moi lan vi pham", "", "Co"]);
+    sheet.addRow(["Ve som theo phut", "Tien", "10000", "Ve som", "Theo so phut vuot", "15", "Co"]);
+    sheet.addRow(["Tam ung", "Tien", "200000", "Co dinh", "", "", "Co"]);
+    sheet.columns = [{ width: 28 }, { width: 14 }, { width: 16 }, { width: 18 }, { width: 22 }, { width: 20 }, { width: 16 }];
+    return Buffer.from(await workbook.xlsx.writeBuffer());
+  }
+
+  private async readPolicySheet(file: Express.Multer.File) {
+    const workbook = new ExcelJS.Workbook();
+    try {
+      await workbook.xlsx.load(file.buffer as unknown as Parameters<typeof workbook.xlsx.load>[0]);
+    } catch {
+      throw new HttpError(400, "Khong doc duoc file. Hay dung file Excel .xlsx.");
+    }
+    const sheet = workbook.worksheets[0];
+    if (!sheet || sheet.rowCount < 2) throw new HttpError(400, "File can co tieu de va it nhat mot dong.");
+    if (sheet.rowCount > 1001) throw new HttpError(400, "Moi file toi da 1000 dong.");
+    return sheet;
   }
 
   // === Thiet lap luong cho nhan vien ===

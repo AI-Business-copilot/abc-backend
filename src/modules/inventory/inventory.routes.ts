@@ -3,7 +3,7 @@ import { Router } from "express";
 import { requireBusinessScope } from "../../shared/auth/business-scope.middleware";
 import { requireAnyPermission, requirePermission } from "../../shared/auth/require-permission.middleware";
 import { requireSupabaseIdentity } from "../../shared/auth/supabase-auth.middleware";
-import { requireMultipart, uploadImages, uploadImagesIfMultipart } from "../../shared/http/upload.middleware";
+import { requireMultipart, uploadImages, uploadImagesIfMultipart, uploadLotDocuments } from "../../shared/http/upload.middleware";
 import { InventoryController } from "./inventory.controller";
 
 const router = Router();
@@ -20,6 +20,21 @@ router.patch("/opening-sheets/:id", requirePermission("inventory.receive"), cont
 router.put("/opening-sheets/:id", requirePermission("inventory.receive"), controller.updateSheet.bind(controller));
 router.post("/opening-sheets/:id/apply", requirePermission("inventory.receive"), controller.applySheet.bind(controller));
 router.delete("/opening-sheets/:id", requirePermission("inventory.receive"), controller.removeSheet.bind(controller));
+
+// P5: chứng từ đính kèm lô nạp tồn (metadata + file ảnh/PDF).
+router.get("/opening-sheets/:id/documents", requirePermission("inventory.read"), controller.listSheetDocuments.bind(controller));
+router.post(
+  "/opening-sheets/:id/documents",
+  requirePermission("inventory.receive"),
+  requireMultipart,
+  uploadLotDocuments,
+  controller.uploadSheetDocuments.bind(controller),
+);
+router.delete(
+  "/opening-sheet-documents/:documentId",
+  requirePermission("inventory.receive"),
+  controller.removeSheetDocument.bind(controller),
+);
 
 router.get("/variants", requirePermission("inventory.read"), controller.variants.bind(controller));
 router.get("/variants/:variantId/lots", requirePermission("inventory.read"), controller.getVariantLots.bind(controller));
@@ -87,6 +102,11 @@ router.get("/lots/attention", requirePermission("inventory.lot.read"), controlle
 router.get("/lot-items/barcode/:barcode", requirePermission("inventory.read"), controller.getLotItemByBarcode.bind(controller));
 router.get("/lots/:id", requirePermission("inventory.lot.read"), controller.getLot.bind(controller));
 router.post("/lots/:lotId/items/:itemId/quarantine", requirePermission("inventory.scrap.create"), controller.quarantineLot.bind(controller));
+
+// Hàng không theo lô thì cách ly ở cấp SKU. Bỏ cách ly khi kiểm tra lại thấy hàng còn dùng được.
+router.post("/variants/:variantId/quarantine", requirePermission("inventory.scrap.create"), controller.quarantineVariant.bind(controller));
+router.delete("/variants/:variantId/quarantine", requirePermission("inventory.scrap.create"), controller.releaseVariantQuarantine.bind(controller));
+router.get("/variants/:variantId/quarantine", requirePermission("inventory.lot.read"), controller.getVariantQuarantine.bind(controller));
 
 // F08: the shelves and the positions on them. Reading the shelves is part of the lot list,
 // so it needs the same permission as reading the lots.

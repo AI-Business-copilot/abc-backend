@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  annualKey,
   attendanceMinutes,
   earlyLeaveMinutes,
   lateMinutes,
@@ -9,6 +10,7 @@ import {
   scheduleEndDate,
   scheduleOccursOnDate,
   shiftHours,
+  shiftsOverlap,
   summarizeAttendance,
 } from "../modules/hr/attendance-calculations";
 
@@ -40,6 +42,40 @@ describe("attendance calculations", () => {
       scheduleEndDate(new Date("2026-11-30T00:00:00.000Z"), "DAY", 3, 4).toISOString(),
       "2026-12-09T00:00:00.000Z",
     );
+    assert.equal(
+      scheduleEndDate(new Date("2026-11-30T00:00:00.000Z"), "MONTH", 1, 3).toISOString(),
+      "2027-01-31T00:00:00.000Z",
+    );
+    assert.equal(
+      scheduleEndDate(new Date("2026-11-30T00:00:00.000Z"), "ONCE", 1, 1).toISOString(),
+      "2026-11-30T00:00:00.000Z",
+    );
+  });
+
+  it("repeats monthly on selected days and only once for ONCE schedules", () => {
+    const monthlySchedule = {
+      ...mondaySchedule,
+      repeatUnit: "MONTH",
+      weekdays: [],
+      monthDays: [1, 15],
+      workingHolidayIds: [],
+    };
+    assert.equal(scheduleOccursOnDate(monthlySchedule, new Date("2026-12-01T00:00:00.000Z")), true);
+    assert.equal(scheduleOccursOnDate(monthlySchedule, new Date("2026-12-15T00:00:00.000Z")), true);
+    assert.equal(scheduleOccursOnDate(monthlySchedule, new Date("2026-12-02T00:00:00.000Z")), false);
+    assert.equal(scheduleOccursOnDate(monthlySchedule, new Date("2027-01-15T00:00:00.000Z")), true);
+
+    const onceSchedule = {
+      ...mondaySchedule,
+      startDate: new Date("2026-12-01T00:00:00.000Z"),
+      endDate: new Date("2026-12-01T00:00:00.000Z"),
+      repeatUnit: "ONCE",
+      weekdays: [],
+      monthDays: [],
+      workingHolidayIds: [],
+    };
+    assert.equal(scheduleOccursOnDate(onceSchedule, new Date("2026-12-01T00:00:00.000Z")), true);
+    assert.equal(scheduleOccursOnDate(onceSchedule, new Date("2026-12-08T00:00:00.000Z")), false);
   });
 
   it("does not schedule occurrences beyond the calculated end date", () => {
@@ -90,5 +126,26 @@ describe("attendance calculations", () => {
       lateMinutes: 7,
       earlyLeaveMinutes: 18,
     });
+  });
+
+  it("matches annual holidays and detects overlapping shift windows", () => {
+    assert.equal(
+      annualKey(new Date("2026-05-01T00:00:00.000Z")),
+      annualKey(new Date("2000-05-01T00:00:00.000Z")),
+    );
+    assert.equal(
+      shiftsOverlap(
+        { start: new Date("2026-12-01T01:00:00.000Z"), end: new Date("2026-12-01T05:00:00.000Z") },
+        { start: new Date("2026-12-01T04:00:00.000Z"), end: new Date("2026-12-01T08:00:00.000Z") },
+      ),
+      true,
+    );
+    assert.equal(
+      shiftsOverlap(
+        { start: new Date("2026-12-01T01:00:00.000Z"), end: new Date("2026-12-01T05:00:00.000Z") },
+        { start: new Date("2026-12-01T05:00:00.000Z"), end: new Date("2026-12-01T08:00:00.000Z") },
+      ),
+      false,
+    );
   });
 });

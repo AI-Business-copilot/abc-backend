@@ -31,6 +31,8 @@ model Business {
   categories              Category[]                 @relation("categories_business_id")
   categoryAttributes      CategoryAttribute[]        @relation("category_attributes_business_id")
   productTemplates        ProductTemplate[]          @relation("product_templates_business_id")
+  productUnits            ProductUnit[]              @relation("product_units_business_id")
+  productVariantUnits     ProductVariantUnit[]       @relation("product_variant_units_business_id")
   attributes              Attribute[]                @relation("attributes_business_id")
   attributeValues         AttributeValue[]           @relation("attribute_values_business_id")
   productVariants         ProductVariant[]           @relation("product_variants_business_id")
@@ -372,6 +374,7 @@ model ProductTemplate {
   business         Business          @relation("product_templates_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   category         Category?         @relation("product_templates_category_id", fields: [categoryId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   productVariants  ProductVariant[]  @relation("product_variants_template_id")
+  units            ProductUnit[]     @relation("product_units_template_id")
   promotionTargets PromotionTarget[] @relation("promotion_targets_product_template_id")
 
   @@unique([businessId, name], map: "uq_template_tenant_name")
@@ -430,12 +433,16 @@ model ProductVariant {
   /// SQL CHECK (pack_size > 0); can ap dung bang SQL rieng.
   packSize         Int       @default(1) @map("pack_size")
   isLockedForAudit Boolean   @default(false) @map("is_locked_for_audit")
+  /// O ke mac dinh cua SKU. Lo hang moi nap se duoc gan vao o nay neu chua chon vi tri.
+  defaultShelfCellId String? @map("default_shelf_cell_id") @db.Uuid
   isActive         Boolean?  @default(true) @map("is_active")
   createdAt        DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt        DateTime? @default(now()) @map("updated_at") @db.Timestamptz(6)
 
   business               Business                @relation("product_variants_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   template               ProductTemplate         @relation("product_variants_template_id", fields: [templateId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  units                  ProductVariantUnit[]    @relation("product_variant_units_variant_id")
+  defaultShelfCell       InventoryShelfCell?     @relation("product_variants_default_shelf_cell_id", fields: [defaultShelfCellId], references: [id], onDelete: SetNull, onUpdate: NoAction)
   variantAttributeValues VariantAttributeValue[] @relation("variant_attribute_values_variant_id")
   productLotItems        ProductLotItem[]        @relation("product_lot_items_variant_id")
   inventoryBalances      InventoryBalance[]      @relation("inventory_balances_variant_id")
@@ -462,6 +469,60 @@ model ProductVariant {
   @@unique([businessId, id], map: "uq_variant_tenant_id")
   @@unique([businessId, barcode], map: "uq_variant_tenant_barcode")
   @@map("product_variants")
+}
+
+/// Mot don vi tinh cua san pham (mau cha). Don vi co so co factor = 1; cac don vi lon hon
+/// quy doi ve don vi co so bang factor (vd 1 thung = 100 tuýp thi factor = 100).
+/// Gia ban va barcode nam o ProductVariantUnit vi chung khac nhau theo tung bien the.
+model ProductUnit {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId String    @map("business_id") @db.Uuid
+  templateId String    @map("template_id") @db.Uuid
+  /// Ten don vi, vd "Tuýp", "Thung".
+  name       String    @db.VarChar(50)
+  /// So don vi co so trong mot don vi nay. Don vi co so luon la 1.
+  factor     Int       @default(1)
+  isBase     Boolean   @default(false) @map("is_base")
+  /// Gia ban goi y cho don vi, dung khi bien the chua dat gia rieng.
+  salePrice  Decimal?  @map("sale_price") @db.Decimal(12, 2)
+  sortOrder  Int       @default(0) @map("sort_order")
+  isActive   Boolean   @default(true) @map("is_active")
+  createdAt  DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime? @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  business     Business             @relation("product_units_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  template     ProductTemplate      @relation("product_units_template_id", fields: [templateId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  variantUnits ProductVariantUnit[] @relation("product_variant_units_unit_id")
+
+  @@unique([templateId, name], map: "uq_product_unit_template_name")
+  @@unique([businessId, id], map: "uq_product_unit_tenant_id")
+  @@index([businessId, templateId], map: "idx_product_units_business_template")
+  @@map("product_units")
+}
+
+/// Mot don vi duoc bat cho mot bien the cu the. Chi cac bien the co dong o day moi ban/nhap
+/// duoc theo don vi do. Barcode o day la ma in tren bao bi cua don vi (vd tem thung).
+model ProductVariantUnit {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId String    @map("business_id") @db.Uuid
+  variantId  String    @map("variant_id") @db.Uuid
+  unitId     String    @map("unit_id") @db.Uuid
+  /// Ma vach in tren bao bi cua don vi nay. Duy nhat trong mot cua hang.
+  barcode    String?   @db.VarChar(100)
+  /// Gia ban cua don vi nay cho bien the nay. Bo trong thi lay ProductUnit.salePrice.
+  salePrice  Decimal?  @map("sale_price") @db.Decimal(12, 2)
+  isActive   Boolean   @default(true) @map("is_active")
+  createdAt  DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime? @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  business Business     @relation("product_variant_units_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  variant  ProductVariant @relation("product_variant_units_variant_id", fields: [variantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  unit     ProductUnit  @relation("product_variant_units_unit_id", fields: [unitId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([variantId, unitId], map: "uq_product_variant_unit")
+  @@unique([businessId, barcode], map: "uq_product_variant_unit_barcode")
+  @@index([businessId, variantId], map: "idx_product_variant_units_business_variant")
+  @@map("product_variant_units")
 }
 
 model VariantAttributeValue {
@@ -594,6 +655,7 @@ model InventoryShelfCell {
   business Business         @relation("inventory_shelf_cells_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   shelf    InventoryShelf   @relation("inventory_shelf_cells_shelf_id", fields: [shelfId], references: [id], onDelete: Cascade, onUpdate: NoAction)
   items    ProductLotItem[] @relation("product_lot_items_shelf_cell_id")
+  defaultForVariants ProductVariant[] @relation("product_variants_default_shelf_cell_id")
   audits   StockAudit[]     @relation("stock_audits_shelf_cell_id")
 
   @@unique([shelfId, level, slot], map: "uq_inventory_shelf_cell_position")
@@ -759,6 +821,32 @@ model OpeningStockItem {
   lotItem ProductLotItem?   @relation("opening_stock_items_lot_item_id", fields: [lotItemId], references: [id], onDelete: Restrict, onUpdate: NoAction)
 
   @@map("opening_stock_items")
+}
+
+/// Chứng từ đính kèm của một phiếu nạp tồn / lô nạp tồn.
+/// File nằm trong bucket riêng (lot-documents); bảng này chỉ lưu metadata và đường dẫn.
+model OpeningStockDocument {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId  String    @map("business_id") @db.Uuid
+  sheetId     String    @map("sheet_id") @db.Uuid
+  /// Lô hàng liên quan (nếu chứng từ gắn với một lô cụ thể).
+  lotId       String?   @map("lot_id") @db.Uuid
+  /// Mã lô dạng chữ để vẫn đọc được khi lô bị xoá hoặc chưa tạo.
+  lotNumber   String?   @map("lot_number") @db.VarChar(100)
+  /// Tên hiển thị của chứng từ, ví dụ "Hoá đơn nhập hàng".
+  name        String    @db.VarChar(255)
+  /// Loại chứng từ: INVOICE / DELIVERY_NOTE / QUALITY / OTHER.
+  docType     String    @default("OTHER") @map("doc_type") @db.VarChar(50)
+  note        String?
+  storagePath String    @map("storage_path") @db.VarChar(500)
+  mimeType    String    @map("mime_type") @db.VarChar(100)
+  fileSize    Int       @map("file_size")
+  uploadedBy  String    @map("uploaded_by") @db.Uuid
+  createdAt   DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([businessId, sheetId], map: "idx_opening_stock_documents_sheet")
+  @@index([businessId, lotId], map: "idx_opening_stock_documents_lot")
+  @@map("opening_stock_documents")
 }
 
 model PurchaseOrder {
@@ -1980,17 +2068,11 @@ model AttendanceRecord {
 }
 
 model PayrollSetting {
-  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  businessId      String    @unique(map: "uq_hr_payroll_settings_business") @map("business_id") @db.Uuid
-  startDayOfMonth Int       @default(1) @map("start_day_of_month")
-  hasCommission   Boolean   @default(false) @map("has_commission")
-  paidHolidayIds  Json      @default("[]") @map("paid_holiday_ids")
-  periodType      String    @default("MONTH") @map("period_type")
-  fromDate        DateTime? @map("from_date") @db.Date
-  toDate          DateTime? @map("to_date") @db.Date
-  applyToAll      Boolean   @default(true) @map("apply_to_all")
-  employeeIds     Json      @default("[]") @map("employee_ids")
-  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId      String   @unique(map: "uq_hr_payroll_settings_business") @map("business_id") @db.Uuid
+  startDayOfMonth Int      @default(1) @map("start_day_of_month")
+  hasCommission   Boolean  @default(false) @map("has_commission")
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   business Business @relation("hr_payroll_settings_business_id", fields: [businessId], references: [id], onDelete: Cascade)
 
@@ -1998,22 +2080,17 @@ model PayrollSetting {
 }
 
 model SalaryTemplate {
-  id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  businessId        String    @map("business_id") @db.Uuid
-  name              String    @db.VarChar(150)
-  periodType        String    @default("MONTH") @map("period_type")
-  periodStartDay    Int?      @map("period_start_day")
-  periodEndDay      Int?      @map("period_end_day")
-  customFrom        DateTime? @map("custom_from") @db.Date
-  customTo          DateTime? @map("custom_to") @db.Date
-  commissionEnabled Boolean   @default(false) @map("commission_enabled")
-  commissionType    String?   @map("commission_type")
-  revenueMode       String?   @map("revenue_mode")
-  minRevenue        Decimal?  @map("min_revenue") @db.Decimal(14, 2)
-  commissionTiers   Json      @default("[]") @map("commission_tiers")
-  note              String?   @db.Text
-  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id                String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId        String   @map("business_id") @db.Uuid
+  name              String   @db.VarChar(150)
+  commissionEnabled Boolean  @default(false) @map("commission_enabled")
+  commissionType    String?  @map("commission_type")
+  revenueMode       String?  @map("revenue_mode")
+  minRevenue        Decimal? @map("min_revenue") @db.Decimal(14, 2)
+  commissionTiers   Json     @default("[]") @map("commission_tiers")
+  note              String?  @db.Text
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   business Business         @relation("hr_salary_templates_business_id", fields: [businessId], references: [id], onDelete: Cascade)
   salaries EmployeeSalary[]

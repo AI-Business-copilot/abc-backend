@@ -2,6 +2,8 @@ import { Prisma } from "@prisma/client";
 
 const DAY_MS = 86_400_000;
 
+export type ScheduleRepeatUnit = "DAY" | "WEEK" | "MONTH" | "ONCE";
+
 export interface ScheduleOccurrenceSource {
   startDate: Date;
   endDate: Date | null;
@@ -37,25 +39,44 @@ export function scheduleOccursOnDate(
   if (schedule.status !== "ACTIVE") return false;
   const dateOnly = new Date(utcDay(workDate));
   if (dateOnly < schedule.startDate || (schedule.endDate && dateOnly > schedule.endDate)) return false;
-  if (schedule.repeatUnit !== "DAY" && schedule.repeatUnit !== "WEEK") return false;
+  if (!["DAY", "WEEK", "MONTH", "ONCE"].includes(schedule.repeatUnit)) return false;
+  if (holidayId && !stringIds(schedule.workingHolidayIds).includes(holidayId)) return false;
 
+  if (schedule.repeatUnit === "ONCE") {
+    return utcDay(dateOnly) === utcDay(schedule.startDate);
+  }
+
+  if (schedule.repeatUnit === "MONTH") {
+    const monthOffset = (dateOnly.getUTCFullYear() - schedule.startDate.getUTCFullYear()) * 12
+      + dateOnly.getUTCMonth() - schedule.startDate.getUTCMonth();
+    if (monthOffset < 0 || monthOffset % schedule.repeatCount !== 0) return false;
+    return schedule.monthDays.includes(dateOnly.getUTCDate());
+  }
+
+  // DAY la kieu lap cu (moi N ngay), giu lai de doc du lieu da tao truoc day.
   const dayOffset = Math.round((utcDay(dateOnly) - utcDay(schedule.startDate)) / DAY_MS);
   if (schedule.repeatUnit === "WEEK") {
     if (Math.floor(dayOffset / 7) % schedule.repeatCount !== 0) return false;
-  } else if (dayOffset % schedule.repeatCount !== 0) return false;
-
-  if (holidayId && !stringIds(schedule.workingHolidayIds).includes(holidayId)) return false;
-  return schedule.repeatUnit === "WEEK"
-    ? schedule.weekdays.includes(dateOnly.getUTCDay())
-    : schedule.monthDays.includes(dateOnly.getUTCDate());
+    return schedule.weekdays.includes(dateOnly.getUTCDay());
+  }
+  if (dayOffset % schedule.repeatCount !== 0) return false;
+  return schedule.monthDays.includes(dateOnly.getUTCDate());
 }
 
 export function scheduleEndDate(
   startDate: Date,
-  repeatUnit: "DAY" | "WEEK",
+  repeatUnit: ScheduleRepeatUnit,
   repeatCount: number,
   repeatCycles: number,
 ) {
+  if (repeatUnit === "ONCE") return new Date(utcDay(startDate));
+  if (repeatUnit === "MONTH") {
+    return new Date(Date.UTC(
+      startDate.getUTCFullYear(),
+      startDate.getUTCMonth() + (repeatCycles - 1) * repeatCount + 1,
+      0,
+    ));
+  }
   const endOffsetDays = repeatUnit === "WEEK"
     ? ((repeatCycles - 1) * repeatCount + 1) * 7 - 1
     : (repeatCycles - 1) * repeatCount;
@@ -64,6 +85,18 @@ export function scheduleEndDate(
     startDate.getUTCMonth(),
     startDate.getUTCDate() + endOffsetDays,
   ));
+}
+
+/** Khoa ngay/thang de so sanh ngay le lap lai hang nam, khong phu thuoc nam luu. */
+export function annualKey(value: Date) {
+  return `${String(value.getUTCMonth() + 1).padStart(2, "0")}-${String(value.getUTCDate()).padStart(2, "0")}`;
+}
+
+export function shiftsOverlap(
+  first: { start: Date; end: Date },
+  second: { start: Date; end: Date },
+) {
+  return first.start < second.end && second.start < first.end;
 }
 
 export function localShiftTimes(workDate: Date, startTime: string, endTime: string) {

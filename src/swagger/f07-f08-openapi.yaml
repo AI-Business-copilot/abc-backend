@@ -1839,6 +1839,67 @@ paths:
         '200':
           description: Lot item quarantined
 
+  /inventory/variants/{variantId}/quarantine:
+    post:
+      tags: [F08 Lot Management]
+      summary: Quarantine stock of a SKU that has no lot
+      description: "Permission: inventory.scrap.create. Hàng không theo lô giữ số lượng cách ly ở cấp SKU, nên cả SKU ngừng bán cho tới khi phiếu hủy được duyệt hoặc cách ly được bỏ."
+      parameters:
+        - $ref: '#/components/parameters/businessIdHeader'
+        - name: variantId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [quantity]
+              properties:
+                quantity:
+                  type: integer
+                  minimum: 1
+                note:
+                  type: string
+                  maxLength: 500
+      responses:
+        '200':
+          description: SKU quarantined
+    delete:
+      tags: [F08 Lot Management]
+      summary: Release a quarantined SKU
+      description: "Permission: inventory.scrap.create. Bỏ cách ly khi kiểm tra lại thấy hàng còn dùng được. Không bỏ được khi còn phiếu hủy chờ duyệt, vì phiếu đó đang chờ đúng số hàng này."
+      parameters:
+        - $ref: '#/components/parameters/businessIdHeader'
+        - name: variantId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Quarantine released
+    get:
+      tags: [F08 Lot Management]
+      summary: Read the quarantine of a SKU
+      description: "Permission: inventory.lot.read. Trả về null khi SKU đang bán bình thường."
+      parameters:
+        - $ref: '#/components/parameters/businessIdHeader'
+        - name: variantId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The quarantine row, or null when the SKU is not quarantined
+
   /inventory/scrap-orders:
     post:
       tags: [F08 Scrap Management]
