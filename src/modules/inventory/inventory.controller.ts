@@ -665,6 +665,15 @@ export class InventoryController {
     }
   }
 
+  /** Every quarantine confirmation of a lot item, newest first. */
+  async quarantineHistory(req: Request, res: Response) {
+    try {
+      return res.json(await lotService.quarantineHistory(String(res.locals.businessId || ""), String(req.params.itemId)));
+    } catch (err: any) {
+      return fail(res, err);
+    }
+  }
+
   /** Cách ly một số lượng hàng của SKU không theo lô, chờ lập phiếu hủy. */
   async quarantineVariant(req: Request, res: Response) {
     try {
@@ -680,6 +689,15 @@ export class InventoryController {
     }
   }
 
+  /** A lot item's handling at its mark: return terms and status, quarantine progress, next step. */
+  async lotItemHandling(req: Request, res: Response) {
+    try {
+      return res.json({ handling: await lotService.lotItemHandling(String(res.locals.businessId || ""), String(req.params.itemId)) });
+    } catch (err: any) {
+      return fail(res, err);
+    }
+  }
+
   /** Trạng thái cách ly cấp SKU; null khi SKU đang bán bình thường. */
   async getVariantQuarantine(req: Request, res: Response) {
     try {
@@ -688,6 +706,16 @@ export class InventoryController {
         String(req.params.variantId),
       );
       return res.json(result);
+    } catch (err: any) {
+      return fail(res, err);
+    }
+  }
+
+  /** The current handling of several lot items, `?ids=a,b`: the alerts use it to show what changed since the analysis. */
+  async lotItemsHandling(req: Request, res: Response) {
+    try {
+      const ids = String(req.query.ids ?? "").split(",").map((id) => id.trim()).filter(Boolean);
+      return res.json({ handling: await lotService.lotItemsHandling(String(res.locals.businessId || ""), ids) });
     } catch (err: any) {
       return fail(res, err);
     }

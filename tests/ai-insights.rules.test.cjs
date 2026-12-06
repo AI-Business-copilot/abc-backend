@@ -2,7 +2,7 @@ require("ts-node/register/transpile-only");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { analyze, scoreFindings } = require("../src/modules/ai-insights/engine.ts");
+const { analyze, scoreFindings, withoutLowStockCoveredBy } = require("../src/modules/ai-insights/engine.ts");
 const { DEFAULT_SETTINGS, resolveSettings } = require("../src/modules/ai-insights/settings.ts");
 const { detectLowStock } = require("../src/modules/ai-insights/rules/low-stock.ts");
 const { detectSlowMoving } = require("../src/modules/ai-insights/rules/slow-moving.ts");
@@ -100,20 +100,16 @@ test("overstock: ignores products without demand and computes excess against tar
   assert.equal(detectOverstock(snap(variant({ dailySales: steady(1), stockAvailable: 60 })), DEFAULT_SETTINGS).length, 0);
 });
 
-test("expiration risk: FEFO gives earlier lots first claim on demand", () => {
-  const lots = [
-    { lotItemId: "l2", lotNumber: "B", expirationDate: "2026-12-14", quantity: 30, alertDaysBefore: 30, status: "WARNING" },
-    { lotItemId: "l1", lotNumber: "A", expirationDate: "2026-11-24", quantity: 20, alertDaysBefore: 30, status: "WARNING" },
-  ];
-  // 1 unit/day: lot A has 10 days -> sells 10 of 20; lot B has 30 days, 10 days of demand already taken -> sells 20 of 30.
+test("expiration risk: FEFO gives earlier lots first claim on demand, counted up to each lot's handling mark", () => {
+  // Handling mark 30 days before expiry. 1 unit/day: lot A sells for 20 days -> 20 of 30; lot B sells for 40 days,
+  // 20 of which lot A already took -> 20 of 40.
+  const lots = [lotIn(70, 40, "l2"), lotIn(50, 30, "l1")];
   const found = detectExpirationRisk(snap(variant({ dailySales: steady(1), lots })), DEFAULT_SETTINGS);
   const a = found.find((f) => f.lotItemId === "l1");
   const b = found.find((f) => f.lotItemId === "l2");
-  assert.equal(a.metrics.atRiskQty, 10);
-  assert.equal(a.severity, "HIGH");
-  assert.equal(b.metrics.atRiskQty, 10);
-  assert.equal(b.severity, "HIGH"); // 30 days left is inside the clearance stage
-  assert.equal(b.metrics.stage, "CLEARANCE");
+  assert.deepEqual([a.metrics.sellDays, a.metrics.projectedSellableQty, a.metrics.atRiskQty], [20, 20, 10]);
+  assert.deepEqual([b.metrics.sellDays, b.metrics.projectedSellableQty, b.metrics.atRiskQty], [40, 20, 20]);
+  assert.equal(b.metrics.stage, "DISCOUNT");
 });
 
 const lotIn = (days, quantity, id = "x") => ({ lotItemId: id, lotNumber: id.toUpperCase(), quantity, alertDaysBefore: 30, status: "HEALTHY", expirationDate: new Date(Date.parse(`${TODAY}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10) });
@@ -123,12 +119,25 @@ test("expiration risk: stage and severity follow the days left, and the plan sta
     const found = detectExpirationRisk(snap(variant({ dailySales: steady(perDay), lots: [lotIn(days, quantity)] })), DEFAULT_SETTINGS);
     return found[0] ? [found[0].metrics.stage, found[0].severity, found[0].suggestedAction] : null;
   };
-  assert.deepEqual(stageOf(150, 300), ["PLAN", "LOW", "PROMOTE"]); // sells 150 of 300: half at risk
+  assert.deepEqual(stageOf(150, 300), ["PLAN", "LOW", "PROMOTE"]); // sells 120 of 300 before the mark
   assert.deepEqual(stageOf(60, 100), ["DISCOUNT", "MEDIUM", "PROMOTE"]);
-  assert.deepEqual(stageOf(30, 100), ["CLEARANCE", "HIGH", "CLEARANCE"]);
-  assert.equal(stageOf(91, 100), null); // 9 of 100 at risk: too few to plan for
-  assert.equal(stageOf(150, 160), null); // 10 of 160 at risk is under a quarter
+  // At the mark nothing more is sold: the whole lot is quarantined, as no return terms were stated.
+  assert.deepEqual(stageOf(30, 100), ["CLEARANCE", "HIGH", "QUARANTINE"]);
+  assert.equal(stageOf(121, 100), null); // 9 of 100 at risk: too few to plan for
+  assert.equal(stageOf(150, 130), null); // 10 of 130 at risk is under a quarter
   assert.equal(stageOf(200, 500), null); // beyond the plan window
+});
+
+test("expiration risk: at the mark a lot goes back to a supplier that takes it, and only the unrefunded cost is at risk", () => {
+  const lot = (terms) => detectExpirationRisk(snap(variant({ costPrice: 100, dailySales: steady(1), lots: [{ ...lotIn(20, 50), ...terms }] })), DEFAULT_SETTINGS)[0];
+  const back = lot({ returnable: true, refundPct: 60 });
+  assert.deepEqual([back.reasonCode, back.suggestedAction, back.metrics.handling, back.metrics.atRiskQty, back.valueAtRisk], ["AT_HANDLING_MARK", "RETURN_TO_SUPPLIER", "RETURN", 50, 2000]);
+  assert.deepEqual([back.metrics.returnable, back.metrics.refundPct], [true, 60]);
+  const kept = lot({ returnable: false, refundPct: null });
+  assert.deepEqual([kept.suggestedAction, kept.metrics.handling, kept.valueAtRisk], ["QUARANTINE", "QUARANTINE", 5000]);
+  // Before the mark the loss already counts the refund the lot would get back.
+  const early = detectExpirationRisk(snap(variant({ costPrice: 100, dailySales: steady(1), lots: [{ ...lotIn(60, 100), returnable: true, refundPct: 50 }] })), DEFAULT_SETTINGS)[0];
+  assert.deepEqual([early.metrics.atRiskQty, early.valueAtRisk, early.suggestedAction], [70, 3500, "PROMOTE"]);
 });
 
 test("expiration risk: the stages follow the shop's own settings instead of the days stored on the lot", () => {
@@ -215,6 +224,15 @@ test("scoring ranks by severity then value, and fingerprints are stable", () => 
   ]);
   assert.deepEqual(scored.map((f) => f.priorityScore), [100, 85, 100]);
   assert.equal(scored[0].fingerprint, "OVERSTOCK:a:");
+});
+
+test("without a forecast a product that keeps an open stockout alert gets no second low-stock alert", () => {
+  const rows = [
+    { type: "LOW_STOCK", variantId: "kept" }, { type: "LOW_STOCK", variantId: "other" },
+    { type: "STOCKOUT_RISK", variantId: "kept" }, { type: "OVERSTOCK", variantId: "kept" },
+  ];
+  assert.deepEqual(withoutLowStockCoveredBy(rows, new Set(["kept"])).map((f) => `${f.type}:${f.variantId}`), ["LOW_STOCK:other", "STOCKOUT_RISK:kept", "OVERSTOCK:kept"]);
+  assert.equal(withoutLowStockCoveredBy(rows, new Set()).length, 4);
 });
 
 test("settings: defaults merge, out-of-range and inconsistent values are rejected", () => {

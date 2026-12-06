@@ -7,6 +7,7 @@ import { actor, atomic } from "../purchases/purchases-transaction";
 import { promotionsService } from "../promotions/promotions.service";
 import type { PromotionCartLine } from "../promotions/promotion-calculator";
 import type { LotSegment } from "../promotions/lot-promotion";
+import { loadLotHandling } from "../inventory/services/lot-handling";
 
 const include = { orderItems: { include: { lotItem: { include: { lot: true } }, variant: { select: { sku: true, template: { select: { id: true, name: true, categoryId: true } } } } } }, orderPayments: true, customer: true, cashier: { select: { id: true, fullName: true, email: true } } } as const;
 const listInclude = {
@@ -66,16 +67,37 @@ export async function allocateStock(tx: Prisma.TransactionClient, businessId: st
       // A quarantined lot item holds goods that must not be sold. The quarantine does not lower
       // the balance, so the lot status is what keeps the goods off the shelf.
       ? { lotItem: { is: { businessId, variantId, expirationDate: { gte: today }, status: { not: "QUARANTINED" } } } }
-      : { lotItemId: null }) }, include: { lotItem: true },
+      : { lotItemId: null }) }, include: { lotItem: { include: { lot: { select: { lotNumber: true } } } } },
   });
   balances.sort((a, b) => (a.lotItem?.expirationDate.getTime() ?? 0) - (b.lotItem?.expirationDate.getTime() ?? 0) || a.id.localeCompare(b.id));
+  // A lot stops selling at its near-expiry handling mark (the SKU's, or earlier when the supplier's return window opens
+  // earlier): from then on it goes back to the supplier or is quarantined, so the till does not take from it.
+  const atMark: Array<{ lotNumber: string; markDate: string }> = [];
+  let sellable = balances;
+  if (variant.template.hasLotTracking && balances.length) {
+    const lots = [...new Map(balances.flatMap((balance) => balance.lotItem ? [[balance.lotItem.id, balance.lotItem] as const] : [])).values()];
+    const handling = await loadLotHandling(businessId, lots.map((lot) => ({
+      id: lot.id, variantId: lot.variantId, expirationDate: lot.expirationDate, status: lot.status, quarantineQty: lot.quarantineQty, onHand: 0, damaged: 0,
+    })), { db: tx, today: today.toISOString().slice(0, 10), withReturns: false });
+    const numberOf = new Map(lots.map((lot) => [lot.id, lot.lot?.lotNumber ?? lot.id]));
+    sellable = balances.filter((balance) => {
+      const lot = balance.lotItemId ? handling.get(balance.lotItemId) : undefined;
+      if (!lot || lot.stage === "BEFORE_MARK") return true;
+      if (Math.max(0, balance.quantityOnHand - balance.damagedQuantity) > 0) atMark.push({ lotNumber: numberOf.get(lot.lotItemId) ?? lot.lotItemId, markDate: lot.markDate });
+      return false;
+    });
+  }
   let remaining = requested;
   const allocations = [];
-  for (const balance of balances) {
+  for (const balance of sellable) {
     const take = Math.min(remaining, Math.max(0, balance.quantityOnHand - balance.damagedQuantity));
     if (take) allocations.push({ balance, quantity: take });
     remaining -= take;
     if (!remaining) break;
+  }
+  if (remaining && atMark.length) {
+    const lots = atMark.map((lot) => `${lot.lotNumber} (mốc ${lot.markDate.split("-").reverse().join("/")})`).join(", ");
+    throw new HttpError(409, `Không đủ hàng bán được cho SKU ${variant.sku}: lô ${lots} đã đến mốc xử lý cận date nên không được bán nữa — hãy trả nhà cung cấp hoặc cách ly.`);
   }
   if (remaining) throw new HttpError(409, `Insufficient sellable stock for SKU ${variant.sku}.`);
   return { variant, allocations };

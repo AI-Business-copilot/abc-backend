@@ -64,6 +64,20 @@ export interface ForecastDetails {
   backtest: BacktestScore | null;
   warnings: string[];
   calibrationScale: number;
+  /** What the past forecasts of this product said about the level of this one; set by the analysis, not by the service. */
+  correction?: ForecastCorrection;
+}
+
+export type CorrectionReason = "APPLIED" | "NOT_ENOUGH_WINDOWS" | "INCONSISTENT" | "SMALL_DEVIATION";
+
+export interface ForecastCorrection {
+  /** The factor sent to the forecast service; 1 when nothing is corrected. */
+  scale: number;
+  reason: CorrectionReason;
+  /** Past weeks the decision rests on. */
+  windows: number;
+  /** Median of actual sales divided by the forecast before correction; null without windows. */
+  medianRatio: number | null;
 }
 
 export interface ForecastResult {

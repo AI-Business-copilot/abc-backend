@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { HttpError } from "../../shared/http/http-error";
 import { addDays } from "../ai-insights/snapshot/build-snapshot";
 import type { InsightSettings, Snapshot } from "../ai-insights/types";
-import type { Confidence, ForecastComparison, ForecastModelName, ForecastResult, ForecastTotals, NextDayForecast } from "./forecast";
+import type { Confidence, ForecastComparison, ForecastCorrection, ForecastModelName, ForecastResult, ForecastTotals, NextDayForecast } from "./forecast";
 import type { PromotionContext } from "./forecast-context";
 import { parseForecastResponseV2, parsePriceResponse, toV2Variant, type PriceResponse, type V2Variant } from "./forecast-client-v2";
 
@@ -118,6 +118,8 @@ export interface ForecastContext {
   promotions?: PromotionContext;
   /** Shop-level level correction (1 = none) learned from past forecasts. */
   calibrationScale?: number;
+  /** What past forecasts of each product say about the level of the next one; a product's own factor is sent with it. */
+  corrections?: ReadonlyMap<string, ForecastCorrection>;
 }
 
 export async function attachForecasts(snapshot: Snapshot, settings: InsightSettings, context: ForecastContext = {}): Promise<Snapshot> {
@@ -129,7 +131,11 @@ export async function attachForecasts(snapshot: Snapshot, settings: InsightSetti
   for (let start = 0; start < snapshot.variants.length; start += 200) {
     const batch = snapshot.variants.slice(start, start + 200);
     const variants = api === "v2"
-      ? batch.map((variant) => toV2Variant(variant, snapshot.asOf, settings, context.promotions))
+      ? batch.map((variant) => {
+        const payload = toV2Variant(variant, snapshot.asOf, settings, context.promotions);
+        const scale = context.corrections?.get(variant.variantId)?.scale;
+        return scale !== undefined && scale !== 1 ? { ...payload, calibration_scale: scale } : payload;
+      })
       : batch.map((variant) => {
         if (!variant.grossDailySales) throw new HttpError(500, "Không có chuỗi số bán POS để dự báo.");
         const days = Math.min(variant.ageDays, variant.grossDailySales.length);
@@ -168,7 +174,12 @@ export async function attachForecasts(snapshot: Snapshot, settings: InsightSetti
     const parsed = api === "v2"
       ? parseForecastResponseV2(payload, requestId, snapshot.asOf, lengths, minSeriesDays)
       : parseForecastResponse(payload, requestId, snapshot.asOf, lengths, minSeriesDays);
-    for (const [id, forecast] of parsed) forecasts.set(id, forecast);
+    for (const [id, forecast] of parsed) {
+      const correction = context.corrections?.get(id);
+      // The decision and what it rests on stay with the forecast so the owner can be told why the level was moved.
+      if (correction && forecast.details) forecast.details = { ...forecast.details, correction };
+      forecasts.set(id, forecast);
+    }
   }
   return { ...snapshot, variants: snapshot.variants.map((variant) => ({ ...variant, forecast: forecasts.get(variant.variantId)! })) };
 }

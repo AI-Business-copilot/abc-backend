@@ -1,5 +1,6 @@
 import type { ForecastResult } from "../ai-forecast/forecast";
 import type { Importance } from "../ai-forecast/safety-stock";
+import type { LotHandling } from "../inventory/services/lot-handling";
 
 export const INSIGHT_TYPES = [
   "LOW_STOCK",
@@ -69,6 +70,18 @@ export interface LotSnapshot {
   quantity: number;
   alertDaysBefore: number;
   status: string;
+  /**
+   * Near-expiry return terms the lot was bought on: true, the supplier takes what is left at the handling mark back and
+   * refunds `refundPct`% of its cost; false or null (never stated), it is quarantined and written off. Optional so
+   * hand-built snapshots can leave it out (read as null).
+   */
+  returnable?: boolean | null;
+  refundPct?: number | null;
+  /**
+   * The lot's handling: its own mark (moved up when the supplier's return window opens earlier), whether it can go back
+   * and when, and how much of it is off the shelf. Optional so hand-built snapshots can leave it out.
+   */
+  handling?: LotHandling;
 }
 
 export interface VariantSnapshot {

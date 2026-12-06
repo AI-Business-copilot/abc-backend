@@ -34,7 +34,7 @@ const resetState = () => {
         lotItemId: "lot-item-1",
         quantityOnHand: 10,
         damagedQuantity: 0,
-        lotItem: { id: "lot-item-1", expirationDate: new Date("2027-01-01T00:00:00Z"), status: "HEALTHY" },
+        lotItem: { id: "lot-item-1", expirationDate: new Date("2099-01-01T00:00:00Z"), status: "HEALTHY" },
       },
       {
         id: "balance-lot-2",
@@ -75,6 +75,14 @@ const db = {
       return state.variantQuarantine;
     },
   },
+  // The lot's near-expiry handling mark: the shop's default, no SKU override, no return terms.
+  aiInsightSettings: { findUnique: async () => null },
+  productLotItem: { findMany: async () => [] },
+  supplierProduct: { findMany: async () => [] },
+  skuExpiryThreshold: { findMany: async () => [] },
+  purchaseReceiptItem: { findMany: async () => [] },
+  supplierReturnPolicy: { findMany: async () => [] },
+  vendorReturnItem: { groupBy: async () => [] },
 };
 
 const databasePath = require.resolve("../src/shared/infrastructure/database/prisma.client.ts");

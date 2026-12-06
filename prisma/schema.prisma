@@ -38,6 +38,8 @@ model Business {
   productVariants         ProductVariant[]           @relation("product_variants_business_id")
   suppliers               Supplier[]                 @relation("suppliers_business_id")
   supplierProducts        SupplierProduct[]          @relation("supplier_products_business_id")
+  supplierReturnPolicies  SupplierReturnPolicy[]     @relation("supplier_return_policies_business_id")
+  lotQuarantineEvents     LotQuarantineEvent[]       @relation("lot_quarantine_events_business_id")
   customers               Customer[]                 @relation("customers_business_id")
   productLots             ProductLot[]               @relation("product_lots_business_id")
   productLotItems         ProductLotItem[]           @relation("product_lot_items_business_id")
@@ -156,6 +158,7 @@ model User {
   hrEmployeeDebtsCreated   EmployeeDebt[]   @relation("hr_employee_debts_creator")
 
   @@map("users")
+  lotQuarantineEvents LotQuarantineEvent[] @relation("lot_quarantine_events_created_by")
 }
 
 model AssistantConversation {
@@ -464,6 +467,7 @@ model ProductVariant {
   aiReplenishmentItem AiReplenishmentItem?        @relation("ai_replenishment_variant_id")
 
   supplierProducts SupplierProduct[] @relation("supplier_products_variant_id")
+  returnPolicies   SupplierReturnPolicy[] @relation("supplier_return_policies_variant_id")
 
   @@unique([businessId, sku], map: "uq_variant_tenant_sku")
   @@unique([businessId, id], map: "uq_variant_tenant_id")
@@ -560,6 +564,7 @@ model Supplier {
   purchaseReceipts     PurchaseReceipt[]     @relation("purchase_receipts_supplier_id")
   vendorReturns        VendorReturn[]        @relation("vendor_returns_supplier_id")
   supplierProducts     SupplierProduct[]     @relation("supplier_products_supplier_id")
+  returnPolicies       SupplierReturnPolicy[] @relation("supplier_return_policies_supplier_id")
   aiReplenishmentItems AiReplenishmentItem[] @relation("ai_replenishment_supplier_id")
 
   @@unique([businessId, id], map: "uq_supplier_tenant_id")
@@ -694,6 +699,8 @@ model ProductLotItem {
   isLockedForAudit      Boolean   @default(false) @map("is_locked_for_audit")
   /// Quantity staff pulled off the shelf when quarantining this item. SQL CHECK (quarantine_qty > 0).
   quarantineQty         Int?      @map("quarantine_qty")
+  /// How many of the quarantined units are defective (kept off the shelf, not returned near expiry).
+  quarantineDefectiveQty Int?     @map("quarantine_defective_qty")
   quarantinedAt         DateTime? @map("quarantined_at") @db.Timestamptz(6)
   quarantinedBy         String?   @map("quarantined_by") @db.Uuid
   quarantineNote        String?   @map("quarantine_note") @db.VarChar(500)
@@ -716,6 +723,7 @@ model ProductLotItem {
   variant              ProductVariant        @relation("product_lot_items_variant_id", fields: [variantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
   shelfCell            InventoryShelfCell?   @relation("product_lot_items_shelf_cell_id", fields: [shelfCellId], references: [id], onDelete: SetNull, onUpdate: NoAction)
   inventoryBalances    InventoryBalance[]    @relation("inventory_balances_lot_item_id")
+  quarantineEvents     LotQuarantineEvent[]  @relation("lot_quarantine_events_lot_item_id")
   inventoryLedger      InventoryLedger[]     @relation("inventory_ledger_lot_item_id")
   openingStockItems    OpeningStockItem[]    @relation("opening_stock_items_lot_item_id")
   purchaseReceiptItems PurchaseReceiptItem[] @relation("purchase_receipt_items_lot_item_id")
@@ -947,6 +955,16 @@ model PurchaseReceiptItem {
   unitsPerPurchase Int?     @map("units_per_purchase")
   purchasePrice    Decimal? @map("purchase_price") @db.Decimal(12, 2)
   purchaseGroup    String?  @map("purchase_group") @db.VarChar(100)
+  /// The near-expiry return terms this lot was bought on, copied from the supplier's catalog when it was received and
+  /// editable afterwards. Null: not stated (treated as no return). SQL CHECK as on supplier_products.
+  nearExpiryReturnable Boolean? @map("near_expiry_returnable")
+  nearExpiryRefundPct  Decimal? @map("near_expiry_refund_pct") @db.Decimal(5, 2)
+  /// The days-left window the lot can be returned in, copied from the supplier's policy. Null on a returnable line:
+  /// received before windows were kept; the handling mark is then the window.
+  nearExpiryMinDays     Int?     @map("near_expiry_min_days")
+  nearExpiryMaxDays     Int?     @map("near_expiry_max_days")
+  /// The policy's minimum order for this SKU when the line was received. A line whose order fell short is kept as not returnable.
+  nearExpiryMinOrderQty Int?     @map("near_expiry_min_order_qty")
   /// SQL GENERATED from purchase quantity/price when present, otherwise received_qty * actual_cost.
   subtotal         Decimal? @default(dbgenerated()) @db.Decimal(14, 2)
 
@@ -990,6 +1008,8 @@ model VendorReturnItem {
   returnQty       Int     @map("return_qty")
   /// SQL CHECK (return_unit_price >= 0); can ap dung bang SQL rieng.
   returnUnitPrice Decimal @map("return_unit_price") @db.Decimal(12, 2)
+  /// The cost of one returned unit when the slip was made (lot receipt cost, else SKU cost). NULL on older slips.
+  unitCost        Decimal? @map("unit_cost") @db.Decimal(12, 2)
 
   return  VendorReturn    @relation("vendor_return_items_return_id", fields: [returnId], references: [id], onDelete: Cascade, onUpdate: NoAction)
   variant ProductVariant  @relation("vendor_return_items_variant_id", fields: [variantId], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -2244,4 +2264,61 @@ view ProductLotStatus {
   daysRemaining     Int       @map("days_remaining")
 
   @@map("v_product_lots")
+}
+
+/// A supplier's near-expiry return policy, typed in from the document it sends. No SKU: the supplier's default for every
+/// product; a SKU row overrides it. SQL CHECKs: yes carries a refund (0-100%) and a days-left window; no carries none;
+/// the minimum order is a whole number of packs and only on a SKU row; a return cap comes with its cycle.
+model SupplierReturnPolicy {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId   String   @map("business_id") @db.Uuid
+  supplierId   String   @map("supplier_id") @db.Uuid
+  variantId    String?  @map("variant_id") @db.Uuid
+  returnable   Boolean
+  refundPct    Decimal? @map("refund_pct") @db.Decimal(5, 2)
+  /// The lot can go back while it has between minDaysLeft and maxDaysLeft days before its expiry.
+  minDaysLeft  Int?     @map("min_days_left")
+  maxDaysLeft  Int?     @map("max_days_left")
+  /// Units in one pack of this SKU (12 for a pack of 12).
+  packSize     Int?     @map("pack_size")
+  /// A purchase order line must order at least this many units (a whole number of packs) for its lots to be returnable.
+  minOrderQty  Int?     @map("min_order_qty")
+  /// At most this many units of a SKU go back per cycle (MONTH, QUARTER, YEAR).
+  maxReturnQty Int?     @map("max_return_qty")
+  returnCycle  String?  @map("return_cycle") @db.VarChar(10)
+  documentRef  String?  @map("document_ref") @db.VarChar(255)
+  note         String?  @db.VarChar(1000)
+  updatedBy    String?  @map("updated_by") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  business Business        @relation("supplier_return_policies_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  supplier Supplier        @relation("supplier_return_policies_supplier_id", fields: [supplierId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  variant  ProductVariant? @relation("supplier_return_policies_variant_id", fields: [variantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([businessId, supplierId], map: "uq_supplier_return_policy_default", where: raw("(variant_id IS NULL)"))
+  @@unique([businessId, supplierId, variantId], map: "uq_supplier_return_policy_variant", where: raw("(variant_id IS NOT NULL)"))
+  @@index([businessId, variantId], map: "idx_supplier_return_policies_variant")
+  @@map("supplier_return_policies")
+}
+
+/// Each time staff confirm they pulled units of a lot off the shelf. The lot keeps the running total in quarantineQty.
+model LotQuarantineEvent {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId String   @map("business_id") @db.Uuid
+  lotItemId  String   @map("lot_item_id") @db.Uuid
+  quantity   Int
+  totalAfter Int      @map("total_after")
+  /// NEAR_EXPIRY | DEFECTIVE
+  reason     String   @default("NEAR_EXPIRY") @db.VarChar(20)
+  note       String?  @db.VarChar(500)
+  createdBy  String   @map("created_by") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  business Business       @relation("lot_quarantine_events_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  lotItem  ProductLotItem @relation("lot_quarantine_events_lot_item_id", fields: [lotItemId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  user     User           @relation("lot_quarantine_events_created_by", fields: [createdBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([lotItemId, createdAt(sort: Desc)], map: "idx_lot_quarantine_events_lot")
+  @@map("lot_quarantine_events")
 }

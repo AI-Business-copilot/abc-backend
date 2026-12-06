@@ -1,6 +1,8 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import { HttpError } from "../../shared/http/http-error";
+import { lotHandling } from "../inventory/services/lot-handling";
+import { LotStatusService } from "../inventory/services/lot-status.service";
 
 export interface CreateVendorReturnItemInput {
   variantId: string;
@@ -25,6 +27,61 @@ export interface VendorReturnQuery {
   pageSize?: number;
   status?: string;
   supplierId?: string;
+}
+
+/**
+ * Which units of a lot `units` returned units were, out of its stock before the return: first those quarantined for
+ * being near expiry, then those still on the shelf, and the defective ones last (they do not go back as near-expiry
+ * goods, so a slip reaches them only when nothing else is left). Returns the quarantine counts left after the return.
+ */
+export function quarantineAfterReturn(input: { stockBefore: number; quarantined: number; defective: number; units: number }) {
+  const quarantined = Math.max(0, Math.min(input.quarantined, input.stockBefore));
+  const defective = Math.max(0, Math.min(input.defective, quarantined));
+  let rest = Math.max(0, input.units);
+  const fromNearExpiry = Math.min(quarantined - defective, rest); rest -= fromNearExpiry;
+  const fromShelf = Math.min(Math.max(0, input.stockBefore - quarantined), rest); rest -= fromShelf;
+  const fromDefective = Math.min(defective, rest);
+  return { quarantined: quarantined - fromNearExpiry - fromDefective, defective: defective - fromDefective };
+}
+
+/**
+ * Takes the returned units off the lot's quarantine (call it after the stock was taken off), in the order of
+ * `quarantineAfterReturn`. When nothing quarantined is left the counts are cleared, and a lot that still holds goods
+ * leaves the quarantine, as when a scrap order takes the last quarantined units (`scrapService`).
+ */
+async function releaseQuarantine(tx: Prisma.TransactionClient, lotItemId: string, units: number) {
+  const lot = await tx.productLotItem.findUnique({ where: { id: lotItemId }, select: { quarantineQty: true, quarantineDefectiveQty: true, status: true, expirationDate: true } });
+  if (!lot?.quarantineQty) return;
+  const stock = await tx.inventoryBalance.aggregate({ where: { lotItemId }, _sum: { quantityOnHand: true, damagedQuantity: true } });
+  const remaining = (stock._sum.quantityOnHand ?? 0) + (stock._sum.damagedQuantity ?? 0);
+  const after = quarantineAfterReturn({ stockBefore: remaining + units, quarantined: lot.quarantineQty, defective: lot.quarantineDefectiveQty ?? 0, units });
+  if (after.quarantined > 0) {
+    await tx.productLotItem.update({ where: { id: lotItemId }, data: { quarantineQty: after.quarantined, quarantineDefectiveQty: after.defective > 0 ? after.defective : null } });
+    return;
+  }
+  await tx.productLotItem.update({
+    where: { id: lotItemId },
+    data: remaining > 0 && lot.status === "QUARANTINED"
+      ? { status: new LotStatusService().calculateStatus(lot.expirationDate), quarantineQty: null, quarantineDefectiveQty: null, quarantinedAt: null, quarantinedBy: null, quarantineNote: null }
+      : { quarantineQty: null, quarantineDefectiveQty: null },
+  });
+}
+
+/**
+ * What one returned unit cost the shop, stored on the slip so the sales analysis can set it against the refund: the
+ * lot's latest receipt cost, else the SKU's cost.
+ */
+export async function returnedUnitCost(
+  tx: Prisma.TransactionClient, businessId: string, lotItemId: string | null, skuCost: Prisma.Decimal.Value | null,
+): Promise<number> {
+  const receiptLine = lotItemId
+    ? await tx.purchaseReceiptItem.findFirst({
+      where: { lotItemId, receipt: { businessId, status: "RECEIVED" } },
+      orderBy: { receipt: { receivedAt: "desc" } },
+      select: { actualCost: true },
+    })
+    : null;
+  return receiptLine ? Number(receiptLine.actualCost) : Number(skuCost ?? 0);
 }
 
 export class VendorReturnsService {
@@ -196,14 +253,16 @@ export class VendorReturnsService {
     });
     if (!lot) throw new HttpError(404, "Không tìm thấy lô hàng.");
 
-    const [balance, line] = await Promise.all([
+    const [balance, line, handling] = await Promise.all([
       prisma.inventoryBalance.findFirst({ where: { businessId, variantId: lot.variantId, lotItemId: lot.id }, select: { quantityOnHand: true } }),
       prisma.purchaseReceiptItem.findFirst({
         where: { lotItemId: lot.id, receipt: { businessId, status: "RECEIVED" } },
         orderBy: { receipt: { receivedAt: "desc" } },
         select: { actualCost: true, receipt: { select: { id: true, receiptCode: true, supplier: { select: { id: true, name: true, isActive: true } } } } },
       }),
+      lotHandling(businessId, lot.id),
     ]);
+    const info = handling?.return ?? null;
 
     return {
       lotItemId: lot.id,
@@ -214,8 +273,25 @@ export class VendorReturnsService {
       expirationDate: lot.expirationDate ? lot.expirationDate.toISOString().slice(0, 10) : null,
       quantityOnHand: balance?.quantityOnHand ?? 0,
       unitCost: Number(lot.variant.costPrice),
-      supplier: line ? { id: line.receipt.supplier.id, name: line.receipt.supplier.name, isActive: line.receipt.supplier.isActive } : null,
+      // A lot no receipt holds goes back to its SKU's supplier in the catalog, when there is one (always an active one).
+      supplier: line ? { id: line.receipt.supplier.id, name: line.receipt.supplier.name, isActive: line.receipt.supplier.isActive } : info?.supplier ? { ...info.supplier, isActive: true } : null,
+      supplierFrom: line ? "RECEIPT" as const : info?.supplier ? "CATALOG" as const : null,
       receipt: line ? { id: line.receipt.id, code: line.receipt.receiptCode, unitCost: Number(line.actualCost) } : null,
+      /** The near-expiry terms the lot was bought on: whether this supplier takes it back and the share of cost refunded. */
+      returnTerms: {
+        returnable: info ? (info.status === "NOT_STATED" ? null : info.refundPct !== null) : null,
+        refundPct: info?.refundPct ?? null,
+        source: info?.source ?? "NONE",
+      },
+      /**
+       * Whether the lot can go back today under its terms (in its window, within the supplier's cap for the cycle), how
+       * many units, and how much of it is quarantined. The slip is not refused when it cannot: a supplier may take goods
+       * back for other reasons, so the screen warns instead.
+       */
+      returnInfo: info,
+      quarantine: handling ? { state: handling.quarantine, quantity: handling.quarantined, stock: handling.stock, defective: handling.defective } : null,
+      // What earlier slips already took back from this lot, so the new slip is for what is left.
+      returned: handling?.returned ?? { quantity: 0, slips: 0, lastAt: null },
     };
   }
 
@@ -294,6 +370,8 @@ export class VendorReturnsService {
           lotItemId: string | null;
           returnQty: number;
           returnUnitPrice: number;
+          /** The cost of one unit: the lot's receipt cost, else the SKU's cost. Compared with the refund in the sales analysis. */
+          unitCost: number;
           isDamaged: boolean;
           balance: {
             id: string;
@@ -367,11 +445,14 @@ export class VendorReturnsService {
 
           totalReturnValue += returnQty * returnUnitPrice;
 
+          const unitCost = await returnedUnitCost(tx, businessId, resolvedLotItemId, variant.costPrice);
+
           validatedLines.push({
             variantId: item.variantId,
             lotItemId: resolvedLotItemId,
             returnQty,
             returnUnitPrice,
+            unitCost,
             isDamaged,
             balance: {
               id: balance!.id,
@@ -417,6 +498,7 @@ export class VendorReturnsService {
               lotItemId: line.lotItemId,
               returnQty: line.returnQty,
               returnUnitPrice: line.returnUnitPrice,
+              unitCost: line.unitCost,
             },
           });
 
@@ -430,14 +512,7 @@ export class VendorReturnsService {
                 updatedAt: new Date(),
               },
             });
-            if (line.lotItemId) {
-              await tx.productLotItem.update({
-                where: { id: line.lotItemId },
-                data: {
-                  quarantineQty: { decrement: line.returnQty },
-                },
-              });
-            }
+            if (line.lotItemId) await releaseQuarantine(tx, line.lotItemId, line.returnQty);
           } else {
             newOnHand = line.balance.quantityOnHand - line.returnQty;
             const outOfStockSince = newOnHand === 0 ? new Date() : line.balance.outOfStockSince;
@@ -450,6 +525,8 @@ export class VendorReturnsService {
                 updatedAt: new Date(),
               },
             });
+            // Quarantined units of a lot can still go back to the supplier: they leave the quarantine first.
+            if (line.lotItemId) await releaseQuarantine(tx, line.lotItemId, line.returnQty);
           }
 
           const totalCostValue = -Math.round(line.returnQty * line.returnUnitPrice * 100) / 100;

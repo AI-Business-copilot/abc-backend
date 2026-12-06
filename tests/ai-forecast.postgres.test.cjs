@@ -25,7 +25,7 @@ test("PostgreSQL: compare all forecast horizons against seeded POS and roll back
   const id = randomUUID();
   await assert.rejects(prisma.$transaction(async (tx) => {
     const run = await tx.aiInsightRun.create({
-      data: { businessId, triggerType: "MANUAL", status: "SUCCEEDED", dataAsOf: new Date(`${asOf}T00:00:00Z`),
+      data: { businessId, triggerType: "SCHEDULED", status: "SUCCEEDED", dataAsOf: new Date(`${asOf}T00:00:00Z`),
         finishedAt: new Date(`${addDays(asOf, 1)}T03:01:00Z`) },
     });
     await tx.aiForecastHistory.create({
@@ -77,7 +77,7 @@ test("PostgreSQL: history distinguishes publication, stockout, unknown stock and
     });
     const finishedAt = new Date(`${addDays(asOf, 1)}T03:01:00Z`);
     const run = await tx.aiInsightRun.create({
-      data: { businessId, triggerType: "MANUAL", status: "SUCCEEDED", dataAsOf: new Date(`${asOf}T00:00:00Z`), finishedAt },
+      data: { businessId, triggerType: "SCHEDULED", status: "SUCCEEDED", dataAsOf: new Date(`${asOf}T00:00:00Z`), finishedAt },
     });
     await tx.aiForecastHistory.create({
       data: { id, businessId, variantId, runId: run.id, asOf: new Date(`${asOf}T00:00:00Z`),

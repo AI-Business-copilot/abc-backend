@@ -4,15 +4,17 @@ import { HttpError } from "../../shared/http/http-error";
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import { businessDataService } from "../business-data/business-data.service";
 import { attachForecasts } from "../ai-forecast/forecast-client";
+import { correctionsOf, loadAccuracyWindows, measureAccuracy, type AccuracyWindow, type ForecastAccuracy } from "../ai-forecast/forecast-accuracy";
 import { loadPromotionContext } from "../ai-forecast/forecast-context";
 import { persistForecasts, persistReplenishment } from "../ai-forecast/replenishment.service";
-import { analyze } from "./engine";
+import { analyze, withoutLowStockCoveredBy } from "./engine";
 import { alertHides, activeHides, hideLookup, insightHiddenWhere, type HideRow } from "./alert-hides";
 import { loadInsightSettings, saveInsightSettings, type SaveOptions } from "./settings-store";
 import { isStockRiskType, liveInsightsFor, liveSupplyOf, STOCK_RISK_TYPES, type LiveInsight, type StoredInsight } from "./insight-live";
 import { addDays, buildSnapshot, businessToday, windowStart } from "./snapshot/build-snapshot";
 import { buildSalesHistory } from "./sales-history";
 import { loadPromotionNotes } from "./promotion-notes";
+import { withLiveLotHandling } from "../inventory/services/lot-handling";
 import {
   INSIGHT_GROUPS,
   INSIGHT_GROUP_TYPES,
@@ -46,7 +48,7 @@ function positiveInt(value: unknown, fallback: number, max: number): number {
 
 const insightInclude = {
   variant: { select: { sku: true, template: { select: { name: true, category: { select: { name: true } } } } } },
-  lotItem: { select: { expirationDate: true, lot: { select: { lotNumber: true } } } },
+  lotItem: { select: { expirationDate: true, lot: { select: { id: true, lotNumber: true } } } },
 } satisfies Prisma.AiInsightInclude;
 
 /** Largest number of alerts returned at once for the screen to filter itself. */
@@ -90,7 +92,7 @@ export class AiInsightsService {
     const entries = orderEntries(rows.map((row) => ({ row, hide: lookup.forInsight(row), live: live.get(row.id) })));
     return {
       page: 1, pageSize: Math.max(1, entries.length), total: entries.length, truncated: false,
-      items: entries.map((entry) => presentInsight(entry.row, freshness, entry.hide, entry.live)),
+      items: await withLiveLotHandling(businessId, entries.map((entry) => presentInsight(entry.row, freshness, entry.hide, entry.live))),
     };
   }
 
@@ -143,7 +145,7 @@ export class AiInsightsService {
         .filter((entry) => (includeHidden || !entry.hide) && (!severity || (entry.live?.severity ?? entry.row.severity) === severity)));
               return {
         page, pageSize, total: decorated.length,
-        items: decorated.slice(skip, skip + pageSize).map((entry) => presentInsight(entry.row, freshness, entry.hide, entry.live)),
+        items: await withLiveLotHandling(businessId, decorated.slice(skip, skip + pageSize).map((entry) => presentInsight(entry.row, freshness, entry.hide, entry.live))),
       };
     }
 
@@ -175,7 +177,7 @@ export class AiInsightsService {
     }
     const freshness = await this.freshness(businessId);
     const lookup = hideLookup(hides);
-    return { page, pageSize, total, items: rows.map((row) => presentInsight(row, freshness, lookup.forInsight(row))) };
+    return { page, pageSize, total, items: await withLiveLotHandling(businessId, rows.map((row) => presentInsight(row, freshness, lookup.forInsight(row)))) };
   }
 
   async get(businessId: string, id: string) {
@@ -186,7 +188,8 @@ export class AiInsightsService {
     ]);
     if (!row) throw new HttpError(404, "Insight not found.");
     const live = await this.liveSafely(businessId, [row]);
-    return presentInsight(row, freshness, hideLookup(hides).forInsight(row), live.get(row.id));
+    const [item] = await withLiveLotHandling(businessId, [presentInsight(row, freshness, hideLookup(hides).forInsight(row), live.get(row.id))]);
+    return item;
   }
 
   /** The sales of the product behind an alert, from the series the alert rules read, so the numbers match. */
@@ -381,9 +384,19 @@ export class AiInsightsService {
       await businessDataService.rebuildPosMetrics(businessId, windowStart(asOf), asOf);
       let snapshot = await buildSnapshot(businessId, today);
       let forecastAvailable = true;
+      let accuracy: ForecastAccuracy | null = null;
       try {
         const promotions = await loadPromotionContext(businessId, asOf);
-        snapshot = await attachForecasts(snapshot, settings, { promotions });
+        // What the past nightly forecasts of each product said about its level moves the next forecast; a failure here only skips that.
+        let windows = new Map<string, AccuracyWindow[]>();
+        try {
+          windows = await loadAccuracyWindows(businessId, snapshot.variants.map((variant) => variant.variantId), today);
+        } catch (error) {
+          console.error(`Forecast accuracy unavailable for business ${businessId}.`, error);
+        }
+        const corrections = correctionsOf(windows);
+        snapshot = await attachForecasts(snapshot, settings, { promotions, corrections });
+        accuracy = measureAccuracy(windows, corrections, today, await this.previousAccuracy(businessId));
       } catch (error) {
         if (!(error instanceof HttpError) || (error.statusCode !== 502 && error.statusCode !== 503)) throw error;
         console.error(`Forecast unavailable for business ${businessId}.`, error);
@@ -400,6 +413,7 @@ export class AiInsightsService {
         ...(forecastAvailable ? {
           forecasts: await persistForecasts(tx, businessId, run.id, snapshot),
           replenishment: await persistReplenishment(tx, businessId, run.id, analysis.replenishment),
+          forecastAccuracy: accuracy,
         } : {}),
       }), forecastAvailable);
       return { runId: run.id, ...summary, warnings: analysis.warnings };
@@ -410,6 +424,15 @@ export class AiInsightsService {
       });
       throw error;
     }
+  }
+
+  /** The accuracy measured by the last successful analysis, to tell a lasting drift from a bad week. */
+  private async previousAccuracy(businessId: string): Promise<ForecastAccuracy | null> {
+    const last = await prisma.aiInsightRun.findFirst({
+      where: { businessId, status: "SUCCEEDED" }, orderBy: [{ startedAt: "desc" }, { id: "desc" }], select: { summary: true },
+    });
+    const value = (last?.summary as { forecastAccuracy?: ForecastAccuracy | null } | null)?.forecastAccuracy;
+    return value ?? null;
   }
 
   private async persist(
@@ -432,6 +455,8 @@ export class AiInsightsService {
         }
         const existing = await tx.aiInsight.findMany({ where: { businessId } });
         const byFingerprint = new Map(existing.map((row) => [row.fingerprint, row]));
+        const keptStockout = new Set(existing.filter((row) => row.type === "STOCKOUT_RISK" && row.status !== "RESOLVED").map((row) => row.variantId));
+        const findings = forecastAvailable ? analysis.findings : withoutLowStockCoveredBy(analysis.findings, keptStockout);
         const seen = new Set<string>();
         const now = new Date();
         let created = 0;
@@ -439,7 +464,7 @@ export class AiInsightsService {
         let reopened = 0;
 
         const toCreate: Prisma.AiInsightCreateManyInput[] = [];
-        for (const finding of analysis.findings) {
+        for (const finding of findings) {
           seen.add(finding.fingerprint);
           const common = {
             severity: finding.severity,
@@ -485,7 +510,7 @@ export class AiInsightsService {
         await alertHides.clearEnded(tx, businessId, today, forecastAvailable);
         const summary = {
           variantsAnalyzed: analysis.variantsAnalyzed,
-          findings: analysis.findings.length,
+          findings: findings.length,
           hasSyntheticSku: analysis.hasSyntheticSku,
           ...outcome,
           publicationVersion: 1,
@@ -534,6 +559,8 @@ function presentInsight(row: InsightRow, freshness: Freshness, hide?: HideRow, l
     category: row.variant.template?.category?.name ?? null,
     lotItemId: row.lotItemId,
     lotNumber: row.lotItem?.lot.lotNumber ?? null,
+    /** The batch the lot item belongs to, so the alert can quarantine it in place. */
+    lotId: row.lotItem?.lot.id ?? null,
     expirationDate: row.lotItem?.expirationDate.toISOString().slice(0, 10) ?? null,
     current: isCurrent(row, freshness),
   };

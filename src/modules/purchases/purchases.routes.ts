@@ -39,10 +39,10 @@ router.get("/suppliers", async (req: Request, res: Response) => {
 });
 
 router.post("/suppliers", requirePermission("inventory.receive"), async (req: Request, res: Response) => {
-  res.status(201).json(await purchasesWriteService.createSupplier(String(res.locals.businessId), req.body));
+  res.status(201).json(await purchasesWriteService.createSupplier(String(res.locals.businessId), req.body, req.identity!.id));
 });
 router.patch("/suppliers/:id", requirePermission("inventory.receive"), async (req: Request, res: Response) => {
-  res.json(await purchasesWriteService.updateSupplier(String(res.locals.businessId), String(req.params.id), req.body));
+  res.json(await purchasesWriteService.updateSupplier(String(res.locals.businessId), String(req.params.id), req.body, req.identity!.id));
 });
 router.get("/suppliers/:id/products", async (req: Request, res: Response) => {
   res.json(await supplierProductsService.list(String(res.locals.businessId), String(req.params.id), req.query));
@@ -52,6 +52,12 @@ router.put("/suppliers/:id/products", requirePermission("inventory.receive"), as
 });
 router.delete("/suppliers/:id/products/:variantId", requirePermission("inventory.receive"), async (req: Request, res: Response) => {
   res.json(await supplierProductsService.remove(String(res.locals.businessId), String(req.params.id), String(req.params.variantId)));
+});
+router.get("/suppliers/:id/return-policies", async (req: Request, res: Response) => {
+  res.json(await purchasesService.returnPolicies(String(res.locals.businessId), String(req.params.id)));
+});
+router.put("/suppliers/:id/return-policies", requirePermission("inventory.receive"), async (req: Request, res: Response) => {
+  res.json(await purchasesWriteService.saveReturnPolicies(String(res.locals.businessId), req.identity!.id, String(req.params.id), req.body));
 });
 router.post("/orders", requirePermission("inventory.receive"), async (req: Request, res: Response) => {
   res.status(201).json(await purchasesWriteService.createOrder(String(res.locals.businessId), req.identity!.id, req.body));
@@ -80,6 +86,9 @@ router.get("/suppliers/:id/debt-reconciliation", async (req: Request, res: Respo
 });
 router.post("/suppliers/:id/debt-reconciliation", requirePermission("inventory.receive"), async (req: Request, res: Response) => {
   res.json(await purchasesLifecycleService.reconcileDebt(String(res.locals.businessId), req.identity!.id, String(req.params.id), req.body));
+});
+router.patch("/receipts/:id/items/:itemId/return-terms", requirePermission("inventory.receive"), async (req: Request, res: Response) => {
+  res.json(await purchasesWriteService.updateReturnTerms(String(res.locals.businessId), String(req.params.id), String(req.params.itemId), req.body));
 });
 router.patch("/receipts/:id/items", requirePermission("inventory.receive"), requirePermission("inventory.adjust"), async (req: Request, res: Response) => {
   res.json(await purchasesCorrectionService.correctReceipt(String(res.locals.businessId), req.identity!.id, String(req.params.id), req.body));

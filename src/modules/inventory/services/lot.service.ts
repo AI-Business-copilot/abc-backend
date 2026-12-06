@@ -5,6 +5,7 @@ import { prisma } from "../../../shared/infrastructure/database/prisma.client";
 import { LotStatusService } from "./lot-status.service";
 import { shelfService } from "./shelf.service";
 import { assertVariantNotLockedForAudit } from "./scrap-access";
+import { loadLotHandling, type LotHandling } from "./lot-handling";
 
 type LotStatusName = "HEALTHY" | "WARNING" | "UNUSABLE" | "QUARANTINED" | "SCRAPPED";
 
@@ -45,6 +46,7 @@ interface LotItemRow {
   expirationDate: Date;
   status: string;
   quarantineQty: number | null;
+  quarantineDefectiveQty: number | null;
   quarantinedAt: Date | null;
   lot: { id: string; lotNumber: string };
   variant: LotItemVariant;
@@ -72,6 +74,8 @@ export interface LotItemWithStatus {
   effectiveStatus: string;
   daysUntilExpiry: number;
   quarantineQty: number | null;
+  /** Of the quarantined units, how many were pulled off because they are defective (they do not go back to the supplier). */
+  quarantineDefectiveQty: number | null;
   quarantinedAt: Date | null;
   variant: LotItemVariant;
   /** The shelf and position the lot sits on, or null when it has no location yet. */
@@ -97,6 +101,11 @@ export interface LotItemWithStatus {
     assignedToUserName: string;
     assignedAt: string | null;
   } | null;
+  /**
+   * What happens to the lot near its expiry: its handling mark, whether it can go back to the supplier and until when,
+   * how much of it is quarantined, and the next step. Present on the lists that need it.
+   */
+  handling?: LotHandling | null;
 }
 
 /** A batch header together with every variant it contains. */
@@ -155,8 +164,11 @@ export interface ExpiringLotsResult {
   focus?: LotFocus;
 }
 
-/** EXPIRED: the expiry date is today or earlier. UNSELLABLE: not expired yet, but within the days the system no longer allows selling. */
-export type LotAttentionKind = "EXPIRED" | "UNSELLABLE";
+/**
+ * EXPIRED: the expiry date is today or earlier. AT_MARK: the lot reached its handling mark (it goes back to the supplier or
+ * is quarantined). UNSELLABLE: not expired yet, but within the days the system no longer allows selling.
+ */
+export type LotAttentionKind = "EXPIRED" | "AT_MARK" | "UNSELLABLE";
 /** NONE: no scrap order yet. PENDING: waiting for the Owner. REDO: the last order was rejected or cancelled. */
 export type LotAttentionHandling = "NONE" | "PENDING" | "REDO";
 
@@ -175,12 +187,14 @@ export interface LotAttentionItem {
   shelfCell: LotItemShelfCell | null;
   handling: LotAttentionHandling;
   scrapOrder: { id: string; scrapCode: string; status: string } | null;
+  /** The lot's handling at its mark: return terms and status, quarantine progress, next step. */
+  lotHandling: LotHandling | null;
 }
 
 export interface LotAttentionResult {
   items: LotAttentionItem[];
   total: number;
-  summary: { expired: number; unsellable: number; awaitingApproval: number; needsAction: number };
+  summary: { expired: number; atMark: number; unsellable: number; awaitingApproval: number; needsAction: number };
 }
 
 /**
@@ -244,6 +258,7 @@ export class LotService {
       effectiveStatus: this.lotStatusService.getEffectiveStatus(item.status, item.expirationDate),
       daysUntilExpiry: this.lotStatusService.getDaysUntilExpiry(item.expirationDate),
       quarantineQty: item.quarantineQty,
+      quarantineDefectiveQty: item.quarantineDefectiveQty,
       quarantinedAt: item.quarantinedAt,
       variant: item.variant,
       shelfCell: item.shelfCell,
@@ -273,6 +288,7 @@ export class LotService {
       expirationDate: true,
       status: true,
       quarantineQty: true,
+      quarantineDefectiveQty: true,
       quarantinedAt: true,
       lot: { select: { id: true, lotNumber: true } },
       variant: {
@@ -578,6 +594,8 @@ export class LotService {
     // The counts are counted over every lot of the shop, so the numbers on the screen stay the
     // real totals. Only the list is narrowed down to the lots this person may still work on.
     const visible = this.filterVisibleLots(matching, filters?.actor);
+    // Each lot carries its handling at the mark: return terms and status, quarantine progress.
+    await this.attachHandling(businessId, visible);
 
     if (filters?.groupBy === "product") {
       return {
@@ -621,14 +639,23 @@ export class LotService {
     };
   }
 
+  /** Adds each lot's handling at its mark (return terms, quarantine progress, next step) to the items. */
+  private async attachHandling(businessId: string, items: LotItemWithStatus[]): Promise<void> {
+    const handling = await loadLotHandling(businessId, items.map((item) => ({
+      id: item.id, variantId: item.variantId, expirationDate: item.expirationDate, status: item.dbStatus,
+      quarantineQty: item.quarantineQty, quarantineDefectiveQty: item.quarantineDefectiveQty, onHand: item.onHand, damaged: item.damaged,
+    })));
+    for (const item of items) item.handling = handling.get(item.id) ?? null;
+  }
+
   /**
-   * The lots the staff have to deal with now: expired lots that still have stock, plus lots the
-   * system no longer allows selling. It reads the lots directly, so it is always as current as
-   * the lot list and does not depend on an analysis run.
+   * The lots the staff have to deal with now: expired lots that still have stock, lots that reached their handling mark
+   * (to go back to the supplier, or to be quarantined), and lots the system no longer allows selling. It reads the lots
+   * directly, so it is always as current as the lot list and does not depend on an analysis run.
    *
-   * A lot whose scrap order is waiting for the Owner stays in the list, marked PENDING, so the
-   * staff can see it has been handled. Scrapped lots drop out. No cost is returned: staff do not
-   * read finance data.
+   * A lot at its mark leaves the list once all of it is off the shelf and nothing more can go back. A lot whose scrap
+   * order is waiting for the Owner stays in the list, marked PENDING, so the staff can see it has been handled. Scrapped
+   * lots drop out. No cost is returned: staff do not read finance data.
    */
   async getLotAttention(
     businessId: string,
@@ -637,23 +664,28 @@ export class LotService {
     const take = Math.min(100, Math.max(1, options.take || 20));
     const skip = Math.max(0, options.skip || 0);
 
+    // Every lot that may have reached its mark: the mark depends on the SKU and the supplier, so it is worked out below.
     const rows = await prisma.productLotItem.findMany({
       where: {
         businessId,
         status: { not: "SCRAPPED" },
         variant: { template: { hasLotTracking: true } },
-        OR: [{ expirationDate: { lte: new Date() } }, { status: "UNUSABLE" }],
+        inventoryBalances: { some: { OR: [{ quantityOnHand: { gt: 0 } }, { damagedQuantity: { gt: 0 } }] } },
       },
       select: this.itemSelect(),
       orderBy: { expirationDate: "asc" },
     });
+    const items = rows.map((row) => this.toItemView(row)).filter((item) => item.onHand + item.damaged > 0 && item.effectiveStatus !== "SCRAPPED");
+    await this.attachHandling(businessId, items);
 
     const all: LotAttentionItem[] = [];
-    for (const row of rows) {
-      const item = this.toItemView(row);
-      if (item.onHand <= 0 || item.effectiveStatus === "SCRAPPED") continue;
-      const expired = item.daysUntilExpiry <= 0;
-      if (!expired && item.effectiveStatus !== "UNUSABLE") continue;
+    for (const item of items) {
+      const lotHandling = item.handling ?? null;
+      const expired = item.daysUntilExpiry <= 0 || lotHandling?.stage === "EXPIRED";
+      const atMark = !expired && lotHandling?.stage === "AT_MARK" && ["RETURN", "QUARANTINE", "WAIT_RETURN"].includes(lotHandling.nextAction);
+      const unsellable = !expired && !atMark && item.effectiveStatus === "UNUSABLE";
+      if (!expired && !atMark && !unsellable) continue;
+      if (item.onHand <= 0 && expired) continue;
 
       const orderStatus = item.scrapOrder?.status;
       all.push({
@@ -666,20 +698,19 @@ export class LotService {
         sku: item.variant.sku,
         expirationDate: item.expirationDate,
         daysUntilExpiry: item.daysUntilExpiry,
-        kind: expired ? "EXPIRED" : "UNSELLABLE",
+        kind: expired ? "EXPIRED" : atMark ? "AT_MARK" : "UNSELLABLE",
         quantity: item.onHand,
         shelfCell: item.shelfCell,
         handling: orderStatus === "PENDING" ? "PENDING" : orderStatus === "REJECTED" || orderStatus === "CANCELLED" ? "REDO" : "NONE",
         scrapOrder: item.scrapOrder,
+        lotHandling,
       });
     }
 
-    // Lots nobody has handled come first, then the longest overdue.
-    all.sort((a, b) => {
-      const waitingA = a.handling === "PENDING" ? 1 : 0;
-      const waitingB = b.handling === "PENDING" ? 1 : 0;
-      return waitingA - waitingB || a.daysUntilExpiry - b.daysUntilExpiry || a.productName.localeCompare(b.productName);
-    });
+    // Lots nobody has handled come first (a lot all off the shelf and waiting for its return window comes after them),
+    // then the longest overdue.
+    const waiting = (item: LotAttentionItem) => (item.handling === "PENDING" || item.lotHandling?.nextAction === "WAIT_RETURN" ? 1 : 0);
+    all.sort((a, b) => waiting(a) - waiting(b) || a.daysUntilExpiry - b.daysUntilExpiry || a.productName.localeCompare(b.productName));
 
     const awaitingApproval = all.filter((item) => item.handling === "PENDING").length;
     return {
@@ -687,9 +718,10 @@ export class LotService {
       total: all.length,
       summary: {
         expired: all.filter((item) => item.kind === "EXPIRED").length,
+        atMark: all.filter((item) => item.kind === "AT_MARK").length,
         unsellable: all.filter((item) => item.kind === "UNSELLABLE").length,
         awaitingApproval,
-        needsAction: all.length - awaitingApproval,
+        needsAction: all.filter((item) => waiting(item) === 0).length,
       },
     };
   }
@@ -792,34 +824,45 @@ export class LotService {
   }
 
   /**
-   * Staff pull a quantity of one item off the shelf. Records how many, who and when.
-   * quantity can be at most the item's on-hand plus damaged stock. No photo is taken here:
-   * evidence belongs to the scrap order.
+   * Staff confirm they pulled `quantity` more units of one lot item off the shelf. The count adds up over confirmations,
+   * so the lot shows how much of it is off the shelf (20 of 30) until all of it is. Each confirmation is kept with who
+   * made it, when and the note. The total can be at most the item's on-hand plus damaged stock. No photo is taken here:
+   * evidence belongs to the scrap order. A quarantined lot is not sold, and its units can still go back to the supplier.
+   *
+   * `reason` says why: NEAR_EXPIRY (the default) or DEFECTIVE. Defective units are counted apart: they do not go back to
+   * the supplier as near-expiry goods. They come off the shelf first; once the shelf is empty, marking more as defective
+   * moves units already quarantined for being near expiry over to defective.
    */
   async quarantineLot(
     businessId: string,
     lotItemId: string,
     userId: string,
-    body: { quantity?: unknown; note?: unknown },
+    body: { quantity?: unknown; note?: unknown; reason?: unknown },
   ): Promise<any> {
+    const reason = body.reason === undefined || body.reason === null || body.reason === '' ? 'NEAR_EXPIRY' : body.reason;
+    if (reason !== 'NEAR_EXPIRY' && reason !== 'DEFECTIVE') {
+      throw new HttpError(400, 'Lý do cách ly phải là "cận date" (NEAR_EXPIRY) hoặc "hàng lỗi" (DEFECTIVE).');
+    }
     const quantity = Number(body.quantity);
     if (!Number.isInteger(quantity) || quantity <= 0) {
-      throw new HttpError(400, 'quantity must be a whole number greater than 0.');
+      throw new HttpError(400, 'Số lượng cách ly phải là số nguyên lớn hơn 0.');
     }
 
     const note = typeof body.note === 'string' && body.note.trim() ? body.note.trim() : null;
     if (note && note.length > 500) {
-      throw new HttpError(400, 'note must be 500 characters or fewer.');
+      throw new HttpError(400, 'Ghi chú tối đa 500 ký tự.');
     }
 
     return prisma.$transaction(async (tx) => {
+      // One confirmation at a time per lot, so two people cannot both add to the same count.
+      await tx.$queryRaw`SELECT id FROM "product_lot_items" WHERE id = ${lotItemId}::uuid FOR UPDATE`;
       const item = await tx.productLotItem.findUnique({ where: { id: lotItemId } });
       if (!item || item.businessId !== businessId) {
-        throw new HttpError(404, 'Lot item not found');
+        throw new HttpError(404, 'Không tìm thấy lô hàng.');
       }
 
       if (item.status === 'SCRAPPED') {
-        throw new HttpError(409, 'A scrapped lot item cannot be quarantined.');
+        throw new HttpError(409, 'Lô hàng đã hủy, không thể cách ly.');
       }
 
       await assertVariantNotLockedForAudit(tx, businessId, item.variantId);
@@ -830,7 +873,7 @@ export class LotService {
       if (pending > 0) {
         throw new HttpError(
           409,
-          'This lot item has a scrap order waiting for review. Resolve it before changing the quarantine.',
+          'Lô hàng đang có phiếu hủy chờ duyệt (phiếu hủy đã cách ly toàn bộ lô). Hãy chờ chủ cửa hàng xử lý phiếu trước.',
         );
       }
 
@@ -839,29 +882,101 @@ export class LotService {
         _sum: { quantityOnHand: true, damagedQuantity: true },
       });
       const available = (balances._sum.quantityOnHand ?? 0) + (balances._sum.damagedQuantity ?? 0);
+      const already = item.status === 'QUARANTINED' ? Math.min(available, item.quarantineQty ?? 0) : 0;
+      const defectiveBefore = item.status === 'QUARANTINED' ? Math.min(already, item.quarantineDefectiveQty ?? 0) : 0;
 
-      if (quantity > available) {
+      if (reason === 'DEFECTIVE' && defectiveBefore + quantity > available) {
         throw new HttpError(
           409,
-          `Quarantine quantity ${quantity} is more than the ${available} unit(s) in this lot item.`,
+          `Lô chỉ còn ${available} đơn vị và đã ghi nhận ${defectiveBefore} đơn vị lỗi, nên chỉ có thể ghi nhận thêm tối đa ${available - defectiveBefore} đơn vị lỗi.`,
+        );
+      }
+      // Defective units come off the shelf first, then from the units already quarantined for being near expiry.
+      const total = reason === 'DEFECTIVE' ? Math.max(already, Math.min(available, already + quantity)) : already + quantity;
+      const defectiveAfter = reason === 'DEFECTIVE' ? defectiveBefore + quantity : defectiveBefore;
+
+      if (reason === 'NEAR_EXPIRY' && total > available) {
+        throw new HttpError(
+          409,
+          already > 0
+            ? `Lô chỉ còn ${available} đơn vị và đã cách ly ${already}, nên chỉ có thể cách ly thêm tối đa ${available - already}.`
+            : `Lô chỉ còn ${available} đơn vị, không thể cách ly ${quantity}.`,
         );
       }
 
-      return tx.productLotItem.update({
+      const updated = await tx.productLotItem.update({
         where: { id: lotItemId },
         data: {
           status: 'QUARANTINED',
-          quarantineQty: quantity,
+          quarantineQty: total,
+          quarantineDefectiveQty: defectiveAfter > 0 ? defectiveAfter : null,
           quarantinedAt: new Date(),
           quarantinedBy: userId,
-          quarantineNote: note,
+          quarantineNote: note ?? item.quarantineNote,
         },
         include: {
           lot: { select: { id: true, lotNumber: true } },
           variant: { select: { id: true, sku: true, template: { select: { name: true } } } },
         },
       });
+      await tx.lotQuarantineEvent.create({
+        data: { businessId, lotItemId, quantity, totalAfter: total, note, reason, createdBy: userId },
+      });
+
+      return {
+        ...updated,
+        quarantine: {
+          quantity: total, stock: available, defective: defectiveAfter, reason,
+          state: total >= available ? 'FULL' : 'PARTIAL',
+        },
+      };
     });
+  }
+
+  /**
+   * The lot item's handling history, newest first: every quarantine confirmation (with its reason) and every return slip
+   * that took units of it back to the supplier (cancelled slips included, marked as such), each with who made it.
+   */
+  async quarantineHistory(businessId: string, lotItemId: string) {
+    const item = await prisma.productLotItem.findFirst({ where: { id: lotItemId, businessId }, select: { id: true } });
+    if (!item) throw new HttpError(404, 'Không tìm thấy lô hàng.');
+    const [events, returnLines] = await Promise.all([
+      prisma.lotQuarantineEvent.findMany({
+        where: { businessId, lotItemId },
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+        select: { id: true, quantity: true, totalAfter: true, note: true, reason: true, createdAt: true, user: { select: { id: true, fullName: true } } },
+      }),
+      prisma.vendorReturnItem.findMany({
+        where: { lotItemId, return: { businessId } },
+        take: 100,
+        select: {
+          id: true, returnQty: true,
+          return: {
+            select: {
+              id: true, returnCode: true, status: true, createdAt: true,
+              supplier: { select: { id: true, name: true } },
+              createdByUser: { select: { id: true, fullName: true } },
+            },
+          },
+        },
+      }),
+    ]);
+    const returns = returnLines
+      .map((line) => ({
+        id: line.id, returnId: line.return.id, returnCode: line.return.returnCode, status: line.return.status,
+        quantity: line.returnQty, supplier: line.return.supplier,
+        createdAt: (line.return.createdAt ?? new Date(0)).toISOString(),
+        createdBy: { id: line.return.createdByUser.id, fullName: line.return.createdByUser.fullName },
+      }))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return {
+      items: events.map((event) => ({
+        id: event.id, quantity: event.quantity, totalAfter: event.totalAfter, note: event.note, reason: event.reason,
+        createdAt: event.createdAt.toISOString(), createdBy: { id: event.user.id, fullName: event.user.fullName },
+      })),
+      returns,
+    };
   }
 
   /**
@@ -968,6 +1083,28 @@ export class LotService {
       quarantinedBy: quarantine.quarantinedBy,
       quarantineNote: quarantine.quarantineNote,
     };
+  }
+
+  /**
+   * The current handling of several lot items at once, keyed by id: the owner's alerts were written at the last analysis,
+   * so they read this to show what was returned or quarantined since. Unknown ids are left out.
+   */
+  async lotItemsHandling(businessId: string, lotItemIds: string[]) {
+    const ids = [...new Set(lotItemIds.filter((id) => /^[0-9a-f-]{36}$/i.test(id)))].slice(0, 200);
+    if (!ids.length) return {};
+    const items = await prisma.productLotItem.findMany({ where: { id: { in: ids }, businessId }, select: this.itemSelect() });
+    const views = items.map((item) => this.toItemView(item));
+    await this.attachHandling(businessId, views);
+    return Object.fromEntries(views.map((view) => [view.id, view.handling ?? null]));
+  }
+
+  /** One lot item's handling at its mark, for the lot's detail panel. */
+  async lotItemHandling(businessId: string, lotItemId: string) {
+    const item = await prisma.productLotItem.findFirst({ where: { id: lotItemId, businessId }, select: this.itemSelect() });
+    if (!item) throw new HttpError(404, 'Không tìm thấy lô hàng.');
+    const view = this.toItemView(item);
+    await this.attachHandling(businessId, [view]);
+    return view.handling ?? null;
   }
 
   /**

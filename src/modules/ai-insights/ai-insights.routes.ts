@@ -131,6 +131,10 @@ router.get("/forecasts/:variantId/history", requirePermission("analytics.read"),
   res.json(await forecastHistory(businessId(res.locals), String(req.params.variantId)));
 });
 
+router.get("/forecasts/:variantId/stock-projection", requirePermission("analytics.read"), async (req, res) => {
+  res.json(await replenishmentService.stockProjection(businessId(res.locals), String(req.params.variantId)));
+});
+
 router.get("/", requirePermission("analytics.read"), async (req, res) => {
   res.json(await aiInsightsService.list(businessId(res.locals), req.query));
 });

@@ -8,6 +8,12 @@ type Horizon = 7 | 14 | 28;
 const HORIZONS: Horizon[] = [7, 14, 28];
 const MAX_HISTORY_DAYS = 730;
 
+/**
+ * When the first sale of a day was made, in the shop's days; null when nothing sold that day.
+ * A forecast published before it has not seen any of that day's sales.
+ */
+export type FirstSale = (day: string) => Date | null;
+
 function evaluateWindow(
   start: string,
   days: Horizon,
@@ -17,10 +23,18 @@ function evaluateWindow(
   completeThrough: string,
   sales: number[],
   stockout: Array<boolean | null>,
+  firstSale?: FirstSale,
 ) {
   const end = addDays(start, days - 1);
   const offset = daysBetween(firstDay, start);
-  const partialStart = availableAt !== null && availableAt.getTime() >= Date.parse(`${start}T00:00:00+07:00`);
+  // The first day only counts as started when a sale was already made before the forecast was published.
+  const startedBefore = (published: Date) => {
+    if (published.getTime() < Date.parse(`${start}T00:00:00+07:00`)) return false;
+    if (!firstSale) return true;
+    const first = firstSale(start);
+    return first !== null && first.getTime() < published.getTime();
+  };
+  const partialStart = availableAt !== null && startedBefore(availableAt);
   const base = { days, start, end, predicted, partialStart };
   if (end > completeThrough) return { ...base, status: "PENDING" as const, actual: null, absoluteError: null, stockoutDays: null, unknownDays: null };
   if (offset < 0 || offset + days > sales.length || offset + days > stockout.length) {
@@ -48,9 +62,10 @@ export function evaluateForecast(
   completeThrough: string,
   sales: number[],
   stockout: Array<boolean | null>,
+  firstSale?: FirstSale,
 ) {
   const start = addDays(asOf, 1);
-  return HORIZONS.map((days) => evaluateWindow(start, days, predictions[days], availableAt, firstDay, completeThrough, sales, stockout));
+  return HORIZONS.map((days) => evaluateWindow(start, days, predictions[days], availableAt, firstDay, completeThrough, sales, stockout, firstSale));
 }
 
 export function evaluateNextDayForecast(
@@ -61,9 +76,10 @@ export function evaluateNextDayForecast(
   completeThrough: string,
   sales: number[],
   stockout: Array<boolean | null>,
+  firstSale?: FirstSale,
 ) {
   const start = addDays(asOf, 2);
-  return HORIZONS.map((days) => evaluateWindow(start, days, predictions[days], availableAt, firstDay, completeThrough, sales, stockout));
+  return HORIZONS.map((days) => evaluateWindow(start, days, predictions[days], availableAt, firstDay, completeThrough, sales, stockout, firstSale));
 }
 
 export function evaluateForecastSegments(
@@ -74,12 +90,13 @@ export function evaluateForecastSegments(
   completeThrough: string,
   sales: number[],
   stockout: Array<boolean | null>,
+  firstSale?: FirstSale,
 ) {
   return [
     { start: addDays(asOf, 8), days: 7 as const, predicted: predictions[14] - predictions[7] },
     { start: addDays(asOf, 15), days: 14 as const, predicted: predictions[28] - predictions[14] },
   ].map(({ start, days, predicted }) =>
-    evaluateWindow(start, days, predicted, availableAt, firstDay, completeThrough, sales, stockout));
+    evaluateWindow(start, days, predicted, availableAt, firstDay, completeThrough, sales, stockout, firstSale));
 }
 
 function readTotals(totals: Prisma.JsonValue | undefined) {
@@ -108,22 +125,32 @@ function readForecast(value: Prisma.JsonValue) {
       throw new HttpError(500, "Dự báo ngày đầy đủ trong lịch sử không hợp lệ.");
     }
   }
-  return { predictions, nextDayForecast, model: value.model, modelVersion: value.modelVersion };
+  // The level correction applied when the forecast was made; the totals stored already include it.
+  const details = value.details;
+  const reported = details && typeof details === "object" && !Array.isArray(details) ? details.calibrationScale : undefined;
+  const applied = typeof reported === "number" && Number.isFinite(reported) && reported > 0 ? reported : 1;
+  return { predictions, nextDayForecast, model: value.model, modelVersion: value.modelVersion, calibrationScale: applied };
 }
 
 export async function forecastHistory(businessId: string, variantId: string) {
-  const today = await businessToday();
+  return forecastHistoryAsOf(businessId, variantId, await businessToday());
+}
+
+/** The history as it reads on `today`; the nightly analysis and the demo replay read it for the day they run on. */
+export async function forecastHistoryAsOf(businessId: string, variantId: string, today: string) {
   return prisma.$transaction((tx) => forecastHistoryInTransaction(tx, businessId, variantId, today),
     { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 30_000 });
 }
 
 export async function forecastHistoryInTransaction(tx: Prisma.TransactionClient, businessId: string, variantId: string, today: string) {
     const completeThrough = addDays(today, -1);
+    // Only the nightly run is the shop's official forecast of a day; forecasts made by hand are left out of the comparison.
     const histories = await tx.$queryRaw<Array<{ id: string; runId: string; asOf: Date; issuedAt: Date; finishedAt: Date | null; result: Prisma.JsonValue }>>`
       SELECT h."id", h."run_id" AS "runId", h."as_of" AS "asOf", h."issued_at" AS "issuedAt",
              r."finished_at" AS "finishedAt", h."result"
       FROM "ai_forecast_history" h
       JOIN "ai_insight_runs" r ON r."id" = h."run_id" AND r."business_id" = h."business_id" AND r."status" = 'SUCCEEDED'
+        AND r."trigger_type" = 'SCHEDULED'
       WHERE h."business_id" = ${businessId}::uuid AND h."variant_id" = ${variantId}::uuid
       ORDER BY h."issued_at" DESC LIMIT 20
     `;
@@ -148,8 +175,9 @@ export async function forecastHistoryInTransaction(tx: Prisma.TransactionClient,
           AND ("created_at" AT TIME ZONE 'Asia/Ho_Chi_Minh')::date BETWEEN ${firstDay}::date AND ${today}::date
         GROUP BY 1
       `,
-      tx.$queryRaw<Array<{ day: string; units: number }>>`
-        SELECT ((o."created_at" AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)::text AS "day", SUM(i."quantity")::int AS "units"
+      tx.$queryRaw<Array<{ day: string; units: number; firstAt: Date }>>`
+        SELECT ((o."created_at" AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)::text AS "day", SUM(i."quantity")::int AS "units",
+               MIN(o."created_at") AS "firstAt"
         FROM "orders" o JOIN "order_items" i ON i."order_id" = o."id"
         WHERE o."business_id" = ${businessId}::uuid AND i."variant_id" = ${variantId}::uuid AND o."status" = 'COMPLETED'
           AND (o."created_at" AT TIME ZONE 'Asia/Ho_Chi_Minh')::date BETWEEN ${firstDay}::date AND ${completeThrough}::date
@@ -160,6 +188,7 @@ export async function forecastHistoryInTransaction(tx: Prisma.TransactionClient,
     const dailyChanges = Array<number>(length).fill(0);
     const ledgerSales = Array<number>(length).fill(0);
     const sales = Array<number>(length - 1).fill(0);
+    const firstSales = new Map<string, Date>();
     for (const row of changes) {
       const index = daysBetween(firstDay, row.day);
       if (index >= 0 && index < length) { dailyChanges[index] = row.change; ledgerSales[index] = row.sold; }
@@ -167,7 +196,9 @@ export async function forecastHistoryInTransaction(tx: Prisma.TransactionClient,
     for (const row of salesRows) {
       const index = daysBetween(firstDay, row.day);
       if (index >= 0 && index < sales.length) sales[index] = row.units;
+      if (row.firstAt) firstSales.set(row.day, new Date(row.firstAt));
     }
+    const firstSale: FirstSale = (day) => firstSales.get(day) ?? null;
     const totals = totalsRows[0];
     const firstLedgerIndex = totals.firstDay ? Math.max(0, daysBetween(firstDay, totals.firstDay)) : 0;
     const flags = verifiedStockoutDays(stockRows[0].quantity, dailyChanges, ledgerSales, sales, totals.total, totals.invalid ? 0 : totals.count, firstLedgerIndex);
@@ -177,16 +208,19 @@ export async function forecastHistoryInTransaction(tx: Prisma.TransactionClient,
         const forecast = readForecast(history.result);
         const availableAt = forecastAvailableAt(history.issuedAt, history.finishedAt);
         const nextDay = forecast.nextDayForecast;
+        const scale = forecast.calibrationScale;
+        // The forecast before the correction: what the model said, which is what the next correction is learned from.
+        const raw = <T extends { predicted: number }>(rows: T[]) => rows.map((row) => ({ ...row, rawPredicted: row.predicted / scale }));
         return {
           id: history.id, runId: history.runId, asOf, issuedAt: history.issuedAt, finishedAt: history.finishedAt,
-          model: forecast.model, modelVersion: forecast.modelVersion,
-          evaluations: evaluateForecast(asOf, availableAt, forecast.predictions, firstDay, completeThrough, sales, flags),
-          segmentEvaluations: evaluateForecastSegments(asOf, availableAt, forecast.predictions, firstDay, completeThrough, sales, flags),
+          model: forecast.model, modelVersion: forecast.modelVersion, calibrationScale: scale,
+          evaluations: raw(evaluateForecast(asOf, availableAt, forecast.predictions, firstDay, completeThrough, sales, flags, firstSale)),
+          segmentEvaluations: raw(evaluateForecastSegments(asOf, availableAt, forecast.predictions, firstDay, completeThrough, sales, flags, firstSale)),
           nextDayEvaluation: nextDay?.status === "OK" ? {
             status: "OK" as const,
-            evaluations: evaluateNextDayForecast(asOf, availableAt,
+            evaluations: raw(evaluateNextDayForecast(asOf, availableAt,
               { 7: nextDay.totals.d7, 14: nextDay.totals.d14, 28: nextDay.totals.d28 },
-              firstDay, completeThrough, sales, flags),
+              firstDay, completeThrough, sales, flags, firstSale)),
           } : { status: "UNAVAILABLE" as const, reason: nextDay?.reason ?? "NOT_RECORDED" },
         };
       }),

@@ -46,7 +46,7 @@ export const SETTING_LIMITS: Record<NumberSettingPath, SettingLimit> = {
   "stockout.mediumSlackDays": { min: 2, max: 28, default: 14, label: "Số ngày báo “Trung bình” (hết hàng)" },
   "expiry.planDays": { min: 30, max: 365, default: 180, label: "Số ngày bắt đầu lên kế hoạch cho lô sắp hết hạn" },
   "expiry.discountDays": { min: 15, max: 364, default: 90, label: "Số ngày nên giảm giá cho lô sắp hết hạn" },
-  "expiry.clearanceDays": { min: 8, max: 120, default: 30, label: "Số ngày cần xả hàng cho lô sắp hết hạn" },
+  "expiry.clearanceDays": { min: 8, max: 120, default: 30, label: "Mốc xử lý lô sắp hết hạn (trả nhà cung cấp hoặc cách ly), tính bằng số ngày còn lại" },
 };
 const PATHS = Object.keys(SETTING_LIMITS) as NumberSettingPath[];
 
@@ -143,7 +143,7 @@ export function settingConflicts(s: InsightSettings): SettingConflict[] {
     conflicts.push({ fields: ["expiry.planDays", "expiry.discountDays"], message: `Số ngày nên giảm giá (${s.expiry.discountDays}) phải nhỏ hơn số ngày bắt đầu lên kế hoạch (${s.expiry.planDays}).` });
   }
   if (s.expiry.clearanceDays >= s.expiry.discountDays) {
-    conflicts.push({ fields: ["expiry.discountDays", "expiry.clearanceDays"], message: `Số ngày cần xả hàng (${s.expiry.clearanceDays}) phải nhỏ hơn số ngày nên giảm giá (${s.expiry.discountDays}).` });
+    conflicts.push({ fields: ["expiry.discountDays", "expiry.clearanceDays"], message: `Mốc xử lý (${s.expiry.clearanceDays} ngày) phải nhỏ hơn số ngày nên giảm giá (${s.expiry.discountDays}).` });
   }
   return conflicts;
 }

@@ -84,7 +84,23 @@ const db = {
       return state.variantLock;
     },
   },
-  $queryRaw: async () => {
+  // What the handling of each lot reads: the shop's settings, the SKUs' marks, the receipts and policies, the quarantine log.
+  aiInsightSettings: { findUnique: async () => null },
+  skuExpiryThreshold: { findMany: async () => [] },
+  purchaseReceiptItem: { findMany: async () => [] },
+  supplierReturnPolicy: { findMany: async () => [] },
+  vendorReturnItem: { findMany: async () => [] },
+  lotQuarantineEvent: {
+    create: async (args) => {
+      calls.push(["quarantineEvent", args]);
+      return args.data;
+    },
+  },
+  $queryRaw: async (strings) => {
+    // The shop's today, in its own timezone.
+    if (Array.isArray(strings) && strings.join("").includes('AS "today"')) {
+      return [{ today: new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Ho_Chi_Minh" }).format(new Date()) }];
+    }
     calls.push(["queryRaw"]);
     if (state.queryError) throw state.queryError;
     return state.queryRows;
@@ -110,6 +126,7 @@ const lotService = new LotService(statusService);
 beforeEach(resetState);
 
 const call = (name) => calls.find(([key]) => key === name);
+const lastCall = (name) => calls.findLast(([key]) => key === name);
 const rejects = (fn, statusCode) =>
   assert.rejects(fn, (err) => {
     assert.equal(err.statusCode, statusCode, `expected ${statusCode}, got ${err.statusCode}: ${err.message}`);
@@ -297,7 +314,7 @@ test("focusing a lot that does not exist, or without product grouping, changes n
   assert.equal(flat.focus, undefined);
 });
 
-test("the attention list holds expired and unsellable lots with stock, and hides scrapped or empty ones", async () => {
+test("the attention list holds expired lots and lots at their handling mark with stock, and hides scrapped, empty or handled ones", async () => {
   const withOrder = (status) => [{ id: "order-1", scrapCode: "SC-1", status }];
   state.expiringRows = [
     lotItemRow({ id: "today", expirationDate: inDays(0) }),
@@ -307,20 +324,26 @@ test("the attention list holds expired and unsellable lots with stock, and hides
     lotItemRow({ id: "rejected", expirationDate: inDays(-1), status: "QUARANTINED", scrapOrders: withOrder("REJECTED") }),
     lotItemRow({ id: "empty", expirationDate: inDays(-4), inventoryBalances: [{ quantityOnHand: 0, damagedQuantity: 0 }] }),
     lotItemRow({ id: "scrapped", expirationDate: inDays(-4), status: "SCRAPPED" }),
-    lotItemRow({ id: "warning", expirationDate: inDays(30) }),
+    lotItemRow({ id: "at-mark", expirationDate: inDays(30) }),
+    lotItemRow({ id: "healthy", expirationDate: inDays(31) }),
+    // All of it is off the shelf and nothing can go back: it waits for its expiry and the scrap order.
     lotItemRow({ id: "quarantined-fresh", expirationDate: inDays(3), status: "QUARANTINED" }),
+    lotItemRow({ id: "half-quarantined", expirationDate: inDays(10), status: "QUARANTINED", quarantineQty: 2 }),
   ];
 
   const result = await lotService.getLotAttention(BUSINESS);
 
-  assert.deepEqual(result.items.map((item) => item.lotItemId), ["overdue", "rejected", "today", "unsellable", "waiting"]);
+  assert.deepEqual(result.items.map((item) => item.lotItemId), ["overdue", "rejected", "today", "unsellable", "half-quarantined", "at-mark", "waiting"]);
   const byId = Object.fromEntries(result.items.map((item) => [item.lotItemId, item]));
   assert.equal(byId.today.kind, "EXPIRED", "a lot that expires today counts as expired");
-  assert.equal(byId.unsellable.kind, "UNSELLABLE");
+  assert.equal(byId.unsellable.kind, "AT_MARK", "with the default 30-day mark a lot 3 days from expiry is past its mark");
+  assert.equal(byId["at-mark"].kind, "AT_MARK");
+  assert.deepEqual([byId["at-mark"].lotHandling.nextAction, byId["at-mark"].lotHandling.return.status], ["QUARANTINE", "NOT_STATED"]);
+  assert.deepEqual([byId["half-quarantined"].lotHandling.quarantine, byId["half-quarantined"].lotHandling.quarantined], ["PARTIAL", 2]);
   assert.equal(byId.waiting.handling, "PENDING");
   assert.equal(byId.rejected.handling, "REDO");
   assert.equal(byId.overdue.handling, "NONE");
-  assert.deepEqual(result.summary, { expired: 4, unsellable: 1, awaitingApproval: 1, needsAction: 4 });
+  assert.deepEqual(result.summary, { expired: 4, atMark: 3, unsellable: 0, awaitingApproval: 1, needsAction: 6 });
   assert.equal(result.items.some((item) => "costValue" in item), false, "no cost is returned");
 });
 
@@ -338,6 +361,38 @@ test("the attention list pages over the lots and counts all of them", async () =
   const read = call("lotItemFindMany")[1];
   assert.equal(read.where.businessId, BUSINESS);
   assert.deepEqual(read.where.status, { not: "SCRAPPED" });
+});
+
+test("quarantine adds up over confirmations, up to the lot's stock, and keeps each confirmation", async () => {
+  // 6 in stock (4 on hand, 2 damaged), 3 of them already off the shelf.
+  state.quarantineItem = { id: "item-1", businessId: BUSINESS, status: "QUARANTINED", quarantineQty: 3, quarantineNote: "Lần 1" };
+  await rejects(() => lotService.quarantineLot(BUSINESS, "item-1", USER, { quantity: 4 }), 409);
+
+  const result = await lotService.quarantineLot(BUSINESS, "item-1", USER, { quantity: 3 });
+  assert.equal(call("lotItemUpdate")[1].data.quarantineQty, 6);
+  assert.equal(call("lotItemUpdate")[1].data.quarantineNote, "Lần 1", "a confirmation with no note keeps the last one");
+  assert.deepEqual(result.quarantine, { quantity: 6, stock: 6, defective: 0, reason: "NEAR_EXPIRY", state: "FULL" });
+  assert.deepEqual(call("quarantineEvent")[1].data, { businessId: BUSINESS, lotItemId: "item-1", quantity: 3, totalAfter: 6, note: null, reason: "NEAR_EXPIRY", createdBy: USER });
+});
+
+test("defective units are counted apart: off the shelf first, then moved over from the near-expiry quarantine", async () => {
+  // 6 in stock, 3 quarantined as near expiry, none defective yet.
+  state.quarantineItem = { id: "item-1", businessId: BUSINESS, status: "QUARANTINED", quarantineQty: 3, quarantineDefectiveQty: null };
+  await rejects(() => lotService.quarantineLot(BUSINESS, "item-1", USER, { quantity: 1, reason: "BROKEN" }), 400);
+
+  // 2 defective: both come off the shelf, so 5 are quarantined, 2 of them defective.
+  let result = await lotService.quarantineLot(BUSINESS, "item-1", USER, { quantity: 2, reason: "DEFECTIVE" });
+  assert.deepEqual([call("lotItemUpdate")[1].data.quarantineQty, call("lotItemUpdate")[1].data.quarantineDefectiveQty], [5, 2]);
+  assert.deepEqual([result.quarantine.state, result.quarantine.defective, call("quarantineEvent")[1].data.reason], ["PARTIAL", 2, "DEFECTIVE"]);
+
+  // 5 defective with only 3 on the shelf: the 2 more are taken from the near-expiry quarantine; the total stays at 6.
+  state.quarantineItem = { id: "item-1", businessId: BUSINESS, status: "QUARANTINED", quarantineQty: 3, quarantineDefectiveQty: null };
+  result = await lotService.quarantineLot(BUSINESS, "item-1", USER, { quantity: 5, reason: "DEFECTIVE" });
+  assert.deepEqual([lastCall("lotItemUpdate")[1].data.quarantineQty, lastCall("lotItemUpdate")[1].data.quarantineDefectiveQty, result.quarantine.state], [6, 5, "FULL"]);
+
+  // Never more defective units than the stock.
+  state.quarantineItem = { id: "item-1", businessId: BUSINESS, status: "QUARANTINED", quarantineQty: 6, quarantineDefectiveQty: 5 };
+  await rejects(() => lotService.quarantineLot(BUSINESS, "item-1", USER, { quantity: 2, reason: "DEFECTIVE" }), 409);
 });
 
 test("quarantine needs a whole positive quantity within the available stock", async () => {

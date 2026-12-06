@@ -30,6 +30,7 @@ const tx = {
     create: async ({ data }) => ({ id: supplierId, ...data }),
   },
   supplierProduct: { findMany: async () => [{ variantId, minOrderQty: 1, orderMultiple: 1, isActive: true }] },
+  supplierReturnPolicy: { findMany: async () => state.policies ?? [] },
   productVariant: {
     findMany: async ({ where }) => { calls.push(["variantScope", where]); return [state.variant]; },
     update: async ({ data }) => Object.assign(state.variant, data),
@@ -66,6 +67,7 @@ const tx = {
     // generateLotItemBarcode hỏi mã lớn nhất đang có để cấp số kế tiếp.
     findFirst: async () => state.lotItem?.barcode ? { barcode: state.lotItem.barcode } : null,
     findUnique: async () => state.lotItem,
+    findFirst: async () => null,
     create: async ({ data }) => (state.lotItem = { id: "lot-item", ...data }),
   },
   inventoryBalance: {
@@ -314,6 +316,37 @@ test("lot receipt stores dates; conflicting existing lot cannot be overwritten",
   input.receiptCode = "PR-002"; input.items[0].expirationDate = "2027-02-01";
   await assert.rejects(service.receiveOrder(businessId, "auth", id, input), (err) => err.statusCode === 409);
   assert.equal(state.quantity, 12);
+});
+
+test("a lot line keeps the near-expiry return terms it was bought on: its own, else the supplier's policy", async () => {
+  state.variant.template.hasLotTracking = true;
+  const policy = { supplierId, variantId, returnable: true, refundPct: D("40"), minDaysLeft: 14, maxDaysLeft: 30, minOrderQty: null, maxReturnQty: null, returnCycle: null };
+  state.policies = [policy];
+  try {
+    await service.receiveOrder(businessId, "auth", id, receive({ items: [{ poItemId: itemId, receivedQty: 1, actualCost: "20", lotNumber: "LOT-1", expirationDate: "2027-01-01" }] }));
+    assert.equal(state.items[0].nearExpiryReturnable, true);
+    assert.equal(state.items[0].nearExpiryRefundPct.toFixed(2), "40.00");
+    assert.deepEqual([state.items[0].nearExpiryMinDays, state.items[0].nearExpiryMaxDays], [14, 30]);
+    await service.receiveOrder(businessId, "auth", id, receive({ receiptCode: "PR-002", items: [{ poItemId: itemId, receivedQty: 1, actualCost: "20", lotNumber: "LOT-1", expirationDate: "2027-01-01", nearExpiryReturnable: false }] }));
+    assert.equal(state.items[1].nearExpiryReturnable, false);
+    assert.equal(state.items[1].nearExpiryRefundPct, null);
+  } finally { state.policies = []; }
+});
+
+test("a lot line whose purchase order asked for less than the policy's minimum order is not returnable", async () => {
+  state.variant.template.hasLotTracking = true;
+  // The purchase order line asks for 5 units; the policy takes lots back only from orders of 12 or more.
+  state.policies = [{ supplierId, variantId, returnable: true, refundPct: D("40"), minDaysLeft: 14, maxDaysLeft: 30, minOrderQty: 12, maxReturnQty: null, returnCycle: null }];
+  try {
+    await service.receiveOrder(businessId, "auth", id, receive({ items: [{ poItemId: itemId, receivedQty: 1, actualCost: "20", lotNumber: "LOT-1", expirationDate: "2027-01-01" }] }));
+    assert.deepEqual([state.items[0].nearExpiryReturnable, state.items[0].nearExpiryMinOrderQty, state.items[0].nearExpiryMinDays], [false, 12, null]);
+  } finally { state.policies = []; }
+});
+
+test("a SKU without lots carries no return terms and refuses them", async () => {
+  await service.receiveOrder(businessId, "auth", id, receive());
+  assert.equal("nearExpiryReturnable" in state.items[0], false);
+  await assert.rejects(service.receiveOrder(businessId, "auth", id, receive({ receiptCode: "PR-002", items: [{ poItemId: itemId, receivedQty: 1, actualCost: "20", nearExpiryReturnable: false }] })), (err) => err.statusCode === 400);
 });
 
 test("cumulative payment reduces debt once and rejects overpayment/decreasing payment", async () => {

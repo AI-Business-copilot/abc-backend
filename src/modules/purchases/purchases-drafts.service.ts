@@ -5,6 +5,7 @@ import { object, receiptInput } from "./purchases.input";
 import { uuid } from "./purchases.query";
 import { assertUsableLot, purchasesWriteService } from "./purchases-write.service";
 import { orderFingerprint } from "./purchases-fingerprint";
+import { lineTerms, returnTermsJson, supplierPolicies } from "./return-terms";
 
 function secret() {
   const key = process.env.PURCHASE_DRAFT_SECRET;
@@ -69,11 +70,20 @@ export class PurchasesDraftsService {
         if (!line.lotNumber || !line.expirationDate) throw new HttpError(400, "Lot-tracked SKU requires lotNumber and expirationDate.");
         assertUsableLot(line.expirationDate);
       } else if (line.lotNumber || line.manufacturingDate || line.expirationDate) throw new HttpError(400, "SKU does not use lot tracking.");
+      else if (line.returnTerms) throw new HttpError(400, "Điều kiện đổi trả cận date chỉ áp dụng cho sản phẩm theo dõi lô.");
     }
+    // The terms each lot line will be received on, shown for confirmation and signed into the draft as stated values.
+    const variantOf = (line: { poItemId: string }) => order.purchaseOrderItems.find((item) => item.id === line.poItemId)!.variantId;
+    const lotTracked = (line: { poItemId: string }) => Boolean(variants.find((item) => item.id === variantOf(line))?.template.hasLotTracking);
+    const policies = await supplierPolicies(prisma, businessId, order.supplierId, input.items.filter(lotTracked).map(variantOf));
+    const orderedOf = (line: { poItemId: string }) => order.purchaseOrderItems.find((item) => item.id === line.poItemId)!.orderedQty;
     const receipt = {
       receiptCode: input.receiptCode, paidAmount: input.paidAmount.toFixed(2),
       ...(body.shiftId === undefined ? {} : { shiftId: uuid(body.shiftId, "shiftId") }),
-      items: input.items.map((item) => ({ ...item, actualCost: item.actualCost.toFixed(2), purchasePrice: item.purchasePrice?.toFixed(2) ?? null, manufacturingDate: item.manufacturingDate?.toISOString().slice(0, 10), expirationDate: item.expirationDate?.toISOString().slice(0, 10) })),
+      items: input.items.map(({ returnTerms, ...item }) => ({
+        ...item, actualCost: item.actualCost.toFixed(2), purchasePrice: item.purchasePrice?.toFixed(2) ?? null, manufacturingDate: item.manufacturingDate?.toISOString().slice(0, 10), expirationDate: item.expirationDate?.toISOString().slice(0, 10),
+        ...(lotTracked(item) ? returnTermsJson(lineTerms(returnTerms, policies.get(variantOf(item)), orderedOf(item))) : {}),
+      })),
     };
     const expiresAt = Date.now() + 60 * 60 * 1000;
     const token = signDraft({ version: 1, businessId, authUserId, orderId: id, orderFingerprint: orderFingerprint(order), expiresAt, receipt });

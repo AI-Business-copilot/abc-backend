@@ -99,9 +99,14 @@ router.get("/lots/expiring", requirePermission("inventory.lot.read"), controller
 router.get("/lots/attention", requirePermission("inventory.lot.read"), controller.getLotAttention.bind(controller));
 // F07: the lot item a scanned label points at. The code sits on the lot item, so a scan names
 // exactly one audit row. The path is under /lot-items so it cannot be caught by /lots/:id.
+// The current handling of several lot items at once (?ids=a,b), for the owner's near-expiry alerts.
+router.get("/lot-items/handling", requirePermission("inventory.lot.read"), controller.lotItemsHandling.bind(controller));
 router.get("/lot-items/barcode/:barcode", requirePermission("inventory.read"), controller.getLotItemByBarcode.bind(controller));
 router.get("/lots/:id", requirePermission("inventory.lot.read"), controller.getLot.bind(controller));
 router.post("/lots/:lotId/items/:itemId/quarantine", requirePermission("inventory.scrap.create"), controller.quarantineLot.bind(controller));
+// Every quarantine confirmation of a lot item, and its handling at the mark (return terms, quarantine progress, next step).
+router.get("/lots/:lotId/items/:itemId/quarantine", requirePermission("inventory.lot.read"), controller.quarantineHistory.bind(controller));
+router.get("/lots/:lotId/items/:itemId/handling", requirePermission("inventory.lot.read"), controller.lotItemHandling.bind(controller));
 
 // Hàng không theo lô thì cách ly ở cấp SKU. Bỏ cách ly khi kiểm tra lại thấy hàng còn dùng được.
 router.post("/variants/:variantId/quarantine", requirePermission("inventory.scrap.create"), controller.quarantineVariant.bind(controller));

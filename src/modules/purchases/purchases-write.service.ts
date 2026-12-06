@@ -11,20 +11,49 @@ import { recordSupplierPayment } from "./purchases-payments.service";
 import { actor, atomic, supplierInBusiness, changeDebt } from "./purchases-transaction";
 import { orderFingerprint } from "./purchases-fingerprint";
 import { receiptDocumentInclude, receiptDocumentSnapshot } from "./receipt-document";
+import { lineTerms, parseReturnTerms, RETURN_TERM_FIELDS, supplierPolicies } from "./return-terms";
+import { parsePolicyList, replacePolicies } from "./return-policy";
 
 export class PurchasesWriteService {
-  async createSupplier(businessId: string, value: unknown) {
-    const data = supplierInput(value);
-    return prisma.supplier.create({ data: { ...data, businessId, name: data.name! } });
+  /**
+   * Adds a supplier. The same form can carry the supplier's near-expiry return policies (`returnPolicies`), which are
+   * checked before anything is written and saved with the supplier.
+   */
+  async createSupplier(businessId: string, value: unknown, authUserId?: string) {
+    const { returnPolicies, ...rest } = object(value);
+    const data = supplierInput(rest);
+    const policies = returnPolicies === undefined ? undefined : parsePolicyList(returnPolicies);
+    return atomic(async (tx) => {
+      const supplier = await tx.supplier.create({ data: { ...data, businessId, name: data.name! } });
+      if (!policies?.length) return supplier;
+      const userId = authUserId ? await actor(tx, authUserId) : null;
+      return { ...supplier, returnPolicies: await replacePolicies(tx, businessId, supplier.id, userId, policies) };
+    });
   }
 
-  async updateSupplier(businessId: string, id: string, value: unknown) {
+  /** Changes a supplier; `returnPolicies`, when sent, replaces its whole list of return policies. */
+  async updateSupplier(businessId: string, id: string, value: unknown, authUserId?: string) {
     const supplierId = uuid(id, "supplierId");
-    const data = supplierInput(value, true);
+    const { returnPolicies, ...rest } = object(value);
+    const data = Object.keys(rest).length || returnPolicies === undefined ? supplierInput(rest, true) : {};
+    const policies = returnPolicies === undefined ? undefined : parsePolicyList(returnPolicies);
     return atomic(async tx => {
       await supplierInBusiness(tx, businessId, supplierId);
       if (data.isActive === false) await tx.supplierProduct.updateMany({ where: { businessId, supplierId, isPreferred: true }, data: { isPreferred: false } });
-      return tx.supplier.update({ where: { id: supplierId }, data });
+      const supplier = Object.keys(data).length ? await tx.supplier.update({ where: { id: supplierId }, data }) : await supplierInBusiness(tx, businessId, supplierId);
+      if (!policies) return supplier;
+      const userId = authUserId ? await actor(tx, authUserId) : null;
+      return { ...supplier, returnPolicies: await replacePolicies(tx, businessId, supplierId, userId, policies) };
+    });
+  }
+
+  /** Replaces the near-expiry return policies of a supplier. */
+  async saveReturnPolicies(businessId: string, authUserId: string, id: string, value: unknown) {
+    const supplierId = uuid(id, "supplierId");
+    const policies = parsePolicyList(object(value).policies);
+    return atomic(async (tx) => {
+      await supplierInBusiness(tx, businessId, supplierId);
+      return { policies: await replacePolicies(tx, businessId, supplierId, await actor(tx, authUserId), policies) };
     });
   }
 
@@ -75,6 +104,9 @@ export class PurchasesWriteService {
         include: { template: { select: { hasLotTracking: true } } },
       });
       const variantMap = new Map(variants.map((variant) => [variant.id, variant]));
+      // A lot line keeps the near-expiry return terms it was bought on: what the line states, else the supplier's policy
+      // as it stands now (a line ordered below the policy's minimum order is not returnable).
+      const policies = await supplierPolicies(tx, businessId, order.supplierId, input.items.map((line) => poItems.get(line.poItemId)!.variantId));
       const receipt = await tx.purchaseReceipt.create({ data: {
         businessId, poId: id, supplierId: order.supplierId, createdBy, receiptCode: input.receiptCode,
         totalAmount: input.totalAmount, paidAmount: input.paidAmount, status: "RECEIVED",
@@ -126,7 +158,10 @@ export class PurchasesWriteService {
           lotItemId = lotItem.id;
         } else if (line.lotNumber || line.expirationDate || line.manufacturingDate) {
           throw new HttpError(400, "SKU does not use lot tracking.");
+        } else if (line.returnTerms) {
+          throw new HttpError(400, "Điều kiện đổi trả cận date chỉ áp dụng cho sản phẩm theo dõi lô.");
         }
+        const terms = lotItemId ? lineTerms(line.returnTerms, policies.get(variant.id), item.orderedQty) : null;
         const total = await tx.inventoryBalance.aggregate({ where: { businessId, variantId: variant.id }, _sum: { quantityOnHand: true } });
         const onHand = total._sum.quantityOnHand ?? 0;
         if (onHand + line.receivedQty > 2_147_483_647) throw new HttpError(400, "Inventory quantity exceeds supported range.");
@@ -146,7 +181,8 @@ export class PurchasesWriteService {
           await tx.inventoryBalance.create({ data: { businessId, variantId: variant.id, lotItemId, quantityOnHand: line.receivedQty } });
         }
         await tx.purchaseReceiptItem.create({ data: { receiptId: receipt.id, poItemId: item.id, variantId: variant.id, lotItemId, receivedQty: line.receivedQty, actualCost: line.actualCost,
-          purchaseUnit: line.purchaseUnit, purchaseQty: line.purchaseQty, unitsPerPurchase: line.unitsPerPurchase, purchasePrice: line.purchasePrice, purchaseGroup: line.purchaseGroup } });
+          purchaseUnit: line.purchaseUnit, purchaseQty: line.purchaseQty, unitsPerPurchase: line.unitsPerPurchase, purchasePrice: line.purchasePrice, purchaseGroup: line.purchaseGroup,
+          ...(terms ?? {}) } });
         await tx.inventoryLedger.create({ data: {
           businessId, variantId: variant.id, lotItemId, transactionType: "PURCHASE_RECEIPT",
           quantityChanged: line.receivedQty, balanceAfter: onHand + line.receivedQty,
@@ -165,6 +201,30 @@ export class PurchasesWriteService {
         where: { id: receipt.id },
         data: { documentSnapshot: receiptDocumentSnapshot(document) },
         include: { purchaseReceiptItems: true },
+      });
+    });
+  }
+
+  /**
+   * Changes the near-expiry return terms of one received lot line, for when they were agreed or renegotiated after the
+   * goods came in. Only the terms change: stock, cost and debt stay as they are.
+   */
+  async updateReturnTerms(businessId: string, receiptId: string, itemId: string, value: unknown) {
+    const id = uuid(receiptId, "receiptId");
+    const lineId = uuid(itemId, "receiptItemId");
+    const body = object(value);
+    if (Object.keys(body).some((key) => !(RETURN_TERM_FIELDS as readonly string[]).includes(key))) throw new HttpError(400, "Invalid return terms fields.");
+    const terms = parseReturnTerms(body);
+    if (!terms) throw new HttpError(400, "Hãy chọn nhà cung cấp có nhận trả hàng cận date hay không.");
+    return atomic(async (tx) => {
+      const line = await tx.purchaseReceiptItem.findFirst({ where: { id: lineId, receiptId: id, receipt: { businessId } }, select: { id: true, lotItemId: true, receipt: { select: { status: true } } } });
+      if (!line) throw new HttpError(404, "Purchase receipt line not found.");
+      if (line.receipt.status !== "RECEIVED") throw new HttpError(409, "Only received documents can be changed.");
+      if (!line.lotItemId) throw new HttpError(400, "Điều kiện đổi trả cận date chỉ áp dụng cho dòng hàng theo lô.");
+      // A person decided the terms of this line, so the policy's order condition no longer applies to it.
+      return tx.purchaseReceiptItem.update({
+        where: { id: line.id }, data: { ...terms, nearExpiryMinOrderQty: null },
+        select: { id: true, lotItemId: true, nearExpiryReturnable: true, nearExpiryRefundPct: true, nearExpiryMinDays: true, nearExpiryMaxDays: true, nearExpiryMinOrderQty: true },
       });
     });
   }

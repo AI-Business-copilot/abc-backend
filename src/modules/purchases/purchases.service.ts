@@ -6,6 +6,7 @@ import { HttpError } from "../../shared/http/http-error";
 import { filters, pagination, text, uuid, type PurchaseQuery } from "./purchases.query";
 import { receiptDocumentInclude } from "./receipt-document";
 import { purchaseAmount } from "./purchases.input";
+import { listPolicies } from "./return-policy";
 
 const ORDER_STATUSES = ["DRAFT", "ORDERED", "PARTIALLY_RECEIVED", "COMPLETED", "CLOSED_SHORT", "CANCELLED"];
 const RECEIPT_STATUSES = ["RECEIVED", "CANCELLED"];
@@ -197,6 +198,19 @@ export class PurchasesService {
 
   async listSuppliers(businessId: string, query: PurchaseQuery) {
     const f = filters(query, []);
+    // ?focus=<supplier id>: open the list on the page that holds that supplier (a link from a lot alert points at it).
+    const focusId = query.focus === undefined || query.focus === "" ? undefined : uuid(query.focus, "focus");
+    let focus: { supplierId: string; found: boolean; page?: number } | undefined;
+    if (focusId) {
+      const target = await prisma.supplier.findFirst({ where: { id: focusId, businessId, isActive: activeFilter(query.isActive) }, select: { id: true, name: true } });
+      focus = { supplierId: focusId, found: Boolean(target) && !f.search };
+      if (target && !f.search) {
+        const before = await prisma.supplier.count({ where: { businessId, isActive: activeFilter(query.isActive), OR: [{ name: { lt: target.name } }, { name: target.name, id: { lt: target.id } }] } });
+        f.page = Math.floor(before / f.pageSize) + 1;
+        f.skip = (f.page - 1) * f.pageSize;
+        focus.page = f.page;
+      }
+    }
     const where: Prisma.SupplierWhereInput = {
       businessId, isActive: activeFilter(query.isActive),
       ...(f.search ? { OR: [
@@ -208,10 +222,26 @@ export class PurchasesService {
       ] } : {}),
     };
     const [items, total] = await prisma.$transaction([
-      prisma.supplier.findMany({ where, orderBy: [{ name: "asc" }, { id: "asc" }], skip: f.skip, take: f.pageSize }),
+      prisma.supplier.findMany({
+        where, orderBy: [{ name: "asc" }, { id: "asc" }], skip: f.skip, take: f.pageSize,
+        // How many near-expiry return policies the supplier has, so the list can say whether they were entered.
+        include: { _count: { select: { returnPolicies: true } } },
+      }),
       prisma.supplier.count({ where }),
     ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
-    return { items, pagination: pagination(f.page, f.pageSize, total) };
+    return {
+      items: items.map(({ _count, ...item }) => ({ ...item, returnPolicyCount: _count.returnPolicies })),
+      pagination: pagination(f.page, f.pageSize, total),
+      ...(focus ? { focus } : {}),
+    };
+  }
+
+  /** The near-expiry return policies of a supplier: its default row first, then one row per SKU. */
+  async returnPolicies(businessId: string, id: string) {
+    const supplierId = uuid(id, "supplierId");
+    const found = await prisma.supplier.findFirst({ where: { id: supplierId, businessId }, select: { id: true } });
+    if (!found) throw new HttpError(404, "Supplier not found.");
+    return { policies: await listPolicies(businessId, supplierId) };
   }
 }
 

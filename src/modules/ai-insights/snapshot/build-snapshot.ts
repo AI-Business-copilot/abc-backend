@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "../../../shared/infrastructure/database/prisma.client";
 import { loadExpiryOverrides } from "../sku-expiry-thresholds";
+import { loadLotHandling, type LotHandling } from "../../inventory/services/lot-handling";
 import { resolveSupply, type LeadTimeHistory, type SupplierOption } from "../../ai-forecast/supply";
 import { IMPORTANCE_MIN_AGE_DAYS, classifyImportance } from "../../ai-forecast/safety-stock";
 import { MAX_FORECAST_DISCOUNT } from "../../ai-forecast/forecast-context";
@@ -113,6 +114,13 @@ export interface SnapshotOptions {
   stockOnly?: boolean;
 }
 
+/** Whether what is left at the mark goes back to the supplier (with its refund), from the lot's handling. */
+function returnOf(handling: LotHandling | undefined): { returnable: boolean | null; refundPct: number | null } {
+  if (!handling) return { returnable: null, refundPct: null };
+  if (handling.handling === "RETURN") return { returnable: true, refundPct: handling.return.refundPct };
+  return { returnable: handling.return.status === "NOT_STATED" ? null : false, refundPct: null };
+}
+
 /** Reads inventory, lots and POS sales once per business and shapes them into per-variant facts for the rules. */
 export async function buildSnapshot(businessId: string, today: string, options: SnapshotOptions = {}): Promise<Snapshot> {
   const asOf = addDays(today, -1);
@@ -180,17 +188,24 @@ export async function buildSnapshot(businessId: string, today: string, options: 
         alertDaysBefore: number | null;
         status: string;
         qty: number;
+        onHand: number;
+        damaged: number;
+        quarantineQty: number | null;
+        quarantineDefectiveQty: number | null;
       }>
     >`
       SELECT ib."variant_id" AS "variantId", li."id" AS "lotItemId", pl."lot_number" AS "lotNumber",
              (li."expiration_date")::text AS "expirationDate", li."alert_days_before" AS "alertDaysBefore",
-             li."status", SUM(GREATEST(ib."quantity_on_hand" - ib."damaged_quantity", 0))::int AS "qty"
+             li."status", SUM(GREATEST(ib."quantity_on_hand" - ib."damaged_quantity", 0))::int AS "qty",
+             SUM(ib."quantity_on_hand")::int AS "onHand", SUM(ib."damaged_quantity")::int AS "damaged", li."quarantine_qty" AS "quarantineQty",
+             li."quarantine_defective_qty" AS "quarantineDefectiveQty"
       FROM "inventory_balances" ib
       JOIN "product_lot_items" li ON li."id" = ib."lot_item_id"
       JOIN "product_lots" pl ON pl."id" = li."lot_id"
-      WHERE ib."business_id" = ${businessId}::uuid AND li."status" IN ('HEALTHY', 'WARNING', 'UNUSABLE')
+      -- Quarantined lots are read too: off the shelf, but their handling at the mark may not be finished.
+      WHERE ib."business_id" = ${businessId}::uuid AND li."status" IN ('HEALTHY', 'WARNING', 'UNUSABLE', 'QUARANTINED')
         ${only('ib."variant_id"')}
-      GROUP BY ib."variant_id", li."id", pl."lot_number", li."expiration_date", li."alert_days_before", li."status"
+      GROUP BY ib."variant_id", li."id", pl."lot_number", li."expiration_date", li."alert_days_before", li."status", li."quarantine_qty", li."quarantine_defective_qty"
       HAVING SUM(GREATEST(ib."quantity_on_hand" - ib."damaged_quantity", 0)) > 0
     `,
     unlessStockOnly(() => prisma.$queryRaw<Array<{ variantId: string; day: string; units: number; grossUnits: number; grossAmount: number; discountAmount: number }>>`
@@ -322,6 +337,11 @@ export async function buildSnapshot(businessId: string, today: string, options: 
   const stockById = new Map(stocks.map((row) => [row.variantId, row]));
   const lastSaleById = new Map(lastSales.map((row) => [row.variantId, row.lastSale]));
 
+  // What happens to each lot at its handling mark: its mark, its return terms and how much of it is off the shelf.
+  const handling = await loadLotHandling(businessId, lots.map((lot) => ({
+    id: lot.lotItemId, variantId: lot.variantId, expirationDate: new Date(`${lot.expirationDate}T00:00:00.000Z`),
+    status: lot.status, quarantineQty: lot.quarantineQty, quarantineDefectiveQty: lot.quarantineDefectiveQty, onHand: lot.onHand, damaged: lot.damaged,
+  })), { today });
   const lotsById = new Map<string, LotSnapshot[]>();
   for (const lot of lots) {
     const list = lotsById.get(lot.variantId) ?? [];
@@ -332,6 +352,8 @@ export async function buildSnapshot(businessId: string, today: string, options: 
       quantity: lot.qty,
       alertDaysBefore: lot.alertDaysBefore ?? 30,
       status: lot.status,
+      ...returnOf(handling.get(lot.lotItemId)),
+      handling: handling.get(lot.lotItemId),
     });
     lotsById.set(lot.variantId, list);
   }

@@ -7,6 +7,7 @@ import { businessDataService } from "./business-data.service";
 import { movementComponents } from "./business-movement.service";
 import { loadPerformanceSnapshot, performanceRanges } from "./product-performance.service";
 import { buildTrend } from "./sales-trend";
+import { loadLotImpact } from "./lot-impact";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const OPTIONS = { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 120_000 };
@@ -25,7 +26,11 @@ export async function getSalesResults(businessId: string, query: Record<string, 
   const ranges = checkedRanges(query);
   const today = vietnamToday();
   return prisma.$transaction(async (tx) => {
-    const snapshot = await loadPerformanceSnapshot(tx, businessId, ranges);
+    const [snapshot, lotImpact] = await Promise.all([
+      loadPerformanceSnapshot(tx, businessId, ranges),
+      // Kept apart from the sales figures: the loss of destroyed goods, and the lots that explain a drop in sales.
+      loadLotImpact(tx, businessId, ranges),
+    ]);
     return {
       ranges,
       asOf: snapshot.asOf,
@@ -36,6 +41,7 @@ export async function getSalesResults(businessId: string, query: Record<string, 
       components: movementComponents(snapshot.result.totals),
       items: snapshot.result.products,
       trend: buildTrend(snapshot.source.rows, ranges, today),
+      lotImpact,
     };
   }, OPTIONS);
 }

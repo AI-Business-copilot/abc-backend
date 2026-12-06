@@ -83,7 +83,7 @@ test("levels that are equal or reversed are refused, and the message names both 
   assert.throws(() => resolveSettings({ overstock: { thresholdDays: 60, targetDays: 60 } }), /nhỏ hơn ngưỡng báo tồn nhiều/);
   assert.throws(() => resolveSettings({ minHistoryDays: 40, slowMoving: { noSaleDays: 30 } }), /không được ít hơn số ngày bán tối thiểu/);
   assert.throws(() => resolveSettings({ expiry: { planDays: 90, discountDays: 90 } }), /Số ngày nên giảm giá \(90\) phải nhỏ hơn số ngày bắt đầu lên kế hoạch \(90\)/);
-  assert.throws(() => resolveSettings({ expiry: { discountDays: 30, clearanceDays: 30 } }), /Số ngày cần xả hàng \(30\) phải nhỏ hơn số ngày nên giảm giá \(30\)/);
+  assert.throws(() => resolveSettings({ expiry: { discountDays: 30, clearanceDays: 30 } }), /Mốc xử lý \(30 ngày\) phải nhỏ hơn số ngày nên giảm giá \(30\)/);
   assert.deepEqual(resolveSettings({ expiry: { planDays: 365, discountDays: 120, clearanceDays: 45 } }).expiry, { planDays: 365, discountDays: 120, clearanceDays: 45 });
   const conflicts = settingConflicts({ ...DEFAULT_SETTINGS, declining: { ...DEFAULT_SETTINGS.declining, mediumPct: 60, highPct: 60 } });
   assert.deepEqual(conflicts[0].fields, ["declining.mediumPct", "declining.highPct"]);
