@@ -62,6 +62,14 @@ const tx = {
   orderPayment: { create: async ({ data }) => { state.order.orderPayments.push(data); } },
   cashTransaction: { create: async ({ data }) => { state.cashTransactions.push(data); return data; } },
   inventoryLedger: { create: async ({ data }) => { state.ledger.push(data); if (failLedger) throw Error('late failure'); }, findMany: async () => state.ledger },
+  // The near-expiry handling mark of a lot: the shop's default (30 days), no SKU override, no return terms.
+  aiInsightSettings: { findUnique: async () => null },
+  productLotItem: { findMany: async () => [] },
+  supplierProduct: { findMany: async () => [] },
+  skuExpiryThreshold: { findMany: async () => [] },
+  purchaseReceiptItem: { findMany: async () => [] },
+  supplierReturnPolicy: { findMany: async () => [] },
+  vendorReturnItem: { groupBy: async () => [] },
 };
 const dbPath = require.resolve('../src/shared/infrastructure/database/prisma.client.ts');
 require.cache[dbPath] = { id: dbPath, filename: dbPath, loaded: true, exports: { prisma: { ...tx, $transaction: async work => {
@@ -419,10 +427,14 @@ test('get scopes order before loading its ledger; foreign order is hidden', asyn
   const result = await service.get(bid, oid); assert.equal(result.inventoryLedger.length, 1);
   await assert.rejects(service.get(oid, oid), status(404));
 });
-test('FEFO allows expiration today in Vietnam', async () => {
-  const today = new Date(new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10));
+test('FEFO skips a lot that reached its near-expiry handling mark, and says so when nothing else is left', async () => {
+  const day = n => new Date(Date.parse(new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10)) + n * 86400000);
   state.variant.template.hasLotTracking = true;
-  state.balances = [{ id: 'today', lotItemId: 'today', lotItem: { expirationDate: today }, quantityOnHand: 3, damagedQuantity: 0 }];
-  await draft(); await pay(); assert.equal(state.balances[0].quantityOnHand, 0);
-  assert.ok(state.balances[0].outOfStockSince instanceof Date);
+  const lot = (id, days) => ({ id, lotItemId: id, lotItem: { id, variantId: vid, status: 'WARNING', quarantineQty: null, expirationDate: day(days), lot: { lotNumber: `L-${id}` } }, quantityOnHand: 3, damagedQuantity: 0 });
+  state.balances = [lot('mark', 20), lot('fresh', 100)];
+  await draft(); await pay();
+  assert.deepEqual(state.balances.map(b => b.quantityOnHand), [3, 0], 'the lot 20 days from expiry is past the 30-day mark');
+  state.order = null;
+  state.balances = [lot('today', 0), lot('mark', 20)];
+  await assert.rejects(draft(), e => e.statusCode === 409 && /L-mark \(mốc .*\) đã đến mốc xử lý cận date/.test(e.message));
 });

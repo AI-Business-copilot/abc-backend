@@ -15,10 +15,10 @@ test("fo3 documents exactly the implemented purchases routes and resolves schema
   const source = ["purchases.routes.ts", "supplier-import.routes.ts"]
     .map(file => fs.readFileSync(require.resolve(`../src/modules/purchases/${file}`), "utf8")).join("\n");
   const implemented = [...source.matchAll(/router\.(get|post|patch|put|delete)\("([^"]+)"/g)]
-    .map(([, method, path]) => `${method} /purchases${path.replace(/:id/g, "{id}").replace(/:variantId/g, "{variantId}")}`).sort();
+    .map(([, method, path]) => `${method} /purchases${path.replace(/:itemId/g, "{itemId}").replace(/:id/g, "{id}").replace(/:variantId/g, "{variantId}")}`).sort();
   const documented = Object.entries(spec.paths).filter(([path]) => path.startsWith("/purchases/"))
     .flatMap(([path, methods]) => Object.keys(methods).map((method) => `${method} ${path}`)).sort();
-  assert.equal(documented.length, 28);
+  assert.equal(documented.length, 31);
   assert.deepEqual(documented, implemented);
   for (const [, name] of JSON.stringify(spec).matchAll(/"\$ref":"#\/components\/schemas\/([^"]+)"/g)) {
     assert.ok(spec.components.schemas[name], `Missing schema ${name}`);

@@ -5,7 +5,7 @@ import { object, receiptInput } from "./purchases.input";
 import { uuid } from "./purchases.query";
 import { assertUsableLot, purchasesWriteService } from "./purchases-write.service";
 import { orderFingerprint } from "./purchases-fingerprint";
-import { catalogReturnTerms, returnTermsJson, termsOrCatalog } from "./return-terms";
+import { lineTerms, returnTermsJson, supplierPolicies } from "./return-terms";
 
 function secret() {
   const key = process.env.PURCHASE_DRAFT_SECRET;
@@ -75,13 +75,14 @@ export class PurchasesDraftsService {
     // The terms each lot line will be received on, shown for confirmation and signed into the draft as stated values.
     const variantOf = (line: { poItemId: string }) => order.purchaseOrderItems.find((item) => item.id === line.poItemId)!.variantId;
     const lotTracked = (line: { poItemId: string }) => Boolean(variants.find((item) => item.id === variantOf(line))?.template.hasLotTracking);
-    const catalog = await catalogReturnTerms(prisma, businessId, order.supplierId, input.items.filter((line) => lotTracked(line) && !line.returnTerms).map(variantOf));
+    const policies = await supplierPolicies(prisma, businessId, order.supplierId, input.items.filter(lotTracked).map(variantOf));
+    const orderedOf = (line: { poItemId: string }) => order.purchaseOrderItems.find((item) => item.id === line.poItemId)!.orderedQty;
     const receipt = {
       receiptCode: input.receiptCode, paidAmount: input.paidAmount.toFixed(2),
       ...(body.shiftId === undefined ? {} : { shiftId: uuid(body.shiftId, "shiftId") }),
       items: input.items.map(({ returnTerms, ...item }) => ({
         ...item, actualCost: item.actualCost.toFixed(2), purchasePrice: item.purchasePrice?.toFixed(2) ?? null, manufacturingDate: item.manufacturingDate?.toISOString().slice(0, 10), expirationDate: item.expirationDate?.toISOString().slice(0, 10),
-        ...(lotTracked(item) ? returnTermsJson(termsOrCatalog(returnTerms, catalog.get(variantOf(item)))) : {}),
+        ...(lotTracked(item) ? returnTermsJson(lineTerms(returnTerms, policies.get(variantOf(item)), orderedOf(item))) : {}),
       })),
     };
     const expiresAt = Date.now() + 60 * 60 * 1000;

@@ -62,6 +62,8 @@ export interface LotMoney {
   discountGiven: number;
   /** What the supplier pays back for the units returned at the mark; 0 when the lot is quarantined. */
   refund: number;
+  /** Units the supplier takes back at the mark: what is left, within its return cap for the cycle; 0 when quarantined. */
+  returnedUnits: number;
   /** The cost of what is left at the mark that is not got back: all of it when quarantined, the unrefunded part when returned. */
   writeOff: number;
   /** Everything got back for the lot (takings and refund) less what the whole lot cost. */
@@ -146,20 +148,28 @@ export interface LotSimOptions extends LotSimInput {
   quantity: number;
   /** The share of the cost the supplier pays back for what is returned at the mark, 0-100; null when it does not take the lot back. */
   refundPct: number | null;
+  /**
+   * The most units the supplier still takes back at the mark under its return cap for that cycle; null or left out when
+   * it has no cap. What is left beyond it is quarantined and written off like a lot that cannot go back.
+   */
+  refundCap?: number | null;
 }
 
 const round0 = (value: number) => Math.round(value);
 
 /** The money of one case: the units sold, then what is left at the mark returned for `refundPct`% of its cost or written off. */
-export function moneyOf(outcome: Outcome, discountPercent: number, lot: Pick<LotSimOptions, "price" | "cost" | "quantity" | "refundPct">): LotMoney {
+export function moneyOf(outcome: Outcome, discountPercent: number, lot: Pick<LotSimOptions, "price" | "cost" | "quantity" | "refundPct" | "refundCap">): LotMoney {
   const full = outcome.fullPriceUnits * lot.price;
   const discounted = outcome.discountedUnits * lot.price * (1 - discountPercent / 100);
   const leftCost = outcome.leftover * lot.cost;
-  const refund = lot.refundPct === null ? 0 : leftCost * (lot.refundPct / 100);
+  // Only what the supplier's cap still allows goes back; the rest is written off.
+  const returnedUnits = lot.refundPct === null ? 0 : lot.refundCap == null ? outcome.leftover : Math.min(outcome.leftover, Math.max(0, lot.refundCap));
+  const refund = lot.refundPct === null ? 0 : returnedUnits * lot.cost * (lot.refundPct / 100);
   return {
     revenue: round0(full + discounted),
     discountGiven: round0(outcome.discountedUnits * lot.price * (discountPercent / 100)),
     refund: round0(refund),
+    returnedUnits: Math.round(returnedUnits * 10) / 10,
     writeOff: round0(leftCost - refund),
     result: round0(full + discounted + refund - lot.quantity * lot.cost),
   };

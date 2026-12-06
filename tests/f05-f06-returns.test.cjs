@@ -23,7 +23,26 @@ const {
 } = require("../src/modules/customer-returns/customer-returns.service");
 const { requirePermission } = require("../src/shared/auth/require-permission.middleware");
 const { SalesService } = require("../src/modules/sales/sales.service");
-const { VendorReturnsService } = require("../src/modules/vendor-returns/vendor-returns.service");
+const { VendorReturnsService, quarantineAfterReturn, returnedUnitCost } = require("../src/modules/vendor-returns/vendor-returns.service");
+
+test("a return slip stores what the units cost: the lot's receipt cost, else the SKU's cost", async () => {
+  let asked;
+  const tx = { purchaseReceiptItem: { findFirst: async (query) => { asked = query; return query.where.lotItemId === "li-1" ? { actualCost: new Prisma.Decimal("58000") } : null; } } };
+  assert.equal(await returnedUnitCost(tx, "biz-1", "li-1", new Prisma.Decimal("60000")), 58000);
+  assert.deepEqual(asked.where, { lotItemId: "li-1", receipt: { businessId: "biz-1", status: "RECEIVED" } });
+  assert.equal(await returnedUnitCost(tx, "biz-1", "li-2", new Prisma.Decimal("60000")), 60000, "a lot no receipt holds");
+  assert.equal(await returnedUnitCost(tx, "biz-1", null, null), 0);
+});
+
+test("a return takes near-expiry quarantined units first, then the shelf, and the defective units last", () => {
+  // 20 in stock: 10 quarantined, 4 of them defective, 10 on the shelf.
+  const lot = { stockBefore: 20, quarantined: 10, defective: 4 };
+  assert.deepEqual(quarantineAfterReturn({ ...lot, units: 5 }), { quarantined: 5, defective: 4 });
+  assert.deepEqual(quarantineAfterReturn({ ...lot, units: 12 }), { quarantined: 4, defective: 4 }, "6 near-expiry + 6 from the shelf");
+  assert.deepEqual(quarantineAfterReturn({ ...lot, units: 16 }), { quarantined: 4, defective: 4 }, "the defective units stay while anything else is left");
+  assert.deepEqual(quarantineAfterReturn({ ...lot, units: 18 }), { quarantined: 2, defective: 2 });
+  assert.deepEqual(quarantineAfterReturn({ ...lot, units: 25 }), { quarantined: 0, defective: 0 });
+});
 
 test("CustomerReturnsService lookupOrder batches returned qty via groupBy and searchOrdersForReturn filters by phone/code", async () => {
   let groupByCalled = 0;
@@ -215,40 +234,63 @@ test("VendorReturnsService validates linked receipt belongs to selected supplier
   );
 });
 
-test("VendorReturnsService.lotSource gives the supplier of the latest receipt and what is on hand of the lot now", async () => {
+test("VendorReturnsService.lotSource gives the supplier of the latest receipt, what is on hand of the lot now and whether it can go back", async () => {
   let receiptWhere = null;
+  const receiptLine = {
+    id: "ri-1", lotItemId: "li-1", variantId: "v-1", actualCost: new Prisma.Decimal("58000"),
+    nearExpiryReturnable: true, nearExpiryRefundPct: new Prisma.Decimal("40"), nearExpiryMinDays: 7, nearExpiryMaxDays: 30, nearExpiryMinOrderQty: null,
+    poItem: { orderedQty: 48 },
+    receipt: { id: "rec-1", receiptCode: "PN-1", receivedAt: null, supplier: { id: "sup-1", name: "NCC A", isActive: true } },
+  };
+  let line = receiptLine;
   prismaMock = {
+    // Today is 2026-12-10: the lot expires in 24 days, inside its 7-30 day window.
+    $queryRaw: async () => [{ today: "2026-12-10" }],
     productLotItem: {
       findFirst: async () => ({
-        id: "li-1", variantId: "v-1", expirationDate: new Date("2027-01-03T00:00:00Z"), lot: { lotNumber: "L1" },
+        id: "li-1", variantId: "v-1", expirationDate: new Date("2027-01-03T00:00:00Z"), lot: { lotNumber: "L1" }, status: "QUARANTINED", quarantineQty: 10,
+        inventoryBalances: [{ quantityOnHand: 37, damagedQuantity: 0 }],
         variant: { sku: "KEM-1", costPrice: new Prisma.Decimal("60000"), template: { name: "Kem dưỡng" } },
       }),
     },
     inventoryBalance: { findFirst: async () => ({ quantityOnHand: 37 }) },
     purchaseReceiptItem: {
-      findFirst: async ({ where }) => {
-        receiptWhere = where;
-        return {
-          id: "ri-1", variantId: "v-1", actualCost: new Prisma.Decimal("58000"), nearExpiryReturnable: true, nearExpiryRefundPct: new Prisma.Decimal("40"),
-          receipt: { id: "rec-1", receiptCode: "PN-1", receivedAt: null, supplier: { id: "sup-1", name: "NCC A", isActive: true } },
-        };
-      },
+      findFirst: async ({ where }) => { receiptWhere = where; return line; },
+      findMany: async () => (line ? [line] : []),
     },
-    supplierProduct: { findMany: async () => [] },
+    aiInsightSettings: { findUnique: async () => null },
+    skuExpiryThreshold: { findMany: async () => [] },
+    supplierReturnPolicy: { findMany: async () => [{ supplierId: "sup-1", variantId: "v-1", returnable: true, refundPct: new Prisma.Decimal("40"), minDaysLeft: 7, maxDaysLeft: 30, minOrderQty: null, maxReturnQty: 30, returnCycle: "MONTH" }] },
+    vendorReturnItem: {
+      groupBy: async () => [{ variantId: "v-1", _sum: { returnQty: 12 } }],
+      findMany: async () => [{ lotItemId: "li-1", returnId: "vr-1", returnQty: 6, return: { createdAt: new Date("2026-12-05T02:00:00Z") } }],
+    },
   };
   const source = await new VendorReturnsService().lotSource("biz-1", "li-1");
   assert.deepEqual(receiptWhere, { lotItemId: "li-1", receipt: { businessId: "biz-1", status: "RECEIVED" } });
-  assert.deepEqual(source, {
+  const { returnInfo, quarantine, returned, ...rest } = source;
+  assert.deepEqual(returned, { quantity: 6, slips: 1, lastAt: "2026-12-05T02:00:00.000Z" });
+  assert.deepEqual(rest, {
     lotItemId: "li-1", lotNumber: "L1", variantId: "v-1", sku: "KEM-1", productName: "Kem dưỡng", expirationDate: "2027-01-03", quantityOnHand: 37, unitCost: 60000,
-    supplier: { id: "sup-1", name: "NCC A", isActive: true }, receipt: { id: "rec-1", code: "PN-1", unitCost: 58000 },
+    supplier: { id: "sup-1", name: "NCC A", isActive: true }, supplierFrom: "RECEIPT", receipt: { id: "rec-1", code: "PN-1", unitCost: 58000 },
     returnTerms: { returnable: true, refundPct: 40, source: "RECEIPT" },
   });
+  assert.deepEqual([returnInfo.status, returnInfo.deadline, returnInfo.cap.remaining, returnInfo.returnableQty], ["ELIGIBLE", "2026-12-27", 18, 18]);
+  assert.deepEqual(quarantine, { state: "PARTIAL", quantity: 10, stock: 37, defective: 0 });
 
-  prismaMock.purchaseReceiptItem.findFirst = async () => null;
+  line = null;
+  // A lot no receipt holds goes to its SKU's preferred supplier in the catalog.
+  let offers = [{ variantId: "v-1", isPreferred: true, supplier: { id: "sup-2", name: "NCC B", isActive: true } }];
+  prismaMock.productLotItem.findMany = async () => [{ id: "li-1", variantId: "v-1" }];
+  prismaMock.supplierProduct = { findMany: async () => offers };
+  const catalog = await new VendorReturnsService().lotSource("biz-1", "li-1");
+  assert.deepEqual([catalog.supplier, catalog.supplierFrom, catalog.receipt], [{ id: "sup-2", name: "NCC B", isActive: true }, "CATALOG", null]);
+  offers = [];
   const opening = await new VendorReturnsService().lotSource("biz-1", "li-1");
   assert.equal(opening.supplier, null);
   assert.equal(opening.receipt, null);
   assert.deepEqual(opening.returnTerms, { returnable: null, refundPct: null, source: "NONE" });
+  assert.equal(opening.returnInfo.status, "NOT_STATED");
 
   prismaMock.productLotItem.findFirst = async () => null;
   await assert.rejects(new VendorReturnsService().lotSource("biz-1", "missing"), (err) => err.statusCode === 404);

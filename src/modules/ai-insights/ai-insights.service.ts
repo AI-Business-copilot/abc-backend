@@ -14,6 +14,7 @@ import { isStockRiskType, liveInsightsFor, liveSupplyOf, STOCK_RISK_TYPES, type 
 import { addDays, buildSnapshot, businessToday, windowStart } from "./snapshot/build-snapshot";
 import { buildSalesHistory } from "./sales-history";
 import { loadPromotionNotes } from "./promotion-notes";
+import { withLiveLotHandling } from "../inventory/services/lot-handling";
 import {
   INSIGHT_GROUPS,
   INSIGHT_GROUP_TYPES,
@@ -47,7 +48,7 @@ function positiveInt(value: unknown, fallback: number, max: number): number {
 
 const insightInclude = {
   variant: { select: { sku: true, template: { select: { name: true, category: { select: { name: true } } } } } },
-  lotItem: { select: { expirationDate: true, lot: { select: { lotNumber: true } } } },
+  lotItem: { select: { expirationDate: true, lot: { select: { id: true, lotNumber: true } } } },
 } satisfies Prisma.AiInsightInclude;
 
 /** Largest number of alerts returned at once for the screen to filter itself. */
@@ -91,7 +92,7 @@ export class AiInsightsService {
     const entries = orderEntries(rows.map((row) => ({ row, hide: lookup.forInsight(row), live: live.get(row.id) })));
     return {
       page: 1, pageSize: Math.max(1, entries.length), total: entries.length, truncated: false,
-      items: entries.map((entry) => presentInsight(entry.row, freshness, entry.hide, entry.live)),
+      items: await withLiveLotHandling(businessId, entries.map((entry) => presentInsight(entry.row, freshness, entry.hide, entry.live))),
     };
   }
 
@@ -144,7 +145,7 @@ export class AiInsightsService {
         .filter((entry) => (includeHidden || !entry.hide) && (!severity || (entry.live?.severity ?? entry.row.severity) === severity)));
               return {
         page, pageSize, total: decorated.length,
-        items: decorated.slice(skip, skip + pageSize).map((entry) => presentInsight(entry.row, freshness, entry.hide, entry.live)),
+        items: await withLiveLotHandling(businessId, decorated.slice(skip, skip + pageSize).map((entry) => presentInsight(entry.row, freshness, entry.hide, entry.live))),
       };
     }
 
@@ -176,7 +177,7 @@ export class AiInsightsService {
     }
     const freshness = await this.freshness(businessId);
     const lookup = hideLookup(hides);
-    return { page, pageSize, total, items: rows.map((row) => presentInsight(row, freshness, lookup.forInsight(row))) };
+    return { page, pageSize, total, items: await withLiveLotHandling(businessId, rows.map((row) => presentInsight(row, freshness, lookup.forInsight(row)))) };
   }
 
   async get(businessId: string, id: string) {
@@ -187,7 +188,8 @@ export class AiInsightsService {
     ]);
     if (!row) throw new HttpError(404, "Insight not found.");
     const live = await this.liveSafely(businessId, [row]);
-    return presentInsight(row, freshness, hideLookup(hides).forInsight(row), live.get(row.id));
+    const [item] = await withLiveLotHandling(businessId, [presentInsight(row, freshness, hideLookup(hides).forInsight(row), live.get(row.id))]);
+    return item;
   }
 
   /** The sales of the product behind an alert, from the series the alert rules read, so the numbers match. */
@@ -557,6 +559,8 @@ function presentInsight(row: InsightRow, freshness: Freshness, hide?: HideRow, l
     category: row.variant.template?.category?.name ?? null,
     lotItemId: row.lotItemId,
     lotNumber: row.lotItem?.lot.lotNumber ?? null,
+    /** The batch the lot item belongs to, so the alert can quarantine it in place. */
+    lotId: row.lotItem?.lot.id ?? null,
     expirationDate: row.lotItem?.expirationDate.toISOString().slice(0, 10) ?? null,
     current: isCurrent(row, freshness),
   };

@@ -15,12 +15,15 @@ type Amounts = {
   refundAmount: Prisma.Decimal;
   netRevenue: Prisma.Decimal;
   netCogs: Prisma.Decimal;
+  /** The cost of the units customers brought back to stock; netCogs = cost of units sold − this. */
+  returnedCogs: Prisma.Decimal;
 };
 
 const emptyAmounts = (): Amounts => ({
   unitsSold: 0, unitsReturned: 0,
   grossSales: new Prisma.Decimal(0), discountAmount: new Prisma.Decimal(0),
   refundAmount: new Prisma.Decimal(0), netRevenue: new Prisma.Decimal(0), netCogs: new Prisma.Decimal(0),
+  returnedCogs: new Prisma.Decimal(0),
 });
 
 function add(target: Amounts, row: MetricRow) {
@@ -31,6 +34,7 @@ function add(target: Amounts, row: MetricRow) {
   target.refundAmount = target.refundAmount.plus(row.refundAmount);
   target.netRevenue = target.netRevenue.plus(row.netRevenue);
   target.netCogs = target.netCogs.plus(row.netCogs);
+  target.returnedCogs = target.returnedCogs.plus(row.returnedCogs ?? 0);
 }
 
 function serialize(amounts: Amounts) {
@@ -43,6 +47,9 @@ function serialize(amounts: Amounts) {
     refundAmount: amounts.refundAmount.toFixed(2),
     netRevenue: amounts.netRevenue.toFixed(2),
     netCogs: amounts.netCogs.toFixed(2),
+    /** Cost of the units sold, before customer returns; and the cost of what customers brought back to stock. */
+    salesCogs: amounts.netCogs.plus(amounts.returnedCogs).toFixed(2),
+    returnedCogs: amounts.returnedCogs.toFixed(2),
     grossProfit: profit.toFixed(2),
     marginPercent: amounts.netRevenue.gt(0) ? profit.mul(100).div(amounts.netRevenue).toFixed(2) : null,
   };

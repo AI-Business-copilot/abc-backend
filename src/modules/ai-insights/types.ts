@@ -1,5 +1,6 @@
 import type { ForecastResult } from "../ai-forecast/forecast";
 import type { Importance } from "../ai-forecast/safety-stock";
+import type { LotHandling } from "../inventory/services/lot-handling";
 
 export const INSIGHT_TYPES = [
   "LOW_STOCK",
@@ -76,10 +77,11 @@ export interface LotSnapshot {
    */
   returnable?: boolean | null;
   refundPct?: number | null;
-  /** Where the terms come from (the receipt line, the supplier's catalog, or nowhere), the supplier, and the receipt to state them on. */
-  returnSource?: "RECEIPT" | "CATALOG" | "NONE";
-  supplierName?: string | null;
-  receiptId?: string | null;
+  /**
+   * The lot's handling: its own mark (moved up when the supplier's return window opens earlier), whether it can go back
+   * and when, and how much of it is off the shelf. Optional so hand-built snapshots can leave it out.
+   */
+  handling?: LotHandling;
 }
 
 export interface VariantSnapshot {

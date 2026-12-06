@@ -6,7 +6,6 @@ import { HttpError } from "../../shared/http/http-error";
 import { object, quantity } from "./purchases.input";
 import { supplierPricing } from "./supplier-pricing";
 import { filters, pagination, uuid, type PurchaseQuery } from "./purchases.query";
-import { parseReturnTerms } from "./return-terms";
 
 function handleSchemaError(error: unknown): never {
   if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2021" && error.message.includes("supplier_products")) {
@@ -75,11 +74,9 @@ export class SupplierProductsService {
     const body = object(value);
     const variantId = uuid(body.variantId, "variantId");
     const pricing = supplierPricing(body);
-    const allowed = ["variantId", "supplyPrice", "purchaseUnit", "unitsPerPurchase", "purchasePrice", "supplierSku", "supplierProductName", "minOrderQty", "orderMultiple", "leadTimeDays", "isPreferred", "isActive", "note", "nearExpiryReturnable", "nearExpiryRefundPct"];
+    const allowed = ["variantId", "supplyPrice", "purchaseUnit", "unitsPerPurchase", "purchasePrice", "supplierSku", "supplierProductName", "minOrderQty", "orderMultiple", "leadTimeDays", "isPreferred", "isActive", "note"];
     if (Object.keys(body).some(key => !allowed.includes(key))) throw new HttpError(400, "Invalid supplier product fields.");
     const data: Prisma.SupplierProductUpdateManyMutationInput = { ...pricing, priceUpdatedAt: new Date() };
-    const terms = parseReturnTerms(body);
-    if (terms) Object.assign(data, terms);
     for (const [key, max] of [["supplierSku", 100], ["supplierProductName", 255], ["note", 5000]] as const) if (body[key] !== undefined) data[key] = optionalText(body[key], key, max);
     for (const key of ["minOrderQty", "orderMultiple"] as const) if (body[key] !== undefined) data[key] = quantity(body[key]);
     if (body.leadTimeDays !== undefined) {

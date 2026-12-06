@@ -4,6 +4,7 @@ import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import { HttpError } from "../../shared/http/http-error";
 import { generateLotItemBarcode } from "./services/lot-code";
 import { LotStatusService } from "./services/lot-status.service";
+import { loadLotHandling } from "./services/lot-handling";
 
 const num = (value: unknown) => Number(value ?? 0);
 const likeTerm = (value: string) => `%${value.replace(/[%_]/g, "")}%`;
@@ -765,10 +766,20 @@ class InventoryService {
       },
       orderBy: { expirationDate: "asc" },
     });
+    // Whether the till may still take from each lot: not once it is quarantined or has reached its near-expiry mark.
+    const handling = await loadLotHandling(businessId, lotItems.filter((item) => item.status !== "SCRAPPED").map((item) => ({
+      id: item.id, variantId: item.variantId, expirationDate: item.expirationDate, status: item.status, quarantineQty: item.quarantineQty, onHand: 0, damaged: 0,
+    })), { withReturns: false });
     const mapped = lotItems.map((item) => {
       const onHand = item.inventoryBalances.reduce((sum, balance) => sum + balance.quantityOnHand, 0);
       const damagedQuantity = item.inventoryBalances.reduce((sum, balance) => sum + (balance.damagedQuantity ?? 0), 0);
       const scrapOrder = item.scrapOrders[0] ?? null;
+      const lotHandling = handling.get(item.id);
+      const saleBlock = item.status === "SCRAPPED" ? "Đã hủy"
+        : item.status === "QUARANTINED" ? "Đang cách ly"
+          : lotHandling?.stage === "EXPIRED" ? "Đã hết hạn"
+            : lotHandling?.stage === "AT_MARK" ? `Đã đến mốc xử lý cận date (${lotHandling.markDate.split("-").reverse().join("/")})`
+              : null;
       return {
         id: item.id,
         lotId: item.lot.id,
@@ -789,6 +800,8 @@ class InventoryService {
         scrapOrder,
         // A lot that was already scrapped has no stock left, so it never enters an audit.
         isScrapped: item.status === "SCRAPPED",
+        /** Why the till no longer sells from the lot, or null when it does. */
+        saleBlock,
       };
     });
     return {

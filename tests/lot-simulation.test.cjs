@@ -87,8 +87,9 @@ test("an earlier lot leaves the shelf at its own handling mark, so the next lot 
 
 test("money: takings, what the discount gives away, and what is left at the mark returned for a refund or written off", () => {
   const lot = { price: 100, cost: 60, quantity: 500, refundPct: 50 };
-  assert.deepEqual(moneyOf({ fullPriceUnits: 38, discountedUnits: 244, leftover: 218 }, 20, lot), { revenue: 23320, discountGiven: 4880, refund: 6540, writeOff: 6540, result: -140 });
-  assert.deepEqual(moneyOf({ fullPriceUnits: 160, discountedUnits: 0, leftover: 340 }, 0, { ...lot, refundPct: null }), { revenue: 16000, discountGiven: 0, refund: 0, writeOff: 20400, result: -14000 });
+  assert.deepEqual(moneyOf({ fullPriceUnits: 38, discountedUnits: 244, leftover: 218 }, 20, lot), { revenue: 23320, discountGiven: 4880, refund: 6540, returnedUnits: 218, writeOff: 6540, result: -140 });
+  assert.deepEqual(moneyOf({ fullPriceUnits: 38, discountedUnits: 244, leftover: 218 }, 20, { ...lot, refundCap: 100 }), { revenue: 23320, discountGiven: 4880, refund: 3000, returnedUnits: 100, writeOff: 10080, result: -3680 });
+  assert.deepEqual(moneyOf({ fullPriceUnits: 160, discountedUnits: 0, leftover: 340 }, 0, { ...lot, refundPct: null }), { revenue: 16000, discountGiven: 0, refund: 0, returnedUnits: 0, writeOff: 20400, result: -14000 });
 });
 
 const long = (overrides = {}) => ({

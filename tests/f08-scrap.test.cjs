@@ -492,7 +492,7 @@ test("approval keeps the quarantine when stock and quarantined units remain", as
   const result = await service.approveScrapOrder(BUSINESS, ownerActor, ORDER, { reviewedImageIds: [IMAGE_1] });
 
   const update = call("lotItemUpdate")[1].data;
-  assert.deepEqual(update, { quarantineQty: 2 });
+  assert.deepEqual(update, { quarantineQty: 2, quarantineDefectiveQty: null });
   assert.equal(result.lotScrapped, false);
 });
 

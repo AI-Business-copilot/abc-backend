@@ -585,7 +585,7 @@ export class ScrapService {
 
       // The target is always a lot item: a product with no lot never expires, so it has nothing
       // to scrap.
-      let lotItem: { id: string; status: string; expirationDate: Date; quarantineQty: number | null } | null = null;
+      let lotItem: { id: string; status: string; expirationDate: Date; quarantineQty: number | null; quarantineDefectiveQty: number | null } | null = null;
 
       if (!order.lotItemId) {
         throw new HttpError(409, "Phiếu hủy này không có lô hàng nên không thể hủy hàng.");
@@ -675,13 +675,16 @@ export class ScrapService {
           await tx.productLotItem.update({ where: { id: lotItem.id }, data: { status: "SCRAPPED" } });
           lotScrapped = true;
         } else if (quarantineLeft > 0) {
-          await tx.productLotItem.update({ where: { id: lotItem.id }, data: { quarantineQty: quarantineLeft } });
+          // A scrap order takes the defective units first: they are the ones that can only be destroyed.
+          const defectiveLeft = Math.min(quarantineLeft, Math.max(0, (lotItem.quarantineDefectiveQty ?? 0) - order.scrapQty));
+          await tx.productLotItem.update({ where: { id: lotItem.id }, data: { quarantineQty: quarantineLeft, quarantineDefectiveQty: defectiveLeft > 0 ? defectiveLeft : null } });
         } else {
           await tx.productLotItem.update({
             where: { id: lotItem.id },
             data: {
               status: lotStatusService.calculateStatus(lotItem.expirationDate),
               quarantineQty: null,
+              quarantineDefectiveQty: null,
               quarantinedAt: null,
               quarantinedBy: null,
               quarantineNote: null,

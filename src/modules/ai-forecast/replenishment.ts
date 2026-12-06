@@ -31,7 +31,7 @@ export function roundOrderQty(raw: number, minOrderQty: number, orderMultiple: n
 /** Units in lots that will not be sold before expiring (lots are sold first-expired-first-out). */
 export function unsellableLotUnits(v: VariantSnapshot, today: string, dailyRates: readonly number[]): number {
   const lots = v.lots
-    .filter((lot) => lot.status !== "UNUSABLE" && lot.quantity > 0)
+    .filter((lot) => lot.status !== "UNUSABLE" && lot.status !== "QUARANTINED" && lot.quantity > 0)
     .map((lot) => ({ qty: lot.quantity, days: daysBetween(today, lot.expirationDate) }))
     .filter((lot) => lot.days >= 0)
     .sort((a, b) => a.days - b.days);

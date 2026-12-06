@@ -9,7 +9,8 @@ import { aiInsightsService } from "../ai-insights/ai-insights.service";
 import { addDays, buildSnapshot, businessToday } from "../ai-insights/snapshot/build-snapshot";
 import { SimulationDecimal, analyzeComparison } from "./profit-simulation-analysis";
 import { buildLotScenarios, markDayOf, moneyOf, pickRecommended, segmentRates, startDays, type DiscountLevel } from "./lot-simulation";
-import { lotReturnTerms } from "../purchases/lot-return-terms";
+import { lotHandling } from "../inventory/services/lot-handling";
+import { cycleStart } from "../purchases/return-policy";
 import { hasOverride, mergeExpiry } from "../ai-insights/expiry-thresholds";
 import { loadExpiryOverrides } from "../ai-insights/sku-expiry-thresholds";
 import { loadInsightSettings } from "../ai-insights/settings-store";
@@ -382,7 +383,10 @@ export async function getLotSimulation(businessId: string, query: Record<string,
   const [settings, overrides] = await Promise.all([loadInsightSettings(businessId), loadExpiryOverrides(businessId, [item.variantId])]);
   const own = overrides.get(item.variantId);
   const thresholds = { ...mergeExpiry(settings.expiry, own), custom: hasOverride(own) };
-  const markDay = markDayOf(daysToExpiry, thresholds.clearanceDays);
+  // The lot's own mark: the SKU's, moved up when the supplier's return window opens earlier; and its return terms.
+  const handlingNow = await lotHandling(businessId, lotItemId);
+  const markDays = handlingNow?.markDays ?? thresholds.clearanceDays;
+  const markDay = markDayOf(daysToExpiry, markDays);
   const lot = {
     id: lotItemId, lotNumber: item.lot.lotNumber, expirationDate: expiryDay, daysToExpiry, quantity: target?.quantity ?? 0,
     variantId: item.variantId, sku: item.variant.sku, productName: item.variant.template.name,
@@ -391,21 +395,34 @@ export async function getLotSimulation(businessId: string, query: Record<string,
     earlierLots: lots.filter((row) => row.expirationDate < expiryDay).sort((a, b) => a.expirationDate.localeCompare(b.expirationDate))
       .map((row) => ({ lotNumber: row.lotNumber, expirationDate: row.expirationDate, quantity: row.quantity })),
   };
-  // What happens at the mark: the terms the lot was bought on. Not stated counts as not returnable.
-  const terms = await lotReturnTerms(businessId, lotItemId);
-  const returnable = terms.returnable === true;
+  // What happens at the mark: the lot goes back when its terms allow it then (in its window, within the cap); otherwise
+  // it is quarantined. Not stated counts as not returnable.
+  const info = handlingNow?.return;
+  const returnable = handlingNow?.handling === "RETURN";
   const returnTerms = {
-    returnable: terms.returnable, refundPct: returnable ? terms.refundPct ?? 0 : null, source: terms.source,
-    supplierName: terms.supplier?.name ?? null, receiptId: terms.receipt?.id ?? null, receiptCode: terms.receipt?.code ?? null,
+    returnable: info ? (info.status === "NOT_STATED" ? null : returnable) : null, refundPct: returnable ? info?.refundPct ?? 0 : null, source: info?.source ?? "NONE",
+    supplierName: info?.supplier?.name ?? null, receiptId: info?.receipt?.id ?? null, receiptCode: info?.receipt?.code ?? null,
   };
   const phases = {
-    thresholds,
+    thresholds: { ...thresholds, clearanceDays: markDays, skuClearanceDays: thresholds.clearanceDays },
     /** The last day the lot sells, as a day count from tomorrow and as a date; below 1 the lot is already at or past the mark. */
-    markDay, markDate: addDays(expiryDay, -thresholds.clearanceDays),
+    markDay, markDate: addDays(expiryDay, -markDays),
+    /** SUPPLIER when the supplier's return window moved the mark up from the SKU's. */
+    markBy: handlingNow?.markBy ?? "SKU" as const,
     returnTerms,
+    /** The lot's return status in full: window, deadline, cap and what is left of it. */
+    returnInfo: info ?? null,
     handling: returnable ? "RETURN" as const : "QUARANTINE" as const,
+    /** The most units the supplier takes back at the mark under its cap; null when it has no cap or does not take it back. */
+    refundCap: null as number | null,
   };
-  const money = { price: Number(item.variant.basePrice), cost: Number(item.variant.costPrice), quantity: target?.quantity ?? 0, refundPct: returnTerms.refundPct };
+  // The supplier's cap for the cycle the lot goes back in: what is left of it now when that day is still in the current
+  // cycle (or the lot is already at its mark), else a whole fresh cap.
+  const cap = returnable ? info?.cap ?? null : null;
+  const returnDay = markDay < 1 ? today : phases.markDate;
+  const refundCap = cap ? (cycleStart(returnDay, cap.cycle) <= today ? cap.remaining : cap.maxQty) : null;
+  phases.refundCap = refundCap;
+  const money = { price: Number(item.variant.basePrice), cost: Number(item.variant.costPrice), quantity: target?.quantity ?? 0, refundPct: returnTerms.refundPct, refundCap };
   const unavailable = (reason: string) => ({ status: "UNAVAILABLE" as const, reason, today, lot, ...phases });
   if (!item.variant.template.hasLotTracking) return unavailable("Sản phẩm này không theo dõi lô.");
   if (daysToExpiry < 1) return unavailable("Lô đã hết hạn hoặc hết hạn trong hôm nay, không còn thời gian để khuyến mãi.");
@@ -432,7 +449,7 @@ export async function getLotSimulation(businessId: string, query: Record<string,
     discountPercent: Math.round(level.discount * 100), mid: unitsAt("units", offset + 1), low: unitsAt("low", offset + 1), high: unitsAt("high", offset + 1),
   }));
   const sim = buildLotScenarios({
-    daysToExpiry, targetId: lotItemId, baseline, levels, discountDays: thresholds.discountDays, clearanceDays: thresholds.clearanceDays, ...money,
+    daysToExpiry, targetId: lotItemId, baseline, levels, discountDays: thresholds.discountDays, clearanceDays: markDays, ...money,
     lots: lots.map((row) => ({ id: row.id, quantity: row.quantity, expiresInDays: daysBetween(today, row.expirationDate) })),
   });
   // Without a model that lifts sales as the price falls, the numbers only show what the discount costs.
@@ -447,6 +464,6 @@ export async function getLotSimulation(businessId: string, query: Record<string,
     scenarios: sim.scenarios,
     /** The discount to advise, or null when none beats keeping the price or the model does not respond to price. */
     recommendedId: pickRecommended(sim.noPromotion, sim.scenarios, responsive),
-    startDays: startDays(daysToExpiry, thresholds.discountDays, thresholds.clearanceDays).map((start) => ({ startDay: start, date: addDays(today, start), windowDays: markDay - start + 1 })),
+    startDays: startDays(daysToExpiry, thresholds.discountDays, markDays).map((start) => ({ startDay: start, date: addDays(today, start), windowDays: markDay - start + 1 })),
   };
 }

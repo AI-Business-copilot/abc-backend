@@ -13,6 +13,11 @@ const tx = {
       { id: "v3", sku: "SKU-3", templateId: "p2", template: { name: "Kem", category: null } },
     ];
   } },
+  // The lot impact of the period: nothing destroyed, returned or quarantined, no lot near its mark.
+  scrapOrder: { findMany: async () => [] },
+  vendorReturnItem: { findMany: async () => [] },
+  lotQuarantineEvent: { findMany: async () => [] },
+  productLotItem: { findMany: async () => [] },
   $queryRaw: async (strings) => strings.join("").includes("transaction_timestamp") ? [{ at: new Date("2026-04-24T00:00:00Z") }] : [{ count: 0 }],
 };
 require.cache[databasePath] = {
@@ -93,6 +98,12 @@ test("sales results come from one snapshot and include the trend, components and
   assert.equal(result.items.find((item) => item.id === "p1").category, "Thời trang");
   assert.equal(result.items.find((item) => item.id === "p2").category, null);
   assert.equal(result.trend.points.length, 4);
+  const noReturn = { units: 0, cost: "0.00", refund: "0.00", loss: "0.00", slips: 0, estimatedLines: 0 };
+  assert.deepEqual(result.lotImpact, {
+    loss: { current: { units: 0, value: "0.00", orders: 0 }, previous: { units: 0, value: "0.00", orders: 0 } },
+    vendorReturn: { current: noReturn, previous: noReturn },
+    products: [],
+  });
   assert.equal(result.trend.points[1].current.netRevenue, "200.00");
   assert.equal(result.trend.points[3].previous.netRevenue, "100.00");
   assert.equal(result.hasSyntheticSku, true);

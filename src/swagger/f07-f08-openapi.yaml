@@ -1815,8 +1815,8 @@ paths:
   /inventory/lots/{lotId}/items/{itemId}/quarantine:
     post:
       tags: [F08 Lot Management]
-      summary: Quarantine one variant of a lot
-      description: "Permission: inventory.scrap.create. Quarantines a single lot item; the other variants in the same batch are unaffected. Legacy endpoint: creating a scrap order quarantines the lot on its own, so the staff interface no longer calls this."
+      summary: Confirm units of one lot item pulled off the shelf
+      description: "Permission: inventory.scrap.create. Staff confirm they pulled `quantity` more units of a single lot item off the shelf; the other variants in the same batch are unaffected. The count adds up over confirmations (quarantineQty), up to the item's on-hand plus damaged stock, and every confirmation is kept (GET on the same path). A quarantined lot is not sold; its units can still go back to the supplier. Refused while a scrap order of the lot is pending (the order already quarantined the whole lot)."
       parameters:
         - $ref: '#/components/parameters/businessIdHeader'
         - $ref: '#/components/parameters/lotId'
@@ -1837,7 +1837,31 @@ paths:
                   maxLength: 500
       responses:
         '200':
-          description: Lot item quarantined
+          description: Lot item quarantined; `quarantine` gives the new total, the stock and whether all of it (FULL) or part of it (PARTIAL) is off the shelf
+    get:
+      tags: [F08 Lot Management]
+      summary: Quarantine confirmations of one lot item
+      description: "Permission: inventory.lot.read. Every confirmation, newest first: how many units, the total after it, the note and who made it."
+      parameters:
+        - $ref: '#/components/parameters/businessIdHeader'
+        - $ref: '#/components/parameters/lotId'
+        - $ref: '#/components/parameters/lotItemId'
+      responses:
+        '200':
+          description: The confirmations
+
+  /inventory/lots/{lotId}/items/{itemId}/handling:
+    get:
+      tags: [F08 Lot Management]
+      summary: What happens to one lot item at its near-expiry handling mark
+      description: "Permission: inventory.lot.read. The lot's handling mark (the SKU's, moved up when the supplier's return window opens earlier), whether it can go back to the supplier now (ELIGIBLE, NOT_YET, WINDOW_PASSED, CAP_REACHED, BELOW_MIN_ORDER, NOT_RETURNABLE, NOT_STATED) with its window, deadline and the supplier's cap for the cycle, how much of it is quarantined (NONE, PARTIAL, FULL) and the next step (NONE, RETURN, QUARANTINE, WAIT_RETURN, WAIT_EXPIRY, SCRAP). The same object is attached as `handling` to every lot of GET /inventory/lots/expiring and as `lotHandling` to every lot of GET /inventory/lots/attention."
+      parameters:
+        - $ref: '#/components/parameters/businessIdHeader'
+        - $ref: '#/components/parameters/lotId'
+        - $ref: '#/components/parameters/lotItemId'
+      responses:
+        '200':
+          description: "{ handling }, null when the lot has no handling to show"
 
   /inventory/scrap-orders:
     post:

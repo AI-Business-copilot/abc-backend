@@ -3105,7 +3105,7 @@ class AuditService {
               ...(keepsStatus ? {} : { status: recalculatedStatus }),
               // Releasing a quarantine must not leave a HEALTHY row still carrying a quarantine quantity.
               ...(releasesQuarantine
-                ? { quarantineQty: null, quarantinedAt: null, quarantinedBy: null, quarantineNote: null }
+                ? { quarantineQty: null, quarantineDefectiveQty: null, quarantinedAt: null, quarantinedBy: null, quarantineNote: null }
                 : {}),
             },
           });
