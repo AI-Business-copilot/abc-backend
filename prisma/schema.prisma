@@ -3,7 +3,7 @@
 
 generator client {
   provider        = "prisma-client-js"
-  previewFeatures = ["partialIndexes", "views"]
+  previewFeatures = ["partialIndexes", "views", "relationJoins"]
 }
 
 datasource db {
@@ -1175,6 +1175,8 @@ model OrderPayment {
   /// SQL CHECK (amount > 0); can ap dung bang SQL rieng.
   amount           Decimal   @db.Decimal(12, 2)
   paymentReference String?   @map("payment_reference") @db.VarChar(100)
+  cashReceived     Decimal?  @map("cash_received") @db.Decimal(12, 2)
+  changeAmount     Decimal?  @map("change_amount") @db.Decimal(12, 2)
   createdAt        DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
 
   order Order     @relation("order_payments_order_id", fields: [orderId], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -1246,7 +1248,7 @@ model StockAudit {
   /// Set when the counting starts, not when the draft is created.
   countStartAt     DateTime? @map("count_start_at") @db.Timestamptz(6)
   completedAt      DateTime? @map("completed_at") @db.Timestamptz(6)
-  /// SQL CHECK (scope_type IN ('FULL_STORE', 'CATEGORY', 'SHELF')); can ap dung bang SQL rieng.
+  /// SQL CHECK (scope_type IN ('FULL_STORE', 'CATEGORY', 'SHELF', 'MANUAL')); can ap dung bang SQL rieng.
   scopeType        String    @default("FULL_STORE") @map("scope_type") @db.VarChar(30)
   /// Every row counts a lot that is already in the system, so there is only one audit type.
   auditType        String    @default("RE_AUDIT") @map("audit_type") @db.VarChar(30)

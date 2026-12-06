@@ -4,7 +4,7 @@ import { HttpError } from "../../shared/http/http-error";
 import { uuid } from "./purchases.query";
 import { atomic } from "./purchases-transaction";
 import { parseSupplierFile } from "./supplier-import.parser";
-import { upsertImportedCatalog } from "./supplier-import-catalog";
+import { updateImportedSellingPrices, upsertImportedCatalog } from "./supplier-import-catalog";
 import { supplierPricing } from "./supplier-pricing";
 import { money } from "./purchases.input";
 
@@ -17,7 +17,7 @@ async function plan(tx: Prisma.TransactionClient, businessId: string, supplierId
   const variants = await tx.productVariant.findMany({
     where: { businessId, sku: { in: parsed.items.map(item => item.sku) } },
     select: {
-      id: true, sku: true, isActive: true,
+      id: true, sku: true, isActive: true, basePrice: true,
       template: { select: { name: true, isActive: true, unitOfMeasure: true } },
       supplierProducts: { where: { businessId, supplierId }, select: { supplyPrice: true, updatedAt: true, purchaseUnit: true, unitsPerPurchase: true, purchasePrice: true } },
     },
@@ -33,7 +33,7 @@ async function plan(tx: Prisma.TransactionClient, businessId: string, supplierId
     const catalog = existing?.supplierProducts[0];
     const template = templatesByName.get(line.name);
     const baseUnit = existing?.template?.unitOfMeasure || line.unit;
-    const unitConflict = line.unitProvided && !!line.unitsPerPurchase && line.unit.toLocaleLowerCase("vi") !== baseUnit.toLocaleLowerCase("vi");
+    const unitConflict = line.unitProvided && (!!line.unitsPerPurchase || !!line.suggestedRetailPrice) && line.unit.toLocaleLowerCase("vi") !== baseUnit.toLocaleLowerCase("vi");
     const conflict = !existing && ((template && (!template.isActive || template.hasLotTracking || template.unitOfMeasure !== line.unit)) || (newUnits.has(line.name) && newUnits.get(line.name) !== line.unit));
     if (!existing) newUnits.set(line.name, line.unit);
     let pricing: ReturnType<typeof supplierPricing> | undefined;
@@ -59,7 +59,9 @@ async function plan(tx: Prisma.TransactionClient, businessId: string, supplierId
     } catch (error) { pricingError = error instanceof Error ? error.message : "Quy cách mua không hợp lệ."; }
     const error = line.error || pricingError || (unitConflict ? `Đơn vị tồn kho của SKU hiện có là ${baseUnit}. Hãy khai báo quy cách theo đơn vị này.` : undefined) || (existing && (!existing.isActive || !existing.template?.isActive) ? "SKU đã ngừng kinh doanh hoặc thiếu hồ sơ sản phẩm." : undefined)
       || (conflict ? "Tên sản phẩm đã có thiết lập khác. Hãy dùng SKU hiện có hoặc tên khác." : undefined);
-    return { ...line, unit: baseUnit, error, basePrice: pricing?.supplyPrice.toFixed(2) ?? null,
+    return { ...line, suggestedRetailPrice: line.suggestedRetailPrice || null,
+      currentSellingPrice: existing?.basePrice?.toFixed(2) ?? null,
+      unit: baseUnit, error, basePrice: pricing?.supplyPrice.toFixed(2) ?? null,
       purchaseUnit: pricing?.purchaseUnit ?? null, unitsPerPurchase: pricing?.unitsPerPurchase ?? null, purchasePrice: pricing?.purchasePrice?.toFixed(2) ?? null,
       variantId: existing?.id ?? null, action: existing ? (catalog ? "update" : "link") : "create", currentName: existing?.template?.name ?? null,
       // Include current state so a changed catalog requires a fresh preview.
@@ -105,7 +107,7 @@ export async function confirmSupplierImport(businessId: string, id: string, file
           if (!template || !template.isActive || template.hasLotTracking || template.unitOfMeasure !== line.unit) {
             throw new HttpError(409, `Dòng ${line.row}: tên sản phẩm đã có thiết lập khác. Hãy xem trước lại.`);
           }
-          return { businessId, templateId: template.id, sku: line.sku, basePrice: 0, costPrice: 0 };
+          return { businessId, templateId: template.id, sku: line.sku, basePrice: line.suggestedRetailPrice ?? 0, costPrice: 0 };
         }),
         select: { id: true, sku: true },
       });
@@ -118,6 +120,10 @@ export async function confirmSupplierImport(businessId: string, id: string, file
       return { variantId, supplierSku: line.supplierSku, name: line.name, price: line.basePrice!,
         purchaseUnit: line.purchaseUnit, unitsPerPurchase: line.unitsPerPurchase, purchasePrice: line.purchasePrice };
     }));
+    const sellingPrices = preview.items.flatMap(line => line.variantId && line.suggestedRetailPrice != null
+      ? [{ variantId: line.variantId, price: line.suggestedRetailPrice }] : []);
+    const updatedSellingPrices = await updateImportedSellingPrices(tx, businessId, sellingPrices);
+    if (updatedSellingPrices !== sellingPrices.length) throw new HttpError(409, "Danh mục đã thay đổi. Vui lòng xem trước lại.");
     return {
       created: newLines.length,
       linked: preview.items.filter(line => line.action === "link").length,

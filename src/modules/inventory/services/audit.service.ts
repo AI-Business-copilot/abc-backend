@@ -38,12 +38,18 @@ type CreateAuditBody = {
   note?: unknown;
   /** Rows created by the owner: employee + variant + lot. */
   items?: unknown;
-  /** What the audit covers: FULL_STORE, CATEGORY or SHELF. */
+  /** What the audit covers: FULL_STORE, CATEGORY, SHELF or MANUAL. */
   scopeType?: unknown;
   /** The category the audit covers. Only used when scopeType is CATEGORY. */
   categoryId?: unknown;
   /** The shelf position the audit covers. Only used when scopeType is SHELF. */
   shelfCellId?: unknown;
+  /** The products the owner picked without narrowing their SKUs. Only used when scopeType is MANUAL. */
+  productIds?: unknown;
+  /** The SKUs the owner picked explicitly. Only used when scopeType is MANUAL. */
+  variantIds?: unknown;
+  /** The lot items the owner picked explicitly. Only used when scopeType is MANUAL. */
+  lotItemIds?: unknown;
 };
 
 type AssignItemsBody = {
@@ -656,6 +662,22 @@ type NormalizedRow = {
 };
 
 /**
+ * Read a list of ids off the request body.
+ *
+ * The owner picks the rows of a manual audit by id, so the body carries lists of them. A value
+ * that is not a list of strings is ignored, and empty entries are dropped, so a bad body never
+ * points the audit at something.
+ */
+function readIdList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const ids = value
+    .filter((entry): entry is string => typeof entry === "string")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  return [...new Set(ids)];
+}
+
+/**
  * Scrap orders that still keep a lot out of an audit: one waiting for the Owner, and one the
  * Owner rejected. Both mean the lot's fate is still open. An approved (COMPLETED) or closed
  * (CANCELLED) order is settled, so its lot can be counted again.
@@ -907,6 +929,150 @@ async function buildRowsFromScope(
 }
 
 /**
+ * The rows an audit covers when the owner picked them by hand.
+ *
+ * The owner names the products, the SKUs and the lot items they want to count. A product that
+ * was picked without narrowing its SKUs brings all of them; a SKU that was picked without
+ * narrowing its lots brings all of them. So the owner can stop at any level.
+ *
+ * The lots that cannot be counted are left out: a lot that was scrapped has no stock left, a
+ * quarantined lot has been pulled off the shelf, a lot that another audit holds cannot be
+ * counted twice, and a lot whose scrap decision is still open would block that decision.
+ * A lot the owner picked by hand while it was blocked is refused instead, so the owner learns
+ * why their pick did not work.
+ */
+async function buildRowsFromSelection(
+  db: DbClient,
+  businessId: string,
+  selection: { productIds: string[]; variantIds: string[]; lotItemIds: string[] },
+): Promise<NormalizedRow[]> {
+  const { productIds, variantIds, lotItemIds } = selection;
+
+  // The lots the owner picked by hand. They are read first, because a picked lot brings its own
+  // SKU into the scope: the owner may pick a lot on its own, without naming its product.
+  const pickedLotIds = new Set(lotItemIds);
+  const pickedLots = await db.productLotItem.findMany({
+    where: { businessId, id: { in: [...pickedLotIds] } },
+    select: {
+      id: true,
+      variantId: true,
+      status: true,
+      isLockedForAudit: true,
+      lot: { select: { lotNumber: true } },
+      inventoryBalances: { where: { businessId }, select: { quantityOnHand: true } },
+    },
+  });
+
+  // The SKUs of the picked products, plus the SKUs that were picked by hand, plus the SKUs the
+  // picked lots belong to.
+  const variants = await db.productVariant.findMany({
+    where: {
+      businessId,
+      isActive: true,
+      OR: [
+        { id: { in: variantIds } },
+        { templateId: { in: productIds } },
+        { id: { in: pickedLots.map((lot) => lot.variantId) } },
+      ],
+    },
+    select: { id: true, templateId: true },
+  });
+  const variantIdsInScope = variants.map((variant) => variant.id);
+
+  // The lot items of those SKUs. The ones that cannot be counted are filtered out below, so
+  // every lot of the shop is read here, not only the countable ones.
+  const lots = await db.productLotItem.findMany({
+    where: { businessId, variantId: { in: variantIdsInScope } },
+    select: {
+      id: true,
+      variantId: true,
+      status: true,
+      isLockedForAudit: true,
+      lot: { select: { lotNumber: true } },
+      inventoryBalances: { where: { businessId }, select: { quantityOnHand: true } },
+    },
+    orderBy: { expirationDate: "asc" },
+  });
+
+  const onHand = (lot: { inventoryBalances: { quantityOnHand: number }[] }) =>
+    lot.inventoryBalances.reduce((sum, balance) => sum + Number(balance.quantityOnHand ?? 0), 0);
+
+  /**
+   * Why a lot cannot be counted, or null when it can.
+   *
+   * The wording is the same as for a row the owner typed by hand, so the owner reads one style
+   * of message everywhere.
+   */
+  const blockedReason = (lot: {
+    status: string;
+    isLockedForAudit: boolean;
+    inventoryBalances: { quantityOnHand: number }[];
+  }): string | null => {
+    if (lot.status === "SCRAPPED") return "đã bị hủy hàng";
+    if (lot.status === "QUARANTINED") return "đang cách ly";
+    if (lot.isLockedForAudit) return "đang được kiểm kê trong một đợt khác";
+    if (onHand(lot) <= 0) return "không còn tồn kho";
+    return null;
+  };
+
+  // A lot the owner picked by hand and that cannot be counted is refused, so the owner knows
+  // the pick did not work instead of silently counting fewer rows than they chose.
+  for (const picked of pickedLots) {
+    const reason = blockedReason(picked);
+    if (reason) {
+      const lotNumber = picked.lot.lotNumber ?? picked.id;
+      throw new HttpError(409, `Lô ${lotNumber} ${reason} nên không thể kiểm kê.`);
+    }
+  }
+
+  // A lot whose scrap decision is still open stays out of the audit, the same as for the other
+  // scopes. A picked lot is refused for the same reason the other scopes leave it out.
+  const blocked = await findLotsWithOpenScrapOrder(
+    db,
+    businessId,
+    lots.map((lot) => lot.id),
+  );
+  for (const picked of pickedLots) {
+    const order = blocked.get(picked.id);
+    if (order) {
+      const lotNumber = picked.lot.lotNumber ?? picked.id;
+      throw new HttpError(
+        409,
+        `Lô ${lotNumber} có phiếu hủy ${order.scrapCode} (${scrapStatusLabel(order.status)}) nên không thể kiểm kê.`,
+      );
+    }
+  }
+
+  // Group the lots by SKU, so a SKU that was narrowed to some of its lots keeps only those.
+  const lotsByVariant = new Map<string, typeof lots>();
+  for (const lot of lots) {
+    if (blocked.has(lot.id)) continue;
+    if (blockedReason(lot)) continue;
+    const list = lotsByVariant.get(lot.variantId) ?? [];
+    list.push(lot);
+    lotsByVariant.set(lot.variantId, list);
+  }
+
+  const rows: NormalizedRow[] = [];
+  for (const [variantId, variantLots] of lotsByVariant) {
+    // The owner named some lots of this SKU: only those are counted. Otherwise every
+    // countable lot of the SKU is.
+    const picked = variantLots.filter((lot) => pickedLotIds.has(lot.id));
+    const chosen = picked.length > 0 ? picked : variantLots;
+    for (const lot of chosen) {
+      rows.push({
+        assignedToUserId: null,
+        secondCounterUserId: null,
+        variantId,
+        lotItemId: lot.id,
+      });
+    }
+  }
+
+  return rows;
+}
+
+/**
  * Read the scope off the request and check it.
  *
  * The scope decides which rows the audit covers, so a scope that points at nothing is refused
@@ -917,17 +1083,34 @@ async function resolveAuditScope(
   businessId: string,
   body: CreateAuditBody,
 ): Promise<{
-  scopeType: "FULL_STORE" | "CATEGORY" | "SHELF";
+  scopeType: "FULL_STORE" | "CATEGORY" | "SHELF" | "MANUAL";
   categoryId: string | null;
   shelfCellId: string | null;
 }> {
   const requested = String(body.scopeType ?? "FULL_STORE").trim().toUpperCase();
-  if (requested !== "FULL_STORE" && requested !== "CATEGORY" && requested !== "SHELF") {
+  if (
+    requested !== "FULL_STORE" &&
+    requested !== "CATEGORY" &&
+    requested !== "SHELF" &&
+    requested !== "MANUAL"
+  ) {
     throw new HttpError(400, "Phạm vi kiểm kê không hợp lệ.");
   }
 
   if (requested === "FULL_STORE") {
     return { scopeType: "FULL_STORE", categoryId: null, shelfCellId: null };
+  }
+
+  // The owner picks the rows by hand: the products, the SKUs and the lot items they want to
+  // count. At least one of them has to be named, otherwise the audit would cover nothing.
+  if (requested === "MANUAL") {
+    const productIds = readIdList(body.productIds);
+    const variantIds = readIdList(body.variantIds);
+    const lotItemIds = readIdList(body.lotItemIds);
+    if (productIds.length === 0 && variantIds.length === 0 && lotItemIds.length === 0) {
+      throw new HttpError(400, "Hãy chọn ít nhất một mặt hàng để kiểm kê.");
+    }
+    return { scopeType: "MANUAL", categoryId: null, shelfCellId: null };
   }
 
   if (requested === "SHELF") {
@@ -1043,8 +1226,8 @@ class AuditService {
       : [];
 
     // A scoped audit gets its rows from the stock itself: the lots on the shelf position, the
-    // lots of the category, or every lot of the shop. The rows come without counters, because
-    // the owner assigns them on the audit detail page.
+    // lots of the category, every lot of the shop, or the lots the owner picked by hand. The
+    // rows come without counters, because the owner assigns them on the audit detail page.
     if (!hasRows) {
       rows =
         scope.scopeType === "SHELF"
@@ -1055,7 +1238,13 @@ class AuditService {
             ? await buildRowsFromScope(prisma, businessId, "CATEGORY", {
                 categoryIds: await resolveCategoryIds(prisma, businessId, scope.categoryId!),
               })
-            : await buildRowsFromScope(prisma, businessId, "FULL_STORE", {});
+            : scope.scopeType === "MANUAL"
+              ? await buildRowsFromSelection(prisma, businessId, {
+                  productIds: readIdList(body.productIds),
+                  variantIds: readIdList(body.variantIds),
+                  lotItemIds: readIdList(body.lotItemIds),
+                })
+              : await buildRowsFromScope(prisma, businessId, "FULL_STORE", {});
 
       // A full store audit with no stock to count would be an empty audit, so it is refused
       // instead: the shop has nothing that can be counted right now.
@@ -1064,6 +1253,12 @@ class AuditService {
           400,
           "Cửa hàng không còn lô hàng nào còn tồn kho để kiểm kê.",
         );
+      }
+
+      // The same goes for the manual scope: the owner picked lots, but none of them can be
+      // counted, so there is nothing to count.
+      if (scope.scopeType === "MANUAL" && rows.length === 0) {
+        throw new HttpError(400, "Không có lô hàng nào phù hợp để kiểm kê.");
       }
     }
 

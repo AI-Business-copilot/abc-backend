@@ -29,13 +29,17 @@ Quy tắc:
 - API đọc cần `orders.read`; ghi cần thêm `orders.create`. API inventory để chuẩn bị/đối chiếu cần thêm `inventory.read`.
 - Mở ca dùng lại ca OPEN của chính người thao tác, chia sẻ ca với F03. Tạo đơn cần ca OPEN thuộc người đó/cửa hàng; trả tiền cần chính ca gốc vẫn OPEN và chính cashier tạo đơn. Không tự chuyển đơn sang ca khác.
 - Giá bán lấy từ `ProductVariants.basePrice` lúc tạo nháp, không nhận giá client; giá đã chốt trên nháp được giữ khi thanh toán. Giá vốn lấy lại khi hoàn tất. Không có giảm giá, thuế hoặc sửa nháp; có thể hủy rồi tạo đơn mới với mã khác.
+- POS dùng `pricedOnly=true` khi tìm SKU: chỉ hiển thị giá niêm yết lớn hơn 0. SKU mới nhập từ Excel không có giá đề xuất vẫn được lưu với giá 0 và chờ cập nhật tại Biến thể sản phẩm. Giá NCC đề xuất được áp dụng vào giá niêm yết khi xác nhận nhập; tải lại POS để lấy giá mới. Backend kiểm tra giá niêm yết lớn hơn 0 khi tạo đơn và thanh toán, kể cả khi client còn giữ giỏ cũ. Đơn giảm giá 100% vẫn hợp lệ nếu SKU có giá niêm yết lớn hơn 0.
 - `items` có 1–500 SKU không lặp; quantity là số nguyên 1–2147483647. orderCode dài 1–50, duy nhất trong cửa hàng.
 - Chỉ bán SKU đang hoạt động, không khóa kiểm kê. Tồn bán được = quantityOnHand − damagedQuantity. Không bán phần hỏng.
 - Với SKU quản lý lô: chỉ dùng lô cùng cửa hàng/SKU có expirationDate >= hôm nay theo Việt Nam UTC+7; lô hết hạn hôm nay vẫn được bán. Chọn hạn gần nhất, hòa hạn theo ID balance. Có thể tách một SKU thành nhiều OrderItems theo lô khi hoàn tất. Nháp lưu một dòng/SKU, chưa chốt lô.
 - Với SKU không quản lý lô: chỉ dùng balance lotId = null. Thiếu tồn bán được trả 409; nháp không giữ chỗ nên có thể thiếu hàng lúc thanh toán.
-- Chỉ thanh toán **đủ một lần**, `CASH` hoặc `BANK_TRANSFER`. amount phải bằng totalNetAmount và > 0. Tổng/giá/giá vốn phải < 10 tỷ, tối đa 2 chữ số lẻ; response decimal là chuỗi. Chưa hỗ trợ đơn tổng 0.
+- Chỉ thanh toán **đủ một lần**, `CASH` hoặc `BANK_TRANSFER`. amount phải bằng totalNetAmount. Đơn được giảm 100% gửi amount = 0 và lưu phương thức `PROMOTION`. Tổng/giá/giá vốn phải < 10 tỷ, tối đa 2 chữ số lẻ; response decimal là chuỗi.
+- Khi thu tiền mặt, POS gửi thêm `cashReceived` (tiền khách đưa). Backend kiểm tra tiền đưa đủ tổng đơn rồi tự tính `changeAmount = cashReceived - amount`; không nhận tiền thối do client tính. Hai khoản được lưu vào OrderPayment cùng transaction thanh toán và trả lại qua API chi tiết đơn để hiển thị và in/in lại bill 58/80 mm. Tiền khách đưa đủ ghi tiền thối 0. Chuyển khoản và đơn giảm 100% không gửi khoản này. Client cũ không gửi thì giữ cả hai null, không tự suy đoán tiền khách đưa của hóa đơn cũ.
+- Đọc danh sách với `compact=true` chỉ lấy dữ liệu cần hiển thị, gồm khách hàng, phương thức thanh toán và `itemsSummary`; không trả các dòng `orderItems`. Phân trang và các thẻ thống kê dùng chung một truy vấn nhóm trạng thái trên toàn bộ kết quả lọc. Mặc định API vẫn trả danh sách đầy đủ.
+- Mở/in lại bill dùng `includeLedger=false`: một SELECT join trả đơn, sản phẩm, khách hàng, thanh toán, đổi/trả và đơn đổi gốc. Không tải sổ xuất kho cho đến khi mở Đối chiếu xuất kho. Mặc định API `includeLedger=true` vẫn trả sổ trong transaction đọc nhất quán. Các lượt đọc luôn lọc cửa hàng, không dùng bộ nhớ đệm hóa đơn.
 - `confirmed: true` là xác nhận thủ công của người bán đã thu tiền. API không chuyển tiền, không tự kiểm chứng giao dịch ngân hàng; paymentReference là thông tin đối chiếu tùy chọn, không phải khóa chống lặp.
-- Payment liên kết orderId và shiftId; không tạo CashTransaction thu bán hàng lần nữa. OrderPayments là nguồn thu bán hàng, tránh cộng hai lần khi đối chiếu ca.
+- Payment liên kết orderId và shiftId. Thu tiền mặt tạo CashTransaction theo đúng tổng đơn sau giảm giá; tiền khách đưa và tiền thối không làm tăng doanh thu hoặc số thu ròng của ca. Khi đối chiếu tránh cộng trùng OrderPayments và CashTransaction.
 - Ledger: transactionType POS_SALE, quantityChanged âm, totalCostValue âm theo giá vốn; balanceAfter là tồn balance của lô, referenceDocType ORDER, referenceDocId = orderId. Giá vốn SKU không đổi do bán. totalCogsAmount = tổng lượng × giá vốn; grossProfit = totalNetAmount − totalCogsAmount, có thể âm.
 - Transaction Serializable thử tối đa 3 lần khi P2034, hết số lần trả 409. Gửi thanh toán lần hai sau thành công trả 409, không trừ kho/thu tiền lần hai. Sau mất kết nối hãy GET đơn để kiểm tra trước khi thử lại.
 
@@ -199,5 +203,5 @@ Suite dùng mock, không chứng minh PostgreSQL/Supabase thật đã hoạt đ�
 - `src/modules/sales/sales.routes.ts`: 9 API và quyền.
 - `src/modules/sales/sales.service.ts`: khách/đơn, FEFO, payment và hủy nháp.
 - `src/docs/fo4.openapi.ts`, `fo4.routes.ts`: OpenAPI và Swagger UI riêng.
-- Dùng chung validation/transaction/actor và dịch vụ mở ca của F03; không cần migration cho API này vì schema đã có đủ bảng/cột.
+- Dùng chung validation/transaction/actor và dịch vụ mở ca của F03. Phần tiền khách đưa/tiền thối cần migration `20261205150000_sale_cash_change` trước khi chạy backend mới; migration chỉ thêm hai cột nullable và ràng buộc kiểm tra, giữ nguyên dữ liệu hóa đơn cũ. Chạy `npm run prisma:deploy`, `npm run prisma:generate`, rồi build/restart backend.
 - Chưa có UI POS frontend, sửa nháp, đóng ca, thanh toán một phần/nhiều phương thức, tích hợp xác nhận ngân hàng, hoàn tiền hoặc hủy đơn đã hoàn tất. Các phần này nằm ngoài conceptual F04 hiện tại.
