@@ -156,7 +156,7 @@ async function validateLotTarget(tx: Prisma.TransactionClient, businessId: strin
   if (endsAt.getTime() > lastMoment) throw new HttpError(400, "A lot promotion must end on or before the lot's expiry day.");
   if (requireStock) {
     if (expiryDay < await businessToday()) throw new HttpError(400, "The lot has already expired.");
-    const stock = lot.inventoryBalances.reduce((sum, balance) => sum + Math.max(0, balance.quantityOnHand - balance.damagedQuantity), 0);
+    const stock = lot.inventoryBalances.reduce((sum, balance) => sum + Math.max(0, balance.quantityOnHand), 0);
     if (stock <= 0) throw new HttpError(400, "The lot has no stock left to sell.");
   }
 }
@@ -282,7 +282,7 @@ export class PromotionsService {
         id: row.id,
         lotNumber: row.lot.lotNumber,
         expirationDate: row.expirationDate.toISOString().slice(0, 10),
-        quantity: row.inventoryBalances.reduce((sum, balance) => sum + Math.max(0, balance.quantityOnHand - balance.damagedQuantity), 0),
+        quantity: row.inventoryBalances.reduce((sum, balance) => sum + Math.max(0, balance.quantityOnHand), 0),
         variantId: row.variantId,
         sku: row.variant.sku,
         productTemplateId: row.variant.template.id,

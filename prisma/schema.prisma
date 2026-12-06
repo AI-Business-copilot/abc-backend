@@ -1547,6 +1547,10 @@ model ScrapOrder {
   totalLossValue      Decimal?  @default(dbgenerated()) @map("total_loss_value") @db.Decimal(14, 2)
   /// SQL CHECK (scrap_source IN ('DAMAGED_STOCK', 'SELLABLE_STOCK')); can ap dung bang SQL rieng.
   scrapSource         String    @default("DAMAGED_STOCK") @map("scrap_source") @db.VarChar(30)
+  /// What the order covers: LOT_EXPIRED (the whole lot of an expired lot item) or DEFECTIVE_UNITS
+  /// (only the broken units of a lot that is still sellable).
+  /// SQL CHECK (scrap_scope IN ('LOT_EXPIRED', 'DEFECTIVE_UNITS')); can ap dung bang SQL rieng.
+  scrapScope          String    @default("LOT_EXPIRED") @map("scrap_scope") @db.VarChar(30)
   /// The plain-text reason of the loss. The server writes it from the cause code, so the two
   /// can never disagree; staff never state it themselves.
   scrapReason         String    @map("scrap_reason") @db.VarChar(255)

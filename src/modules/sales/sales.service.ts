@@ -83,14 +83,15 @@ export async function allocateStock(tx: Prisma.TransactionClient, businessId: st
     sellable = balances.filter((balance) => {
       const lot = balance.lotItemId ? handling.get(balance.lotItemId) : undefined;
       if (!lot || lot.stage === "BEFORE_MARK") return true;
-      if (Math.max(0, balance.quantityOnHand - balance.damagedQuantity) > 0) atMark.push({ lotNumber: numberOf.get(lot.lotItemId) ?? lot.lotItemId, markDate: lot.markDate });
+      if (balance.quantityOnHand > 0) atMark.push({ lotNumber: numberOf.get(lot.lotItemId) ?? lot.lotItemId, markDate: lot.markDate });
       return false;
     });
   }
   let remaining = requested;
   const allocations = [];
   for (const balance of sellable) {
-    const take = Math.min(remaining, Math.max(0, balance.quantityOnHand - balance.damagedQuantity));
+    // The sellable count is the usable bucket; the broken units sit in the damaged bucket.
+    const take = Math.min(remaining, Math.max(0, balance.quantityOnHand));
     if (take) allocations.push({ balance, quantity: take });
     remaining -= take;
     if (!remaining) break;

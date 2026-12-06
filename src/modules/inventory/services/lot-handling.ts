@@ -70,6 +70,11 @@ export type LotHandling = {
   stage: HandlingStage;
   /** Units of the lot in stock (on hand and damaged) and how many of them were pulled off the shelf. */
   stock: number;
+  /**
+   * The units of the lot that are broken: they sit in the damaged bucket, not in the sellable
+   * count, so they are the ones that may be scrapped while the rest of the lot stays sellable.
+   */
+  broken: number;
   quarantined: number;
   quarantine: QuarantineState;
   /** Of the quarantined units, how many are defective: kept off the shelf instead of going back near expiry. */
@@ -115,6 +120,9 @@ export function handlingOf(input: HandlingInput): LotHandling {
   const stage: HandlingStage = daysToExpiry <= 0 ? "EXPIRED" : daysToExpiry <= markDays ? "AT_MARK" : "BEFORE_MARK";
 
   const stock = Math.max(0, input.onHand) + Math.max(0, input.damaged);
+  // The broken units of the lot: the damaged bucket holds them, and the marker of the units staff
+  // pulled off the shelf as defective keeps them visible when the count does not know them yet.
+  const broken = Math.min(stock, Math.max(Math.max(0, input.damaged), Math.max(0, input.defectiveQty ?? 0)));
   // A lot quarantined before the count was kept (or by a scrap order with no count) is taken as wholly off the shelf.
   const counted = input.quarantineQty ?? (input.status === "QUARANTINED" ? stock : 0);
   const quarantined = Math.min(stock, Math.max(0, counted));
@@ -122,7 +130,8 @@ export function handlingOf(input: HandlingInput): LotHandling {
   // Defective units stay quarantined; they are not offered for a near-expiry return.
   const defective = Math.min(quarantined, Math.max(0, input.defectiveQty ?? 0));
   const onShelf = stock - quarantined;
-  const returnableStock = stock - defective;
+  // The broken units are not sellable and do not go back to the supplier as near-expiry goods.
+  const returnableStock = stock - broken;
 
   const cap = input.cap ? { ...input.cap, remaining: Math.max(0, input.cap.maxQty - input.cap.used), cycleStart: cycleStart(today, input.cap.cycle) } : null;
   let status: ReturnStatus;
@@ -161,7 +170,7 @@ export function handlingOf(input: HandlingInput): LotHandling {
 
   return {
     lotItemId: input.lotItemId, today, daysToExpiry, clearanceDays, markDays, markDate: addDays(expirationDate, -markDays), markBy, stage,
-    stock, quarantined, quarantine, defective, onShelf, returned: input.returned ?? { quantity: 0, slips: 0, lastAt: null }, handling: RETURN_LATER.has(status) ? "RETURN" : "QUARANTINE", return: returnInfo, nextAction,
+    stock, broken, quarantined, quarantine, defective, onShelf, returned: input.returned ?? { quantity: 0, slips: 0, lastAt: null }, handling: RETURN_LATER.has(status) ? "RETURN" : "QUARANTINE", return: returnInfo, nextAction,
   };
 }
 

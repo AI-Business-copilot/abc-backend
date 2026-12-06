@@ -83,6 +83,11 @@ export interface LotItemWithStatus {
   onHand: number;
   damaged: number;
   /**
+   * The units of the lot that are broken: they sit in the damaged bucket, not in the sellable
+   * count, so they are the ones that may be scrapped while the rest of the lot stays sellable.
+   */
+  brokenQty: number;
+  /**
    * The scrap order already raised for this lot item, in any status. It is the audit trail and
    * the link the staff need, so it always points at the newest order.
    */
@@ -264,6 +269,15 @@ export class LotService {
       shelfCell: item.shelfCell,
       onHand: item.inventoryBalances.reduce((sum, balance) => sum + balance.quantityOnHand, 0),
       damaged: item.inventoryBalances.reduce((sum, balance) => sum + balance.damagedQuantity, 0),
+      // The broken units of the lot: the damaged bucket holds them, and the marker of the units
+      // staff pulled off the shelf as defective keeps them visible when the count does not know them.
+      brokenQty: Math.min(
+        item.inventoryBalances.reduce((sum, balance) => sum + balance.quantityOnHand + balance.damagedQuantity, 0),
+        Math.max(
+          item.inventoryBalances.reduce((sum, balance) => sum + balance.damagedQuantity, 0),
+          item.quarantineDefectiveQty ?? 0,
+        ),
+      ),
       scrapOrder,
       // Only a PENDING order blocks a new one. A rejected or cancelled order is settled, so
       // the lot stays quarantined and any staff member can file a fresh order.
@@ -832,6 +846,10 @@ export class LotService {
    * `reason` says why: NEAR_EXPIRY (the default) or DEFECTIVE. Defective units are counted apart: they do not go back to
    * the supplier as near-expiry goods. They come off the shelf first; once the shelf is empty, marking more as defective
    * moves units already quarantined for being near expiry over to defective.
+   *
+   * A unit marked DEFECTIVE is broken, so it leaves the sellable count: it moves from `quantityOnHand` to
+   * `damagedQuantity` on the lot's balance, unless the count already knows it as broken. The lot itself stays sellable
+   * when it was not quarantined before, so the good units of the lot can still be sold.
    */
   async quarantineLot(
     businessId: string,
@@ -877,13 +895,17 @@ export class LotService {
         );
       }
 
-      const balances = await tx.inventoryBalance.aggregate({
+      const balances = await tx.inventoryBalance.findMany({
         where: { businessId, lotItemId },
-        _sum: { quantityOnHand: true, damagedQuantity: true },
+        select: { id: true, quantityOnHand: true, damagedQuantity: true },
       });
-      const available = (balances._sum.quantityOnHand ?? 0) + (balances._sum.damagedQuantity ?? 0);
-      const already = item.status === 'QUARANTINED' ? Math.min(available, item.quarantineQty ?? 0) : 0;
-      const defectiveBefore = item.status === 'QUARANTINED' ? Math.min(already, item.quarantineDefectiveQty ?? 0) : 0;
+      const onHand = balances.reduce((sum, balance) => sum + balance.quantityOnHand, 0);
+      const damaged = balances.reduce((sum, balance) => sum + balance.damagedQuantity, 0);
+      const available = onHand + damaged;
+      // The units already off the shelf: the lot may hold a defective quarantine without being
+      // quarantined itself, because only its broken units left the shelf.
+      const already = Math.min(available, item.quarantineQty ?? 0);
+      const defectiveBefore = Math.min(already, item.quarantineDefectiveQty ?? 0);
 
       if (reason === 'DEFECTIVE' && defectiveBefore + quantity > available) {
         throw new HttpError(
@@ -904,10 +926,38 @@ export class LotService {
         );
       }
 
+      // A unit marked as defective is broken, so it leaves the sellable count and joins the broken
+      // bucket. Only the units that are not broken yet move: the ones the count already knows as
+      // broken are only marked, so the same unit is never counted twice.
+      if (reason === 'DEFECTIVE') {
+        const toMove = Math.max(0, defectiveAfter - damaged);
+        if (toMove > 0) {
+          let left = toMove;
+          for (const balance of balances) {
+            if (left <= 0) break;
+            const take = Math.min(left, balance.quantityOnHand);
+            if (take <= 0) continue;
+            const moved = await tx.inventoryBalance.updateMany({
+              where: { id: balance.id, quantityOnHand: { gte: take } },
+              data: { quantityOnHand: { decrement: take }, damagedQuantity: { increment: take }, updatedAt: new Date() },
+            });
+            if (moved.count === 0) {
+              throw new HttpError(409, 'Tồn kho của lô đã thay đổi, hãy kiểm tra lại số lượng hàng lỗi.');
+            }
+            left -= take;
+          }
+          if (left > 0) {
+            throw new HttpError(409, 'Tồn kho của lô đã thay đổi, hãy kiểm tra lại số lượng hàng lỗi.');
+          }
+        }
+      }
+
       const updated = await tx.productLotItem.update({
         where: { id: lotItemId },
         data: {
-          status: 'QUARANTINED',
+          // A lot that was not quarantined before stays sellable: only its broken units left the
+          // shelf, so the good units of the lot can still be sold.
+          status: item.status === 'QUARANTINED' || reason === 'NEAR_EXPIRY' ? 'QUARANTINED' : item.status,
           quarantineQty: total,
           quarantineDefectiveQty: defectiveAfter > 0 ? defectiveAfter : null,
           quarantinedAt: new Date(),
