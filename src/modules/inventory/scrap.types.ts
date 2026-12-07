@@ -13,12 +13,22 @@ export const TAX_LEGISLATION =
   "Thông tư 173/2013/TT-BTC Điều 4";
 
 /**
- * The cause of the loss as stated in the dossier. EXPIRED and DAMAGED_TRANSIT are the natural
- * biochemical change the tax rules accept without further justification; QUALITY_FAIL and
- * OLD_STOCK need their own justification in the dossier.
+ * The cause of the loss as stated in the dossier. EXPIRED is the natural biochemical change the tax
+ * rules accept without further justification; DAMAGED, QUALITY_FAIL and OLD_STOCK need their own
+ * justification in the dossier.
  */
-export const SCRAP_CAUSE_CODES = ["EXPIRED", "DAMAGED_TRANSIT", "QUALITY_FAIL", "OLD_STOCK"] as const;
+export const SCRAP_CAUSE_CODES = ["EXPIRED", "OLD_STOCK", "DAMAGED", "QUALITY_FAIL"] as const;
 export type ScrapCauseCode = (typeof SCRAP_CAUSE_CODES)[number];
+
+/**
+ * The causes an order may still carry although the shop may no longer pick them. An order raised
+ * before a code was replaced keeps the code it was written with.
+ */
+export const LEGACY_SCRAP_CAUSE_CODES = ["DAMAGED_TRANSIT"] as const;
+export type LegacyScrapCauseCode = (typeof LEGACY_SCRAP_CAUSE_CODES)[number];
+
+/** Every cause an order may carry, the pickable ones and the ones that were taken off the list. */
+export type AnyScrapCauseCode = ScrapCauseCode | LegacyScrapCauseCode;
 
 /**
  * How the goods were destroyed. These are the methods the shop may pick.
@@ -45,11 +55,12 @@ export type LegacyDisposalMethod = (typeof LEGACY_DISPOSAL_METHODS)[number];
 export type AnyDisposalMethod = DisposalMethod | LegacyDisposalMethod;
 
 /** Vietnamese labels, so the raw code never reaches the user. */
-export const scrapCauseCodeLabel: Record<ScrapCauseCode, string> = {
+export const scrapCauseCodeLabel: Record<AnyScrapCauseCode, string> = {
   EXPIRED: "Hết hạn sử dụng",
-  DAMAGED_TRANSIT: "Hư hỏng trong vận chuyển",
-  QUALITY_FAIL: "Không đạt chất lượng",
   OLD_STOCK: "Tồn kho lâu ngày",
+  DAMAGED: "Hư hỏng",
+  QUALITY_FAIL: "Không đạt chất lượng",
+  DAMAGED_TRANSIT: "Hư hỏng trong vận chuyển",
 };
 
 export const disposalMethodLabel: Record<AnyDisposalMethod, string> = {
@@ -107,6 +118,8 @@ export interface DisposalDossierReport {
   };
   step3_decision: {
     causeCode: ScrapCauseCode | null;
+    /** The detail of the loss in the words of the staff. Null when the cause does not need one. */
+    causeDetail: string | null;
     /** The method of the order. It may be one the shop can no longer pick, if the order was
      * raised before that method was taken off the list. */
     disposalMethod: AnyDisposalMethod | null;

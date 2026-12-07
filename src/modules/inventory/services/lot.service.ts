@@ -51,7 +51,7 @@ interface LotItemRow {
   lot: { id: string; lotNumber: string };
   variant: LotItemVariant;
   shelfCell: LotItemShelfCell | null;
-  inventoryBalances: Array<{ quantityOnHand: number; damagedQuantity: number }>;
+  inventoryBalances: Array<{ quantityOnHand: number; damagedQuantity: number; heldQuantity: number }>;
   scrapOrders: Array<{ id: string; scrapCode: string; status: string; createdBy: string }>;
   /** The employee the Owner handed the lot over to, when the lot carries a task. */
   scrapAssignedToUserId: string | null;
@@ -82,6 +82,11 @@ export interface LotItemWithStatus {
   shelfCell: LotItemShelfCell | null;
   onHand: number;
   damaged: number;
+  /**
+   * The units of the lot that are waiting for a scrap decision: they left the shelf when the
+   * order was raised and come back when it is rejected or cancelled.
+   */
+  held: number;
   /**
    * The units of the lot that are broken: they sit in the damaged bucket, not in the sellable
    * count, so they are the ones that may be scrapped while the rest of the lot stays sellable.
@@ -269,6 +274,8 @@ export class LotService {
       shelfCell: item.shelfCell,
       onHand: item.inventoryBalances.reduce((sum, balance) => sum + balance.quantityOnHand, 0),
       damaged: item.inventoryBalances.reduce((sum, balance) => sum + balance.damagedQuantity, 0),
+      // The units waiting for a scrap decision: they are off the shelf but not lost yet.
+      held: item.inventoryBalances.reduce((sum, balance) => sum + balance.heldQuantity, 0),
       // The broken units of the lot: the damaged bucket holds them, and the marker of the units
       // staff pulled off the shelf as defective keeps them visible when the count does not know them.
       brokenQty: Math.min(
@@ -317,7 +324,7 @@ export class LotService {
           shelf: { select: { id: true, code: true, name: true } },
         },
       },
-      inventoryBalances: { select: { quantityOnHand: true, damagedQuantity: true } },
+      inventoryBalances: { select: { quantityOnHand: true, damagedQuantity: true, heldQuantity: true } },
       // The newest scrap order of the lot, in any status: it is the audit trail, and only a
       // PENDING one blocks a new order. `createdBy` tells who filed it, so the list can hide
       // the lots that are waiting on somebody else.

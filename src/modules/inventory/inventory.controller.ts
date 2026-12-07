@@ -769,7 +769,7 @@ export class InventoryController {
     }
   }
 
-  /** Owner only: hands an expired lot to one employee, who then files the scrap order. */
+  /** Owner only: hands a lot to one employee, who then files the scrap order. */
   async assignScrapTask(req: Request, res: Response) {
     try {
       const businessId = String(res.locals.businessId || "");

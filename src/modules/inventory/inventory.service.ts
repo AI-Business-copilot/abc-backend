@@ -43,6 +43,7 @@ const LEDGER_LABELS: Record<string, string> = {
   STOCK_ADJUSTMENT_IN: "Cân chỉnh tăng",
   STOCK_ADJUSTMENT_OUT: "Cân chỉnh giảm",
   SCRAP_DISPOSAL: "Hủy hàng",
+  SCRAP_HELD: "Tạm giữ để hủy",
 };
 
 const STOCK_TYPES = new Set(Object.keys(LEDGER_LABELS));
@@ -823,7 +824,7 @@ class InventoryService {
       where: { businessId, variantId },
       include: {
         lot: { select: { id: true, lotNumber: true } },
-        inventoryBalances: { select: { quantityOnHand: true, damagedQuantity: true } },
+        inventoryBalances: { select: { quantityOnHand: true, damagedQuantity: true, heldQuantity: true } },
         // Only orders that keep the lot out of an audit: one waiting for the Owner, and one the
         // Owner rejected. An approved or closed order is settled, so its lot can be counted.
         scrapOrders: {
@@ -842,6 +843,7 @@ class InventoryService {
     const mapped = lotItems.map((item) => {
       const onHand = item.inventoryBalances.reduce((sum, balance) => sum + balance.quantityOnHand, 0);
       const damagedQuantity = item.inventoryBalances.reduce((sum, balance) => sum + (balance.damagedQuantity ?? 0), 0);
+      const heldQuantity = item.inventoryBalances.reduce((sum, balance) => sum + (balance.heldQuantity ?? 0), 0);
       const scrapOrder = item.scrapOrders[0] ?? null;
       const lotHandling = handling.get(item.id);
       const saleBlock = item.status === "SCRAPPED" ? "Đã hủy"
@@ -862,6 +864,8 @@ class InventoryService {
         quantityOnHand: onHand,
         onHand,
         damagedQuantity,
+        // The units waiting for a scrap decision: they left the shelf and are not sellable.
+        heldQuantity,
         // A lot whose scrap decision is still open cannot be put into an audit: the audit lock
         // would block the scrap approval and the audit application would rewrite the stock the
         // order was judged against.
