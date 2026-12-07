@@ -76,7 +76,6 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: Deploy to Azure VM over SSH
-        if: ${{ secrets.AZURE_VM_HOST != '' && secrets.AZURE_VM_SSH_KEY != '' }}
         env:
           AZURE_VM_HOST: ${{ secrets.AZURE_VM_HOST }}
           AZURE_VM_USER: ${{ secrets.AZURE_VM_USER || 'azureuser' }}
@@ -86,6 +85,10 @@ jobs:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          if [ -z "$AZURE_VM_HOST" ] || [ -z "$AZURE_VM_SSH_KEY" ]; then
+            echo "Skipping SSH deploy: AZURE_VM_HOST or AZURE_VM_SSH_KEY secret is not configured."
+            exit 0
+          fi
           install -d -m 700 ~/.ssh
           printf '%s\n' "$AZURE_VM_SSH_KEY" > ~/.ssh/azure_vm.pem
           chmod 600 ~/.ssh/azure_vm.pem
