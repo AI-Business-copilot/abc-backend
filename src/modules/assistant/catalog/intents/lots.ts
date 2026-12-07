@@ -1,112 +1,168 @@
-import { Prisma } from "@prisma/client";
-
 import { prisma } from "../../../../shared/infrastructure/database/prisma.client";
-import { addDays } from "../../../ai-insights/snapshot/build-snapshot";
-import { compact, fullDay, int } from "../format";
-import { daysSpec, topNSpec } from "../slots";
-import type { Cell, Intent } from "../types";
-import { SEVERITY_LABEL, findings, insightBasis, metric } from "./shared";
+import { LotService, type LotAttentionItem } from "../../../inventory/services/lot.service";
+import { LotStatusService } from "../../../inventory/services/lot-status.service";
+import { cap, compact, fullDay, int } from "../format";
+import { stockLoss } from "../profit-factors";
+import { LIST_ROWS, periodSpec } from "../slots";
+import type { Cell, Ctx, Intent } from "../types";
+import { loadSales } from "./sales";
+import { findings, insightBasis, metric } from "./shared";
 
-const LOT_READ = ["inventory.lot.read"];
-const LOT_ACTIONS = [{ label: "Xem lô hàng", to: "/inventory/lots" }];
+const lotService = new LotService(new LotStatusService());
+const iso = (value: Date | string) => (typeof value === "string" ? value : value.toISOString()).slice(0, 10);
 
-interface LotRow { sku: string; name: string; lot: string; expires: string; qty: number; cost: number }
-
-async function lots(businessId: string, where: Prisma.Sql, finance = true): Promise<LotRow[]> {
-  const rows = await prisma.$queryRaw<LotRow[]>`
-    SELECT pv."sku", pt."name", pl."lot_number" AS "lot", (li."expiration_date")::text AS "expires",
-           SUM(GREATEST(ib."quantity_on_hand" - ib."damaged_quantity", 0))::int AS "qty", pv."cost_price"::float8 AS "cost"
-    FROM "inventory_balances" ib
-    JOIN "product_lot_items" li ON li."id" = ib."lot_item_id"
-    JOIN "product_lots" pl ON pl."id" = li."lot_id"
-    JOIN "product_variants" pv ON pv."id" = ib."variant_id" AND pv."business_id" = ib."business_id"
-    JOIN "product_templates" pt ON pt."id" = pv."template_id" AND pt."business_id" = pv."business_id"
-    WHERE ib."business_id" = ${businessId}::uuid AND ${where}
-    GROUP BY pv."sku", pt."name", pl."lot_number", li."expiration_date", pv."cost_price"
-    HAVING SUM(GREATEST(ib."quantity_on_hand" - ib."damaged_quantity", 0)) > 0
-    ORDER BY li."expiration_date", pt."name"`;
-  // F10: gia von chi Owner duoc xem.
-  return finance ? rows : rows.map((row) => ({ ...row, cost: 0 }));
+/** One lot that needs the owner now, with what to do about it in a few words. */
+export interface LotTask {
+  lotItemId: string; productName: string; sku: string; lotNumber: string; expires: string; quantity: number; variantId: string;
+  kind: LotAttentionItem["kind"];
+  /** RETURN: it can still go back to the supplier (until `deadline`). HANDLE: quarantine or scrap. WAIT: already handled, waiting. */
+  step: "RETURN" | "HANDLE" | "WAIT";
+  deadline: string | null; returnable: number; todo: string;
 }
 
-const within = (today: string, days: number) => Prisma.sql`li."status" IN ('HEALTHY', 'WARNING') AND li."expiration_date" >= ${today}::date AND li."expiration_date" <= ${addDays(today, days)}::date`;
-const daysLeft = (today: string, expires: string) => Math.round((Date.parse(`${expires}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86_400_000);
+function taskOf(item: LotAttentionItem): LotTask {
+  const handling = item.lotHandling;
+  const base = { lotItemId: item.lotItemId, productName: item.productName, sku: item.sku, lotNumber: item.lotNumber, expires: iso(item.expirationDate), quantity: item.quantity, variantId: item.variantId, kind: item.kind };
+  const returnable = handling?.return.returnableQty ?? 0;
+  const deadline = handling?.return.deadline ?? null;
+  if (item.kind !== "EXPIRED" && handling?.nextAction === "RETURN" && returnable > 0) {
+    const refund = handling.return.refundPct !== null ? `, hoàn ${int(handling.return.refundPct)}%` : "";
+    return { ...base, step: "RETURN", deadline, returnable, todo: `Trả ${int(returnable)} cho ${handling.return.supplier?.name ?? "NCC"}${deadline ? ` trước hết ${fullDay(deadline)}` : ""}${refund}` };
+  }
+  if (item.handling === "PENDING") return { ...base, step: "WAIT", deadline, returnable, todo: "Phiếu hủy đang chờ duyệt" };
+  if (item.kind === "EXPIRED") return { ...base, step: "HANDLE", deadline, returnable, todo: item.handling === "REDO" ? "Hết hạn, lập lại phiếu hủy" : "Hết hạn, lập phiếu hủy" };
+  if (handling?.nextAction === "WAIT_RETURN") return { ...base, step: "WAIT", deadline, returnable, todo: `Đã cách ly, chờ đến hạn trả NCC${handling.return.opensOn ? ` (từ ${fullDay(handling.return.opensOn)})` : ""}` };
+  if (item.kind === "UNSELLABLE") return { ...base, step: "HANDLE", deadline, returnable, todo: "Không còn được bán, kiểm tra và xử lý" };
+  return { ...base, step: "HANDLE", deadline, returnable, todo: `Đến mốc xử lý, cách ly ${int(handling?.onShelf ?? item.quantity)} còn trên kệ` };
+}
 
-const expiring: Intent = {
-  id: "lots.expiring", group: "lots", title: "Lô sắp hết hạn", permissions: LOT_READ, slots: [daysSpec(30, [7, 14, 30, 60]), topNSpec],
-  questions: ["Lô nào sắp hết hạn trong {days} ngày tới?", "Hàng nào sắp hết hạn?", "Có lô hàng nào hết hạn trong {days} ngày tới không?", "Danh sách lô cần bán gấp vì sắp hết hạn", "Top {topN} lô gần hết hạn nhất"],
-  keywords: ["hết hạn", "sắp hết hạn", "hạn dùng", "date", "cận date"],
+/** The lots that need handling now, those that can still go back to the supplier first (nearest deadline first). */
+export async function lotsToHandle(ctx: Pick<Ctx, "businessId">) {
+  const attention = await lotService.getLotAttention(ctx.businessId, { take: 100 });
+  const tasks = attention.items.map(taskOf);
+  const returnable = tasks.filter((task) => task.step === "RETURN").sort((a, b) => (a.deadline ?? "9999").localeCompare(b.deadline ?? "9999"));
+  const handle = tasks.filter((task) => task.step === "HANDLE");
+  const waiting = tasks.filter((task) => task.step === "WAIT");
+  return { returnable, handle, waiting, all: [...returnable, ...handle, ...waiting] };
+}
+
+const toHandle: Intent = {
+  id: "lots.to_handle", group: "lots", title: "Lô cận date, hết hạn cần xử lý", permissions: ["inventory.lot.read"], slots: [],
+  hint: "Lô hàng cận date hoặc hết hạn: lô còn trả nhà cung cấp được và hạn chót, lô cần cách ly hoặc hủy, lô sắp đến mốc mà bán không kịp.",
+  questions: [
+    "Lô nào cần xử lý?", "Hàng nào sắp hết hạn?", "Lô nào còn trả nhà cung cấp được?", "Còn lô nào đã hết hạn mà chưa xử lý không?",
+    "Hàng cận date phải xử lý thế nào?", "Lô nào bán không kịp trước hạn dùng?", "Hàng hết hạn trị giá bao nhiêu?", "Hàng nào đã hết hạn?",
+  ],
+  keywords: ["hết hạn", "sắp hết hạn", "cận date", "hạn dùng", "date", "quá hạn", "trả nhà cung cấp", "cách ly", "hủy", "lô"],
   async run(ctx, slots) {
-    const rows = await lots(ctx.businessId, within(ctx.today, slots.days), ctx.finance);
-    const basis = { sources: ["Lô hàng còn tồn"], period: `Hết hạn từ hôm nay đến ${fullDay(addDays(ctx.today, slots.days))}`, notes: ["Chỉ tính lô còn tồn, chưa hết hạn và đang dùng được."] };
-    if (!rows.length) return { headline: `Không có lô nào còn tồn sẽ hết hạn trong ${slots.days} ngày tới.`, tone: "good", empty: true, basis, actions: LOT_ACTIONS };
-    const units = rows.reduce((sum, row) => sum + row.qty, 0);
-    const first = rows[0];
+    const may = (code: string) => ctx.permissions.includes(code);
+    const [lots, risk] = await Promise.all([
+      lotsToHandle(ctx),
+      may("analytics.read") ? findings(ctx.businessId, { group: "expiry" }, 20) : Promise.resolve(null),
+    ]);
+    // Lots that have not reached their mark yet but will not sell out before it (the lots at the mark are listed above).
+    const soon = (risk?.items ?? []).filter((row) => row.current && row.reasonCode !== "AT_HANDLING_MARK" && !lots.all.some((task) => task.lotNumber === row.lotNumber && task.sku === row.sku));
+    const costs = may("finance.read") && lots.all.length
+      ? new Map((await prisma.productVariant.findMany({ where: { id: { in: [...new Set(lots.all.map((task) => task.variantId))] }, businessId: ctx.businessId }, select: { id: true, costPrice: true } })).map((row) => [row.id, Number(row.costPrice ?? 0)]))
+      : null;
+    const value = costs ? lots.all.filter((task) => task.step !== "WAIT").reduce((sum, task) => sum + task.quantity * (costs.get(task.variantId) ?? 0), 0) : null;
+    const basis = {
+      sources: ["Lô hàng còn tồn", "Chính sách trả hàng của nhà cung cấp", ...(risk ? ["Phân tích hạn dùng và tốc độ bán"] : [])],
+      notes: [
+        "Mốc xử lý là số ngày trước hạn dùng mà lô phải ngừng bán để trả nhà cung cấp hoặc cách ly.",
+        ...(value !== null ? ["Giá trị tính theo giá vốn hiện tại, là phần có thể mất nếu không trả được nhà cung cấp."] : []),
+        ...(risk ? insightBasis(risk.analysis, "").notes : []),
+      ],
+    };
+    const actions = [{ label: "Xem lô hàng", to: "/inventory/lots" }];
+    if (!lots.all.length && !soon.length) return { headline: "Không có lô nào cần xử lý: chưa lô nào đến mốc cận date hay hết hạn.", tone: "good", empty: true, basis, actions };
+
+    const parts: string[] = [];
+    if (lots.returnable.length) parts.push(`${int(lots.returnable.length)} lô còn trả NCC được (hạn chót sớm nhất ${lots.returnable[0].deadline ? fullDay(lots.returnable[0].deadline) : "chưa rõ"})`);
+    if (lots.handle.length) parts.push(`${int(lots.handle.length)} lô cần cách ly hoặc hủy`);
+    if (soon.length) parts.push(`${int(soon.length)} lô sắp đến mốc mà bán không kịp`);
+    if (lots.waiting.length) parts.push(`${int(lots.waiting.length)} lô đã xử lý, đang chờ`);
+    const rows: Array<Record<string, Cell>> = [
+      ...lots.all.map((task) => ({ name: task.productName, lot: task.lotNumber, expires: task.expires, qty: task.quantity, todo: task.todo })),
+      ...soon.map((row) => ({ name: row.productName, lot: row.lotNumber, expires: row.expirationDate, qty: metric(row, "atRiskQty"), todo: "Sắp đến mốc, bán không kịp: đẩy bán hoặc khuyến mãi" })),
+    ];
+    const first = lots.returnable[0];
     return {
-      headline: `${int(rows.length)} lô (${int(units)} cái) sẽ hết hạn trong ${slots.days} ngày tới; gần nhất là ${first.name}, lô ${first.lot}, còn ${int(daysLeft(ctx.today, first.expires))} ngày.`, tone: daysLeft(ctx.today, first.expires) <= 7 ? "bad" : "warn",
-      table: { columns: [{ key: "name", label: "Sản phẩm" }, { key: "lot", label: "Lô" }, { key: "expires", label: "Hết hạn", kind: "date" }, { key: "left", label: "Còn (ngày)", kind: "number" }, { key: "qty", label: "Còn tồn", kind: "number" }],
-        rows: rows.slice(0, slots.topN).map((row) => ({ name: row.name, lot: row.lot, expires: row.expires, left: daysLeft(ctx.today, row.expires), qty: row.qty })), total: rows.length, link: { label: "Xem tất cả lô hàng", to: "/inventory/lots" } },
-      basis, actions: [...LOT_ACTIONS, { label: "Tạo khuyến mãi cho lô", to: "/promotions" }],
-      followUps: [{ label: "Giá trị có nguy cơ hủy?", intent: "lots.value_at_risk", slots: { days: slots.days } }],
+      headline: `${parts.join("; ")}.${value ? ` Hàng cần xử lý trị giá khoảng ${compact(value)} theo giá vốn.` : ""}`,
+      tone: lots.returnable.length || lots.handle.some((task) => task.kind === "EXPIRED") ? "bad" : "warn",
+      kpis: [
+        { label: "Còn trả NCC được", value: `${int(lots.returnable.length)} lô`, sub: first?.deadline ? `Sớm nhất hết ${fullDay(first.deadline)}` : undefined, tone: lots.returnable.length ? "bad" : undefined },
+        { label: "Cần cách ly hoặc hủy", value: `${int(lots.handle.length)} lô`, sub: value !== null ? `Trị giá ${compact(value)}` : undefined, tone: lots.handle.length ? "warn" : undefined },
+        { label: "Sắp đến mốc, bán không kịp", value: risk ? `${int(soon.length)} lô` : "—", sub: risk ? undefined : "Cần quyền xem phân tích" },
+      ],
+      table: {
+        columns: [{ key: "name", label: "Sản phẩm" }, { key: "lot", label: "Lô" }, { key: "expires", label: "Hết hạn", kind: "date" }, { key: "qty", label: "Còn", kind: "number" }, { key: "todo", label: "Cần làm" }],
+        rows: rows.slice(0, LIST_ROWS), total: rows.length, link: { label: "Xem tất cả lô", to: "/inventory/lots" },
+      },
+      basis,
+      followUps: [{ label: "Tháng này mất bao nhiêu vì hủy, trả NCC?", intent: "lots.loss", slots: { period: "this_month" } }],
+      actions: first ? [{ label: "Lập phiếu trả NCC", to: `/purchases/returns?lotItemId=${encodeURIComponent(first.lotItemId)}` }, ...actions] : soon.length && !lots.all.length ? [{ label: "Tạo khuyến mãi", to: "/promotions" }, ...actions] : actions,
     };
   },
 };
 
-const expired: Intent = {
-  id: "lots.expired", group: "lots", title: "Lô đã hết hạn còn tồn", permissions: LOT_READ, slots: [topNSpec],
-  questions: ["Còn lô nào đã hết hạn mà vẫn nằm trong kho không?", "Hàng hết hạn chưa xử lý là gì?", "Lô nào quá hạn rồi?", "Danh sách hàng quá hạn cần hủy"],
-  keywords: ["đã hết hạn", "quá hạn", "hết date"],
-  async run(ctx, slots) {
-    const rows = await lots(ctx.businessId, Prisma.sql`li."expiration_date" < ${ctx.today}::date`);
-    const basis = { sources: ["Lô hàng còn tồn"], notes: ["Tồn của lô đã quá hạn không được tính vào hàng có thể bán."] };
-    if (!rows.length) return { headline: "Không còn lô quá hạn nào nằm trong kho.", tone: "good", empty: true, basis, actions: LOT_ACTIONS };
-    const units = rows.reduce((sum, row) => sum + row.qty, 0);
-    return {
-      headline: `${int(rows.length)} lô (${int(units)} cái) đã quá hạn nhưng vẫn còn trong kho, cần kiểm tra và xử lý.`, tone: "bad",
-      table: { columns: [{ key: "name", label: "Sản phẩm" }, { key: "lot", label: "Lô" }, { key: "expires", label: "Đã hết hạn", kind: "date" }, { key: "qty", label: "Còn tồn", kind: "number" }],
-        rows: rows.slice(0, slots.topN).map((row) => ({ name: row.name, lot: row.lot, expires: row.expires, qty: row.qty })), total: rows.length },
-      basis, actions: [...LOT_ACTIONS, { label: "Xem phiếu hủy hàng", to: "/app/products" }],
-    };
-  },
-};
+const range = (from: string, to: string) => (from === to ? fullDay(from) : `${fullDay(from)} – ${fullDay(to)}`);
 
-const atRiskValue: Intent = {
-  id: "lots.value_at_risk", group: "lots", title: "Giá trị hàng sắp hết hạn", permissions: ["inventory.lot.read", "finance.read"], slots: [daysSpec(30, [7, 14, 30, 60])],
-  questions: ["Hàng sắp hết hạn trong {days} ngày tới trị giá bao nhiêu?", "Có thể mất bao nhiêu tiền nếu hàng hết hạn không bán kịp?", "Giá trị lô sắp hết hạn là bao nhiêu?"],
-  keywords: ["trị giá", "mất bao nhiêu", "thiệt hại", "giá trị hết hạn"],
+const loss: Intent = {
+  id: "lots.loss", group: "lots", title: "Mất bao nhiêu vì hủy hàng, trả NCC", permissions: ["analytics.read", "finance.read"], slots: [periodSpec("Kỳ", "this_month", ["last_7_days", "last_30_days", "this_week", "last_week", "this_month", "last_month"])],
+  hint: "Số tiền đã mất trong một kỳ vì hủy hàng hết hạn, hỏng và trả hàng cận date cho nhà cung cấp mà không được hoàn đủ, theo từng sản phẩm.",
+  questions: [
+    "{period} mất bao nhiêu vì hàng hết hạn?", "Hủy hàng {period} mất bao nhiêu tiền?", "Trả nhà cung cấp {period} bị mất bao nhiêu?", "Sản phẩm nào bị hủy nhiều nhất {period}?",
+    "Thiệt hại do hàng hết hạn {period} là bao nhiêu?", "{period} mất bao nhiêu vì hủy hàng và trả hàng?",
+  ],
+  keywords: ["mất vì hủy", "thiệt hại", "tổn thất", "hủy hàng", "bị hủy", "mất vốn", "hoàn tiền nhà cung cấp"],
   async run(ctx, slots) {
-    const rows = await lots(ctx.businessId, within(ctx.today, slots.days), ctx.finance);
-    const basis = { sources: ["Lô hàng còn tồn", "Giá vốn trong danh mục sản phẩm"], period: `Hết hạn từ hôm nay đến ${fullDay(addDays(ctx.today, slots.days))}`, notes: ["Giá trị tính theo giá vốn, là mức tối đa có thể mất nếu không bán hết trước mốc xử lý và nhà cung cấp không nhận trả."] };
-    if (!rows.length) return { headline: `Không có lô nào hết hạn trong ${slots.days} ngày tới.`, tone: "good", empty: true, basis, actions: LOT_ACTIONS };
-    const total = rows.reduce((sum, row) => sum + row.qty * row.cost, 0);
-    const ranked = [...rows].sort((a, b) => b.qty * b.cost - a.qty * a.cost);
-    return {
-      headline: `Hàng hết hạn trong ${slots.days} ngày tới trị giá khoảng ${compact(total)} theo giá vốn; lớn nhất là ${ranked[0].name} (${compact(ranked[0].qty * ranked[0].cost)}).`, tone: "warn",
-      kpis: [{ label: "Giá trị theo giá vốn", value: compact(total) }, { label: "Số lô", value: int(rows.length) }, { label: "Số lượng", value: int(rows.reduce((sum, row) => sum + row.qty, 0)) }],
-      table: { columns: [{ key: "name", label: "Sản phẩm" }, { key: "lot", label: "Lô" }, { key: "expires", label: "Hết hạn", kind: "date" }, { key: "value", label: "Giá trị", kind: "money" }],
-        rows: ranked.slice(0, 5).map((row) => ({ name: row.name, lot: row.lot, expires: row.expires, value: row.qty * row.cost })), total: rows.length },
-      basis, actions: LOT_ACTIONS,
+    const period = slots.period!;
+    const data = await loadSales(ctx, period);
+    const now = stockLoss(data, "current");
+    const before = stockLoss(data, "previous");
+    const impact = data.lotImpact;
+    const basis = {
+      sources: ["Phiếu hủy hàng đã duyệt", "Phiếu trả nhà cung cấp"],
+      period: `${period.label} (${range(period.from, period.to)}), so với kỳ liền trước ${range(data.ranges.previous.from, data.ranges.previous.to)}`,
+      notes: ["Hủy hàng mất = giá vốn hàng hủy − tiền được bồi thường.", "Trả nhà cung cấp mất = giá vốn hàng trả − tiền nhà cung cấp hoàn."],
     };
-  },
-};
-
-const risk: Intent = {
-  id: "lots.sell_through_risk", group: "lots", title: "Lô có nguy cơ không bán hết trước mốc xử lý", permissions: ["analytics.read"], slots: [topNSpec],
-  questions: ["Lô nào có nguy cơ không bán hết trước khi hết hạn?", "Hàng nào bán không kịp trước hạn dùng?", "Lô nào cần đẩy bán gấp?"],
-  keywords: ["không bán hết", "bán không kịp", "đẩy bán", "nguy cơ hủy"],
-  async run(ctx, slots) {
-    const { analysis, items } = await findings(ctx.businessId, { group: "expiry" }, slots.topN, ctx.finance);
-    const current = items.filter((row) => row.current);
-    const basis = insightBasis(analysis, "Phân tích hạn dùng và tốc độ bán");
-    const actions = [{ label: "Mở Cảnh báo & ưu tiên", to: "/app/today" }, ...LOT_ACTIONS];
-    if (!analysis || !current.length) return { headline: !analysis ? "Chưa có lần phân tích nào, nên chưa thể trả lời." : "Hiện chưa có lô nào có nguy cơ không bán hết trước mốc xử lý.", tone: !analysis ? "warn" : "good", empty: true, basis, actions };
-    const row = (item: (typeof current)[number]): Record<string, Cell> => ({ name: item.productName, lot: item.lotNumber, expires: item.expirationDate, atRisk: metric(item, "atRiskQty"), level: SEVERITY_LABEL[item.severity] ?? item.severity });
+    const actions = [{ label: "Xem phân tích bán hàng", to: `/app/sales-results?from=${period.from}&to=${period.to}` }];
+    const products = (impact?.products ?? [])
+      .map((row) => ({ row, scrap: Number(row.loss.current.value), vendor: Number(row.vendorReturn.current.loss) }))
+      .filter((entry) => entry.row.loss.current.units > 0 || entry.row.vendorReturn.current.units > 0)
+      .sort((a, b) => b.scrap + b.vendor - (a.scrap + a.vendor));
+    if (!impact || !products.length) {
+      return { headline: `${cap(period.label)} không mất gì vì hủy hàng hay trả nhà cung cấp${before.total > 0 ? ` (kỳ trước mất ${compact(before.total / 100)})` : ""}.`, tone: "good", empty: true, basis, actions };
+    }
+    const scrap = impact.loss.current;
+    const vendor = impact.vendorReturn.current;
+    const parts = [
+      scrap.units ? `hủy ${int(scrap.units)} sản phẩm mất ${compact(now.scrap / 100)}` : "",
+      vendor.units ? `trả NCC ${int(vendor.units)} sản phẩm mất ${compact(now.vendor / 100)} (NCC hoàn ${compact(vendor.refund)})` : "",
+    ].filter(Boolean).join("; ");
+    const first = products[0];
+    const change = now.total - before.total;
     return {
-      headline: `${int(current.length)} lô có nguy cơ không bán hết trước mốc xử lý (từ mốc đó phải trả nhà cung cấp hoặc cách ly); đáng chú ý nhất là ${current[0].productName}${current[0].lotNumber ? `, lô ${current[0].lotNumber}` : ""}.`, tone: "warn",
-      table: { columns: [{ key: "name", label: "Sản phẩm" }, { key: "lot", label: "Lô" }, { key: "expires", label: "Hết hạn", kind: "date" }, { key: "atRisk", label: "Còn tại mốc xử lý", kind: "number" }, { key: "level", label: "Mức độ" }], rows: current.slice(0, slots.topN).map(row), total: current.length },
+      headline: `${cap(period.label)} mất ${compact(now.total / 100)} vì hàng tồn: ${parts}.${first.scrap + first.vendor > 0 ? ` Mất nhiều nhất là ${first.row.productName} (${compact(first.scrap + first.vendor)}).` : ""}`,
+      tone: change > 0 ? "bad" : "warn",
+      kpis: [
+        { label: "Tổng mất", value: compact(now.total / 100), sub: `Kỳ trước ${compact(before.total / 100)}`, tone: change > 0 ? "bad" : undefined },
+        { label: "Hủy hàng", value: compact(now.scrap / 100), sub: `${int(scrap.units)} sản phẩm · ${int(scrap.orders)} phiếu` },
+        { label: "Trả NCC", value: compact(now.vendor / 100), sub: `${int(vendor.units)} sản phẩm · NCC hoàn ${compact(vendor.refund)}` },
+      ],
+      table: {
+        columns: [
+          { key: "name", label: "Sản phẩm" }, { key: "scrapped", label: "Hủy", kind: "number" }, { key: "scrap", label: "Mất do hủy", kind: "money" },
+          { key: "returned", label: "Trả NCC", kind: "number" }, { key: "vendor", label: "Mất khi trả NCC", kind: "money" },
+        ],
+        rows: products.slice(0, LIST_ROWS).map((entry) => ({ name: entry.row.productName, scrapped: entry.row.loss.current.units, scrap: entry.scrap, returned: entry.row.vendorReturn.current.units, vendor: entry.vendor })),
+        total: products.length, link: { label: "Xem chi tiết", to: `/app/sales-results?from=${period.from}&to=${period.to}` },
+      },
       basis, actions,
+      followUps: [{ label: "Lô nào cần xử lý?", intent: "lots.to_handle", slots: {} }],
     };
   },
 };
 
-export const lotIntents: Intent[] = [expiring, expired, atRiskValue, risk];
+export const lotIntents: Intent[] = [toHandle, loss];

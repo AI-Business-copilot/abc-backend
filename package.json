@@ -16,6 +16,9 @@
     "seed:ai-backtest": "ts-node --transpile-only scripts/seed-forecast-backtest-demo.ts",
     "seed:product-ai": "ts-node --transpile-only scripts/seed-product-ai-history.ts",
     "export:variant-mix": "ts-node --transpile-only scripts/export-variant-mix-data.ts",
+    "demo:base": "ts-node --transpile-only scripts/demo-shop/seed-base.ts",
+    "demo:run": "ts-node --transpile-only scripts/demo-shop/run.ts",
+    "demo:verify": "ts-node --transpile-only scripts/demo-shop/verify.ts",
     "test:unit": "node scripts/run-tests.cjs unit",
     "test:contracts": "node scripts/run-tests.cjs contracts"
   },

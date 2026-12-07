@@ -38,3 +38,9 @@ export function changeChip(change: Change): string {
 }
 
 export const plural = (count: number, noun: string) => `${int(count)} ${noun}`;
+
+/** "+1,2 triệu ₫" · "−350.000 ₫" for a change of money. */
+export const signed = (value: number) => (value > 0 ? `+${compact(value)}` : value < 0 ? `−${compact(-value)}` : compact(0));
+
+/** First letter up: "7 ngày qua" → "7 ngày qua", "hôm nay" → "Hôm nay". */
+export const cap = (text: string) => text.replace(/^./u, (first) => first.toLocaleUpperCase("vi"));
