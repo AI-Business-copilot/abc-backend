@@ -1,11 +1,11 @@
+/** The groups in the order the owner reads them: what needs doing now first. */
 export const GROUPS = [
+  { id: "today", label: "Hôm nay" },
   { id: "sales", label: "Bán hàng" },
-  { id: "inventory", label: "Tồn kho" },
+  { id: "stock", label: "Kho & nhập hàng" },
   { id: "lots", label: "Hạn dùng" },
-  { id: "purchasing", label: "Nhập hàng & nhà cung cấp" },
-  { id: "forecast", label: "Dự báo & kịch bản" },
-  { id: "data", label: "Dữ liệu sản phẩm" },
-  { id: "help", label: "Tìm chức năng" },
+  { id: "money", label: "Tiền & nhà cung cấp" },
+  { id: "product", label: "Một sản phẩm" },
 ] as const;
 export type GroupId = (typeof GROUPS)[number]["id"];
 
@@ -31,7 +31,8 @@ export interface Slots {
   days: number;
 }
 
-export interface Ctx { businessId: string; today: string }
+/** `permissions` lets an answer leave out money figures the person may not see. */
+export interface Ctx { businessId: string; today: string; permissions: string[] }
 
 export type ColumnKind = "text" | "money" | "number" | "percent" | "date" | "change";
 export interface Column { key: string; label: string; kind?: ColumnKind }
@@ -75,6 +76,8 @@ export interface Intent {
   permissions: string[];
   /** Extra words the free-text matcher should know about. */
   keywords?: string[];
+  /** When to pick this question, for the AI that reads free text: one short line. */
+  hint: string;
   run(ctx: Ctx, slots: Slots): Promise<Draft>;
 }
 

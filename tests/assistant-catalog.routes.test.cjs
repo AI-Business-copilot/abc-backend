@@ -53,11 +53,11 @@ const json = (permissions, body) => ({ method: "POST", headers: { "content-type"
 test("the catalog only lists what the caller may ask", async () => {
   await withServer(async (root) => {
     const stock = await (await fetch(`${root}/catalog`, { headers: { "x-permissions": "inventory.read" } })).json();
-    assert.ok(stock.intents.some((intent) => intent.id === "inventory.item"));
-    assert.ok(!stock.intents.some((intent) => intent.id === "sales.revenue"));
+    assert.ok(stock.intents.some((intent) => intent.id === "product.overview"));
+    assert.ok(!stock.intents.some((intent) => intent.id === "sales.overview"));
     assert.ok(stock.groups.every((group) => stock.intents.some((intent) => intent.group === group.id)));
     const none = await (await fetch(`${root}/catalog`)).json();
-    assert.ok(none.intents.every((intent) => intent.id.startsWith("help.")));
+    assert.deepEqual([none.groups, none.intents], [[], []], "every question needs a permission");
   });
 });
 
@@ -65,21 +65,28 @@ test("asking stores the question and the answer with the permissions the answer 
   saved = [];
   await withServer(async (root) => {
     const url = `${root}/conversations/${conversation}/ask`;
-    const forbidden = await fetch(url, json("inventory.read", { intent: "sales.revenue", slots: {} }));
+    const forbidden = await fetch(url, json("inventory.read", { intent: "sales.overview", slots: {} }));
     assert.equal(forbidden.status, 403);
     assert.equal(saved.length, 0);
     assert.equal((await fetch(url, json("inventory.read", { intent: "nope", slots: {} }))).status, 400);
-    assert.equal((await fetch(url, json("inventory.read", { intent: "inventory.item", slots: [] }))).status, 400);
-    assert.equal((await fetch(url, json("inventory.read", { intent: "inventory.item", slots: {} }))).status, 400, "an item must be chosen");
-    const ok = await fetch(url, json("", { intent: "help.promotion", slots: {}, question: "Tạo khuyến mãi ở đâu?" }));
+    assert.equal((await fetch(url, json("inventory.read", { intent: "product.overview", slots: [] }))).status, 400);
+    assert.equal((await fetch(url, json("inventory.read", { intent: "product.overview", slots: {} }))).status, 400, "an item must be chosen");
+    assert.equal((await fetch(url, json("", { intent: "help.promotion", slots: {} }))).status, 400, "dropped questions are refused");
+    const item = "11111111-1111-4111-8111-111111111111";
+    const ok = await fetch(url, json("inventory.read", { intent: "product.overview", slots: { item }, question: "Áo thun thế nào?" }));
     assert.equal(ok.status, 201);
     assert.equal(saved.length, 2);
-    assert.deepEqual([saved[0].role, saved[0].content], ["user", "Tạo khuyến mãi ở đâu?"]);
+    assert.deepEqual([saved[0].role, saved[0].content], ["user", "Áo thun thế nào?"]);
     assert.equal(saved[1].role, "assistant");
     assert.equal(saved[1].evidence.version, 2);
-    assert.equal(saved[1].evidence.intent, "help.promotion");
-    assert.deepEqual(saved[1].requiredPermissions, []);
-    const other = await fetch(`${root}/conversations/88888888-8888-4888-8888-888888888888/ask`, json("", { intent: "help.promotion", slots: {} }));
+    assert.equal(saved[1].evidence.intent, "product.overview");
+    assert.deepEqual(saved[1].requiredPermissions, ["inventory.read"]);
+    // A follow-up saved under an old question still runs, as the question that replaced it.
+    saved = [];
+    const renamed = await fetch(url, json("inventory.read", { intent: "inventory.item", slots: { item } }));
+    assert.equal(renamed.status, 201);
+    assert.equal(saved[1].evidence.intent, "product.overview");
+    const other = await fetch(`${root}/conversations/88888888-8888-4888-8888-888888888888/ask`, json("inventory.read", { intent: "product.overview", slots: { item } }));
     assert.equal(other.status, 404);
   });
 });
@@ -88,11 +95,13 @@ test("free text is understood by rules without OpenAI, and asks for permission-f
   consent = false;
   await withServer(async (root) => {
     const matched = await (await fetch(`${root}/match`, json("analytics.read,finance.read", { question: "hôm nay bán được bao nhiêu tiền" }))).json();
-    assert.deepEqual([matched.status, matched.source, matched.intent, matched.slots], ["matched", "rules", "sales.revenue", { period: "today" }]);
+    assert.deepEqual([matched.status, matched.source, matched.intent, matched.slots], ["matched", "rules", "sales.overview", { period: "today" }]);
+    const today = await (await fetch(`${root}/match`, json("analytics.read,finance.read", { question: "hôm nay cửa hàng thế nào?" }))).json();
+    assert.deepEqual([today.status, today.intent], ["matched", "today.overview"]);
     const none = await (await fetch(`${root}/match`, json("analytics.read,finance.read", { question: "thời tiết ngày mai" }))).json();
     assert.deepEqual(none, { status: "none", aiAvailable: false });
     const hidden = await (await fetch(`${root}/match`, json("inventory.read", { question: "hôm nay bán được bao nhiêu tiền" }))).json();
-    assert.notEqual(hidden.intent, "sales.revenue", "a question the caller cannot ask is never matched");
+    assert.notEqual(hidden.intent, "sales.overview", "a question the caller cannot ask is never matched");
     assert.equal((await fetch(`${root}/match`, json("inventory.read", { question: "" }))).status, 400);
   });
 });

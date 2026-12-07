@@ -1,3 +1,4 @@
+import { demoNow } from "../../shared/dates/demo-clock";
 import { Prisma } from "@prisma/client";
 
 import { HttpError } from "../../shared/http/http-error";
@@ -365,7 +366,7 @@ export class AiInsightsService {
         if (recent.status === "RUNNING" && age < STALE_RUN_MS) throw new HttpError(409, "An analysis is already running.");
         if (triggerType === "MANUAL" && age < RUN_COOLDOWN_MS) throw new HttpError(429, "Please wait a minute before analyzing again.");
       }
-      const [{ now }] = await tx.$queryRaw<Array<{ now: Date }>>`SELECT clock_timestamp() AS "now"`;
+      const now = demoNow() ?? (await tx.$queryRaw<Array<{ now: Date }>>`SELECT clock_timestamp() AS "now"`)[0].now;
       const startedAt = new Date(Math.max(now.getTime(), recent ? recent.startedAt.getTime() + 1 : 0));
       return tx.aiInsightRun.create({
         data: {

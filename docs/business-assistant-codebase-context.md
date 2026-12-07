@@ -240,14 +240,14 @@ Khảo sát mã nguồn ngày 2026-12-05. Tài liệu mô tả code hiện có; 
 - `assistant/catalog/slots.ts` — validate slot, kỳ và giá trị mặc định.
 - `assistant/catalog/persist.ts` — lưu question/answer có permission snapshot.
 - `assistant/catalog/format.ts` — format số/tiền/ngày cho Answer.
-- `assistant/catalog/more-questions.ts` — câu diễn đạt bổ sung để match intent.
-- `assistant/catalog/intents/sales.ts` — intents bán hàng/so sánh/tốp SKU.
-- `assistant/catalog/intents/inventory.ts` — intents tồn kho/cảnh báo.
-- `assistant/catalog/intents/lots.ts` — intents hạn dùng/lô.
-- `assistant/catalog/intents/purchasing.ts` — intents gợi ý nhập/đơn hàng/nhà cung cấp.
-- `assistant/catalog/intents/forecast.ts` — intents dự báo và kịch bản.
-- `assistant/catalog/intents/data.ts` — intents thông tin sản phẩm/dữ liệu.
-- `assistant/catalog/intents/help.ts` — intents tìm chức năng.
+- Danh mục chỉ giữ 14 câu hỏi quan trọng nhất cho chủ cửa hàng, 6 nhóm; câu cũ đã gộp được ánh xạ sang câu mới trong `RENAMED` (`registry.ts`).
+- `assistant/catalog/intents/today.ts` — Hôm nay: tình hình hôm nay (kèm hàng khách trả) so với cùng giờ hôm qua và 7 ngày so với 7 ngày trước; việc cần làm ngay.
+- `assistant/catalog/intents/sales.ts` — Bán hàng: kết quả kỳ và vì sao lãi thay đổi, bán chạy nhất, sản phẩm kéo lãi giảm, hàng bán lỗ/lãi mỏng.
+- `assistant/catalog/intents/stock.ts` — Kho & nhập hàng: cần nhập gì, hàng giữ vốn/bán chậm, đơn nhập đang chờ, kiểm kê lần gần nhất lệch bao nhiêu.
+- `assistant/catalog/intents/lots.ts` — Hạn dùng: lô cần xử lý (còn trả NCC được, cách ly/hủy, sắp đến mốc mà bán không kịp); mất bao nhiêu vì hủy hàng và trả NCC theo sản phẩm.
+- `assistant/catalog/intents/money.ts` — Tiền & NCC: lãi thực sau chi phí (phiếu chi sổ quỹ, chi trong ca, lương; không trừ trả NCC và hoàn khách), công nợ nhà cung cấp, tiền nhập hàng.
+- `assistant/catalog/intents/product.ts` — Một sản phẩm: thẻ tổng hợp (tồn, bán, dự báo, gợi ý nhập, lô, giá nhập gần nhất và NCC chào rẻ hơn) và thử giảm giá.
+- `assistant/catalog/profit-factors.ts` — nhân tố làm lãi thay đổi, cùng công thức với trang Phân tích bán hàng (Lãi còn lại = lãi gộp − mất do hủy hàng và trả NCC).
 - `assistant/catalog/intents/shared.ts` — truy vấn/dữ liệu dùng chung cho intents.
 
 #### Action đích và ML
@@ -412,7 +412,7 @@ Khảo sát mã nguồn ngày 2026-12-05. Tài liệu mô tả code hiện có; 
 
 ### Nội bộ/khác
 
-- ML V2: `POST /v2/forecasts:predict` và `POST /v2/forecasts:price-response`; yêu cầu `X-Forecast-Token`. Backend gọi qua `FORECAST_RESEARCH_URL`; code hiện chỉ chấp nhận HTTP `127.0.0.1`.
+- ML V2: `POST /v2/forecasts:predict` và `POST /v2/forecasts:price-response`; yêu cầu `X-Forecast-Token`. Backend gọi qua `FORECAST_RESEARCH_URL`; chấp nhận `https://` (service đặt ở nơi khác, ví dụ Hugging Face Spaces) hoặc HTTP nội bộ `127.0.0.1`.
 - OpenAI: `POST https://api.openai.com/v1/responses`, body có `model`, `instructions`, `input`, `store:false`, `max_output_tokens:1024`; key/model đọc từ env, không hard-code giá trị.
 - Admin: `GET /api/admin/forecast-health`, yêu cầu platform access `platform.businesses.manage`.
 

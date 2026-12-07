@@ -1,15 +1,18 @@
+import { periodAllowed } from "./slots";
 import type { Intent, Raw } from "./types";
 
 export const normalize = (text: string) =>
   text.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").replace(/[^a-z0-9%\s]/g, " ").replace(/\s+/g, " ").trim();
 
-const STOP = new Set(["la", "bao", "nhieu", "the", "nao", "cua", "co", "khong", "nhung", "va", "o", "gi", "cho", "toi", "minh", "cac", "mot", "nay", "dang", "ra", "sao", "duoc", "nen", "xem", "hay", "thi", "bi", "tu", "den", "voi", "trong", "tren", "item", "period", "topn", "horizon", "metric", "discount", "days"]);
+const STOP = new Set(["la", "bao", "nhieu", "the", "nao", "cua", "co", "khong", "nhung", "va", "o", "gi", "cho", "toi", "minh", "cac", "mot", "nay", "dang", "ra", "sao", "duoc", "nen", "xem", "hay", "thi", "bi", "tu", "den", "voi", "trong", "tren", "item", "period", "topn", "horizon", "metric", "discount", "days", "roi", "vay", "nhi", "oi", "a", "ha"]);
 
 // Period words fill the period input, so they must not steer which question is meant.
 const PERIOD_WORDS = /\b(hom nay|hom qua|tuan (nay|truoc|qua)|thang (nay|truoc|qua)|\d+ ngay( qua| toi| gan day| tiep theo)?)\b/g;
 // Asking about the future is what tells a forecast from a report of the past, so it stays as one word.
 const FUTURE_WORDS = /\b((\d+ )?ngay (toi|sap toi|tiep theo)|sap toi)\b/g;
-const tokens = (text: string) => normalize(text).replace(FUTURE_WORDS, " tuonglai ").replace(PERIOD_WORDS, " ").replace(/\b\d+\b/g, " ").split(" ").filter((token) => token && !STOP.has(token));
+// "Hôm nay thế nào?", "so với hôm qua": asking how today is going, not a period for another question, so it stays as one word.
+const TODAY_WORDS = /\bhom nay\b(?=.*\b(the nao|ra sao|sao roi)\b)|\bso voi hom qua\b/g;
+const tokens = (text: string) => normalize(text).replace(TODAY_WORDS, " homnay tongquan ").replace(FUTURE_WORDS, " tuonglai ").replace(PERIOD_WORDS, " ").replace(/\b\d+\b/g, " ").split(" ").filter((token) => token && !STOP.has(token));
 
 interface Phrase { intent: string; tokens: string[]; bigrams: Set<string>; weight: number }
 
@@ -75,7 +78,8 @@ export function extractSlots(question: string, intent: Intent): Raw {
   const future = /\b\d{1,3} ngay (toi|sap toi|tiep theo)\b/.test(text);
   if (has("period")) {
     const found = PERIODS.find(([pattern, preset]) => pattern.test(text) && !(future && (preset === "last_7_days" || preset === "last_30_days")));
-    if (found) slots.period = found[1];
+    // A period the question does not offer is left out, so its default applies.
+    if (found && periodAllowed(intent.slots.find((slot) => slot.key === "period"), found[1])) slots.period = found[1];
   }
   if (days && (future || !has("period"))) {
     const value = Number(days[1]);
@@ -105,6 +109,9 @@ export type NoMatch = { status: "none" };
 const MATCH_SCORE = 0.6;
 const MARGIN = 0.07;
 const SUGGEST_SCORE = 0.28;
+const NO_ITEM_FACTOR = 0.8;
+const ONE_WORD_SCORE = 0.8;
+const ONE_WORD_MARGIN = 0.2;
 
 /** Decides whether the question clearly asks one thing (run it), a few things (let the owner pick) or nothing known. */
 export async function matchByRules(question: string, intents: Intent[], findItem: (question: string) => Promise<{ id: string; mention: string } | null>): Promise<Matched | Suggested | NoMatch> {
@@ -112,9 +119,19 @@ export async function matchByRules(question: string, intents: Intent[], findItem
   const named = await findItem(question);
   const pool = named ? intents.filter((intent) => intent.slots.some((slot) => slot.key === "item")) : intents;
   const words = named ? normalize(question).replace(normalize(named.mention), " ") : question;
-  const ranked = score(words, phraseBank(pool.length ? pool : intents)).filter((entry) => entry.score >= SUGGEST_SCORE);
-  if (!ranked.length) return { status: "none" };
   const byId = new Map(intents.map((intent) => [intent.id, intent]));
+  const aboutOne = (id: string) => byId.get(id)?.slots.some((slot) => slot.key === "item" && slot.required) ?? false;
+  // A question about one product that names none is less likely than a question about the shop that shares its words.
+  const ranked = score(words, phraseBank(pool.length ? pool : intents))
+    .map((entry) => (named || !aboutOne(entry.intent) ? entry : { ...entry, score: entry.score * NO_ITEM_FACTOR }))
+    .sort((a, b) => b.score - a.score)
+    .filter((entry) => entry.score >= SUGGEST_SCORE);
+  // Only a product's name ("Áo thun thế nào?"): the first question about one product answers it.
+  if (named && pool.length && !tokens(words).length) {
+    const intent = pool[0];
+    return { status: "matched", intent: intent.id, slots: { ...extractSlots(question, intent), item: named.id }, missing: [], score: 1 };
+  }
+  if (!ranked.length) return { status: "none" };
   const build = async (id: string) => {
     const intent = byId.get(id)!;
     const slots = extractSlots(question, intent);
@@ -124,7 +141,9 @@ export async function matchByRules(question: string, intents: Intent[], findItem
   };
   const [first, second] = ranked;
   const enoughWords = new Set(tokens(words)).size >= 2;
-  if (enoughWords && first.score >= MATCH_SCORE && (!second || first.score - second.score >= MARGIN)) {
+  // One word can be enough when it clearly names one question ("lãi?", "cảnh báo?").
+  const clearWord = !enoughWords && first.score >= ONE_WORD_SCORE && (!second || first.score - second.score >= ONE_WORD_MARGIN);
+  if ((enoughWords && first.score >= MATCH_SCORE && (!second || first.score - second.score >= MARGIN)) || clearWord) {
     const built = await build(first.intent);
     return { status: "matched", intent: first.intent, slots: built.slots, missing: built.missing, score: first.score };
   }
