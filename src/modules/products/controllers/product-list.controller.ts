@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { prisma } from '../../../shared/infrastructure/database/prisma.client';
+import { canReadFinance } from '../../../shared/finance/finance-access';
 import { normalizeForSearch } from '../utils/search-normalize';
 
 const num = (v: any) => Number(v ?? 0);
@@ -15,6 +16,8 @@ export class ProductListController {
       const status = String(req.query.status || '').trim();
       const page = Math.max(1, Number(req.query.page) || 1);
       const pageSize = Math.min(60, Math.max(1, Number(req.query.pageSize) || 12));
+      // F10: gia von / gia tri von / bien loi nhuan chi Owner duoc xem.
+      const finance = canReadFinance(res.locals);
 
       const [templates, categories] = await Promise.all([
         prisma.productTemplate.findMany({
@@ -135,9 +138,9 @@ export class ProductListController {
           variantCount: variants.length,
           stockQty,
           units: templateUnitStock,
-          stockValue,
+          // F10: gia von va gia tri von chi Owner duoc xem.
+          ...(finance ? { stockValue, avgCost } : {}),
           retailValue,
-          avgCost,
           avgPrice,
           skus: variants.map((v: any) => {
             const baseQty = (v.inventoryBalances || []).reduce((s: number, b: any) => s + num(b.quantityOnHand), 0);
@@ -146,7 +149,7 @@ export class ProductListController {
               sku: v.sku,
               barcode: v.barcode,
               basePrice: num(v.basePrice),
-              costPrice: num(v.costPrice),
+              ...(finance ? { costPrice: num(v.costPrice) } : {}),
               stockQty: baseQty,
               unitOfMeasure: baseUnitName,
               units: unitStockFor(v, baseQty),
@@ -163,7 +166,7 @@ export class ProductListController {
       });
 
       const activeCount = mapped.filter((m) => m.isActive).length;
-      const totalStockValue = mapped.reduce((s, m) => s + m.stockValue, 0);
+      const totalStockValue = mapped.reduce((s, m) => s + (m.stockValue ?? 0), 0);
       const totalRetailValue = mapped.reduce((s, m) => s + m.retailValue, 0);
       const totalVariants = mapped.reduce((s, m) => s + m.variantCount, 0);
 
@@ -188,8 +191,16 @@ export class ProductListController {
         level1Count: level1.length,
         level2Count: level2.length,
         activePercent: mapped.length ? Math.round((activeCount / mapped.length) * 100) : 0,
-        totalStockValue: Math.round(totalStockValue),
-        grossMarginPercent: totalRetailValue > 0 ? Math.round(((totalRetailValue - totalStockValue) / totalRetailValue) * 100) : 0,
+        // F10: tong gia tri von va bien loi nhuan chi Owner duoc xem.
+        ...(finance
+          ? {
+              totalStockValue: Math.round(totalStockValue),
+              grossMarginPercent:
+                totalRetailValue > 0
+                  ? Math.round(((totalRetailValue - totalStockValue) / totalRetailValue) * 100)
+                  : 0,
+            }
+          : {}),
         missingCategoryCount: mapped.filter((m) => !m.categoryId).length,
         topCategories: parentCounts.slice(0, 2),
       };

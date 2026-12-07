@@ -375,7 +375,7 @@ export async function getLotSimulation(businessId: string, query: Record<string,
   const lots = siblings
     .map((row) => ({
       id: row.id, lotNumber: row.lot.lotNumber, expirationDate: row.expirationDate.toISOString().slice(0, 10),
-      quantity: row.inventoryBalances.reduce((sum, balance) => sum + Math.max(0, balance.quantityOnHand - balance.damagedQuantity), 0),
+      quantity: row.inventoryBalances.reduce((sum, balance) => sum + Math.max(0, balance.quantityOnHand), 0),
     }))
     .filter((row) => row.quantity > 0);
   const target = lots.find((row) => row.id === lotItemId);

@@ -2,6 +2,7 @@ import { demoNow } from "../../shared/dates/demo-clock";
 import { Prisma } from "@prisma/client";
 
 import { HttpError } from "../../shared/http/http-error";
+import { withoutFinanceMetrics } from "../../shared/finance/finance-access";
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import { businessDataService } from "../business-data/business-data.service";
 import { attachForecasts } from "../ai-forecast/forecast-client";
@@ -102,7 +103,7 @@ export class AiInsightsService {
    * A hidden alert is still recalculated like any other; it only moves to the end of the list.
    * `includeHidden=false` leaves the hidden ones out. `all=true` returns everything at once (see `listAll`).
    */
-  async list(businessId: string, query: Record<string, unknown>) {
+  async list(businessId: string, query: Record<string, unknown>, finance = true) {
     if (["true", "1"].includes(String(query.all))) return this.listAll(businessId);
     const type = pick<InsightType>(query.type, INSIGHT_TYPES, "type");
     const group = pick<InsightGroup>(query.group, INSIGHT_GROUPS, "group");
@@ -146,7 +147,7 @@ export class AiInsightsService {
         .filter((entry) => (includeHidden || !entry.hide) && (!severity || (entry.live?.severity ?? entry.row.severity) === severity)));
               return {
         page, pageSize, total: decorated.length,
-        items: await withLiveLotHandling(businessId, decorated.slice(skip, skip + pageSize).map((entry) => presentInsight(entry.row, freshness, entry.hide, entry.live))),
+        items: await withLiveLotHandling(businessId, decorated.slice(skip, skip + pageSize).map((entry) => presentInsight(entry.row, freshness, entry.hide, entry.live, finance))),
       };
     }
 
@@ -178,10 +179,10 @@ export class AiInsightsService {
     }
     const freshness = await this.freshness(businessId);
     const lookup = hideLookup(hides);
-    return { page, pageSize, total, items: await withLiveLotHandling(businessId, rows.map((row) => presentInsight(row, freshness, lookup.forInsight(row)))) };
+    return { page, pageSize, total, items: await withLiveLotHandling(businessId, rows.map((row) => presentInsight(row, freshness, lookup.forInsight(row), undefined, finance))) };
   }
 
-  async get(businessId: string, id: string) {
+  async get(businessId: string, id: string, finance = true) {
     const [row, freshness, hides] = await Promise.all([
       prisma.aiInsight.findFirst({ where: { id, businessId }, include: insightInclude }),
       this.freshness(businessId),
@@ -189,7 +190,7 @@ export class AiInsightsService {
     ]);
     if (!row) throw new HttpError(404, "Insight not found.");
     const live = await this.liveSafely(businessId, [row]);
-    const [item] = await withLiveLotHandling(businessId, [presentInsight(row, freshness, hideLookup(hides).forInsight(row), live.get(row.id))]);
+    const [item] = await withLiveLotHandling(businessId, [presentInsight(row, freshness, hideLookup(hides).forInsight(row), live.get(row.id), finance)]);
     return item;
   }
 
@@ -257,7 +258,7 @@ export class AiInsightsService {
     };
   }
 
-  async summary(businessId: string) {
+  async summary(businessId: string, finance = true) {
     const today = await businessToday();
     const hides = await activeHides(prisma, businessId, today);
     const hiddenWhere = insightHiddenWhere(hides);
@@ -335,8 +336,16 @@ export class AiInsightsService {
       byType,
       bySeverity,
       totalActive: Object.values(byType).reduce((a, b) => a + b, 0),
-      valueAtRisk,
-      byGroup,
+      // F10: tong gia tri rui ro suy ra tu gia von, chi Owner duoc xem.
+      valueAtRisk: finance ? valueAtRisk : null,
+      byGroup: finance
+        ? byGroup
+        : Object.fromEntries(
+            Object.entries(byGroup).map(([group, bucket]) => [
+              group,
+              { count: bucket.count, valueAtRisk: 0, bySeverity: bucket.bySeverity },
+            ]),
+          ),
       hidden,
       /** Stock-risk alerts that stock or orders already on the way now cover; they are not counted as open. */
       covered,
@@ -537,15 +546,20 @@ export class AiInsightsService {
 
 type InsightRow = Prisma.AiInsightGetPayload<{ include: typeof insightInclude }>;
 
-function presentInsight(row: InsightRow, freshness: Freshness, hide?: HideRow, live?: LiveInsight) {
+function presentInsight(row: InsightRow, freshness: Freshness, hide?: HideRow, live?: LiveInsight, finance = true) {
+  const metrics = live ? live.metrics : row.metrics;
   return {
     id: row.id,
     type: row.type,
     severity: live ? live.severity : row.severity,
     reasonCode: row.reasonCode,
     suggestedAction: row.suggestedAction,
-    metrics: live ? live.metrics : row.metrics,
-    valueAtRisk: live ? live.valueAtRisk : row.valueAtRisk === null ? null : Number(row.valueAtRisk),
+    // F10: gia von chi Owner duoc xem.
+    metrics: withoutFinanceMetrics(metrics, FINANCE_METRIC_KEYS, finance),
+    // F10: gia tri rui ro duoc suy ra tu gia von, chi Owner duoc xem.
+    valueAtRisk: finance
+      ? (live ? live.valueAtRisk : row.valueAtRisk === null ? null : Number(row.valueAtRisk))
+      : null,
     priorityScore: live ? live.priorityScore : row.priorityScore,
     /** The day the alert shows again while it is hidden; null when it is not hidden. */
     hiddenUntil: hide?.hiddenUntil ?? null,
@@ -568,6 +582,9 @@ function presentInsight(row: InsightRow, freshness: Freshness, hide?: HideRow, l
 }
 
 type Freshness = { runId: string | null; fresh: boolean; forecastReady: boolean };
+
+/** F10: cac truong trong `metrics` cua canh bao AI ma suy ra tu gia von. */
+const FINANCE_METRIC_KEYS = ["costPrice", "valueAtRisk", "stockValue", "lossValue"];
 
 function isCurrent(row: InsightRow, freshness: Freshness) {
   const metrics = row.metrics as { rateSource?: unknown } | null;

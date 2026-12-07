@@ -1,5 +1,6 @@
 import { Request, Response } from "express";
 
+import { canReadFinance } from "../../../shared/finance/finance-access";
 import { ProductUnitsService } from "../services/product-units.service";
 
 const service = new ProductUnitsService();
@@ -82,7 +83,7 @@ export class ProductUnitsController {
   async resolveBarcode(req: Request, res: Response) {
     try {
       const businessId = String(res.locals.businessId || "");
-      const result = await service.resolveBarcode(businessId, req.params.code);
+      const result = await service.resolveBarcode(businessId, req.params.code, canReadFinance(res.locals));
       return res.json(result);
     } catch (err: any) {
       return fail(res, err);

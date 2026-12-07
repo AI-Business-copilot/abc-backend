@@ -63,11 +63,13 @@ export async function allocateStock(tx: Prisma.TransactionClient, businessId: st
   }
   const today = new Date(new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10));
   const balances = await tx.inventoryBalance.findMany({
-    where: { businessId, variantId, ...(variant.template.hasLotTracking
-      // A quarantined lot item holds goods that must not be sold. The quarantine does not lower
-      // the balance, so the lot status is what keeps the goods off the shelf.
-      ? { lotItem: { is: { businessId, variantId, expirationDate: { gte: today }, status: { not: "QUARANTINED" } } } }
-      : { lotItemId: null }) }, include: { lotItem: { include: { lot: { select: { lotNumber: true } } } } },
+    where: {
+      businessId, variantId, ...(variant.template.hasLotTracking
+        // A quarantined lot item holds goods that must not be sold. The quarantine does not lower
+        // the balance, so the lot status is what keeps the goods off the shelf.
+        ? { lotItem: { is: { businessId, variantId, expirationDate: { gte: today }, status: { not: "QUARANTINED" } } } }
+        : { lotItemId: null })
+    }, include: { lotItem: { include: { lot: { select: { lotNumber: true } } } } },
   });
   balances.sort((a, b) => (a.lotItem?.expirationDate.getTime() ?? 0) - (b.lotItem?.expirationDate.getTime() ?? 0) || a.id.localeCompare(b.id));
   // A lot stops selling at its near-expiry handling mark (the SKU's, or earlier when the supplier's return window opens
@@ -83,14 +85,15 @@ export async function allocateStock(tx: Prisma.TransactionClient, businessId: st
     sellable = balances.filter((balance) => {
       const lot = balance.lotItemId ? handling.get(balance.lotItemId) : undefined;
       if (!lot || lot.stage === "BEFORE_MARK") return true;
-      if (Math.max(0, balance.quantityOnHand - balance.damagedQuantity) > 0) atMark.push({ lotNumber: numberOf.get(lot.lotItemId) ?? lot.lotItemId, markDate: lot.markDate });
+      if (balance.quantityOnHand > 0) atMark.push({ lotNumber: numberOf.get(lot.lotItemId) ?? lot.lotItemId, markDate: lot.markDate });
       return false;
     });
   }
   let remaining = requested;
   const allocations = [];
   for (const balance of sellable) {
-    const take = Math.min(remaining, Math.max(0, balance.quantityOnHand - balance.damagedQuantity));
+    // The sellable count is the usable bucket; the broken units sit in the damaged bucket.
+    const take = Math.min(remaining, Math.max(0, balance.quantityOnHand));
     if (take) allocations.push({ balance, quantity: take });
     remaining -= take;
     if (!remaining) break;
@@ -159,7 +162,7 @@ export class SalesService {
     });
   }
 
-  async list(businessId: string, query: Record<string, unknown>, customers = false) {
+  async list(businessId: string, query: Record<string, unknown>, customers = false, finance = false) {
     const f = filters(query, ["DRAFT", "COMPLETED", "CANCELLED"]);
     if (customers) {
       const where: Prisma.CustomerWhereInput = { businessId, ...(f.search ? { OR: [{ name: { contains: f.search, mode: "insensitive" } }, { phone: { contains: f.search } }] } : {}) };
@@ -173,9 +176,9 @@ export class SalesService {
     const utcRange = f.dateRange;
     const dateRange = utcRange
       ? {
-          gte: utcRange.gte ? new Date(utcRange.gte.getTime() - 7 * 3_600_000) : undefined,
-          lt: utcRange.lt ? new Date(utcRange.lt.getTime() - 7 * 3_600_000) : undefined,
-        }
+        gte: utcRange.gte ? new Date(utcRange.gte.getTime() - 7 * 3_600_000) : undefined,
+        lt: utcRange.lt ? new Date(utcRange.lt.getTime() - 7 * 3_600_000) : undefined,
+      }
       : undefined;
     // Tìm theo mã đơn, tên khách hoặc số điện thoại khách.
     const search: Prisma.OrderWhereInput = f.search ? {
@@ -257,12 +260,18 @@ export class SalesService {
           const itemsSummary = preview ? `${preview}${names.length > 2 ? ", ..." : ""} (${totalQty} SP)` : `${totalQty} SP`;
           const stats = returnStats.get(o.id);
           const { orderItems, ...listRow } = o;
-          return {
+          const row = {
             ...(compact ? listRow : { ...listRow, orderItems }),
             returnCount: stats?.count ?? 0,
             returnedAmount: stats?.amount ?? 0,
             itemsSummary,
           };
+          // F10: gia von (COGS) va bien loi nhuan chi Owner duoc xem.
+          if (!finance) {
+            delete (row as Record<string, unknown>).totalCogsAmount;
+            delete (row as Record<string, unknown>).grossProfit;
+          }
+          return row;
         }),
         pagination: pagination(f.page, f.pageSize, total),
         summary: {
@@ -282,32 +291,53 @@ export class SalesService {
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
   }
 
-  async get(businessId: string, value: string, includeLedger = true) {
+  async get(businessId: string, value: string, includeLedger = true, finance = false) {
     const id = uuid(value, "orderId");
     const read = async (tx: Prisma.TransactionClient) => {
-      const order = await tx.order.findFirst({ where: { id, businessId }, include: {
-        ...include,
-        customerReturns: {
-          where: { businessId }, orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-          include: {
-            cashier: { select: { id: true, fullName: true, email: true } },
-            orders: { select: { id: true, orderCode: true, totalNetAmount: true, createdAt: true } },
-            customerReturnItems: { include: {
-              variant: { select: { id: true, sku: true, template: { select: { name: true, unitOfMeasure: true } } } },
-              lotItem: { select: { id: true, lot: { select: { lotNumber: true } } } },
-            } },
+      const order = await tx.order.findFirst({
+        where: { id, businessId }, include: {
+          ...include,
+          customerReturns: {
+            where: { businessId }, orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+            include: {
+              cashier: { select: { id: true, fullName: true, email: true } },
+              orders: { select: { id: true, orderCode: true, totalNetAmount: true, createdAt: true } },
+              customerReturnItems: {
+                include: {
+                  variant: { select: { id: true, sku: true, template: { select: { name: true, unitOfMeasure: true } } } },
+                  lotItem: { select: { id: true, lot: { select: { lotNumber: true } } } },
+                }
+              },
+            },
           },
-        },
-        exchangeFromReturn: {
-          where: { businessId },
-          select: { id: true, returnCode: true, totalRefundAmount: true, originalOrder: { select: { id: true, orderCode: true } } },
-        },
-      } });
+          exchangeFromReturn: {
+            where: { businessId },
+            select: { id: true, returnCode: true, totalRefundAmount: true, originalOrder: { select: { id: true, orderCode: true } } },
+          },
+        }
+      });
       if (!order) throw new HttpError(404, "Order not found.");
       const inventoryLedger = includeLedger
         ? await tx.inventoryLedger.findMany({ where: { businessId, referenceDocType: "ORDER", referenceDocId: id }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] })
         : [];
-      return { ...order, inventoryLedger, customerReturns: order.customerReturns ?? [], exchangeFromReturn: order.exchangeFromReturn ?? null };
+      const result = { ...order, inventoryLedger, customerReturns: order.customerReturns ?? [], exchangeFromReturn: order.exchangeFromReturn ?? null };
+      if (finance) return result;
+      // F10: gia von dong, COGS va bien loi nhuan chi Owner duoc xem.
+      const masked: Record<string, unknown> = { ...result };
+      delete masked.totalCogsAmount;
+      delete masked.grossProfit;
+      masked.orderItems = (order.orderItems ?? []).map((item: Record<string, unknown>) => {
+        const copy = { ...item };
+        delete copy.unitCost;
+        return copy;
+      });
+      masked.inventoryLedger = inventoryLedger.map((entry: Record<string, unknown>) => {
+        const copy = { ...entry };
+        delete copy.unitCost;
+        delete copy.totalCostValue;
+        return copy;
+      });
+      return masked;
     };
     // The receipt is one joined SELECT with its own consistent snapshot. Only
     // the explicit stock audit needs an additional statement and transaction.
@@ -318,15 +348,17 @@ export class SalesService {
 
   async createCustomer(businessId: string, value: unknown) {
     const body = object(value);
-    return prisma.customer.create({ data: {
-      businessId,
-      name: requiredText(body.name, "name", 150),
-      phone: requiredText(body.phone, "phone", 20),
-      code: optionalText(body.code, "code", 50),
-      address: optionalText(body.address, "address", 255),
-      note: optionalText(body.note, "note", 1000),
-      avatarUrl: optionalText(body.avatarUrl, "avatarUrl", 1000),
-    } });
+    return prisma.customer.create({
+      data: {
+        businessId,
+        name: requiredText(body.name, "name", 150),
+        phone: requiredText(body.phone, "phone", 20),
+        code: optionalText(body.code, "code", 50),
+        address: optionalText(body.address, "address", 255),
+        note: optionalText(body.note, "note", 1000),
+        avatarUrl: optionalText(body.avatarUrl, "avatarUrl", 1000),
+      }
+    });
   }
 
   async getCustomer(businessId: string, value: string) {
@@ -367,9 +399,9 @@ export class SalesService {
     const to = date(query.to, "to");
     const createdAt = from || to
       ? {
-          ...(from ? { gte: new Date(from.getTime() - 7 * 3600_000) } : {}),
-          ...(to ? { lt: new Date(to.getTime() + 24 * 3600_000 - 7 * 3600_000) } : {}),
-        }
+        ...(from ? { gte: new Date(from.getTime() - 7 * 3600_000) } : {}),
+        ...(to ? { lt: new Date(to.getTime() + 24 * 3600_000 - 7 * 3600_000) } : {}),
+      }
       : undefined;
     const orders = await prisma.order.findMany({
       where: { businessId, customerId: id, status: "COMPLETED", createdAt },
@@ -542,15 +574,88 @@ export class SalesService {
     });
   }
 
-  async cancel(businessId: string, authUserId: string, value: string) {
+  async cancel(businessId: string, authUserId: string, value: string, options: { finance: boolean }) {
     const id = uuid(value, "orderId");
     return atomic(async tx => {
       const userId = await actor(tx, authUserId);
       const order = await tx.order.findFirst({ where: { id, businessId }, include });
       if (!order) throw new HttpError(404, "Order not found.");
-      if (order.cashierId !== userId) throw new HttpError(403, "Only the cashier can cancel this draft.");
+      if (order.status === "DRAFT") {
+        if (order.cashierId !== userId) throw new HttpError(403, "Only the cashier can cancel this draft.");
+        if (order.orderPayments.length) throw new HttpError(409, "Only an unpaid draft can be cancelled.");
+        return tx.order.update({ where: { id }, data: { status: "CANCELLED" }, include });
+      }
       if (order.status === "CANCELLED") return order;
-      if (order.status !== "DRAFT" || order.orderPayments.length) throw new HttpError(409, "Only an unpaid draft can be cancelled.");
+      // F10: huy hoa don da hoan tat chi chu cua hang duoc thuc hien. Nhan vien
+      // chi duoc huy don nhap chua thanh toan.
+      if (!options.finance) throw new HttpError(403, "Chi chu cua hang moi duoc huy hoa don da hoan tat.");
+      if (await tx.customerReturn.count({ where: { businessId, originalOrderId: id, status: { not: "CANCELLED" } } })) {
+        throw new HttpError(409, "Don da co phieu tra hang. Hay xu ly tra hang truoc khi huy don.");
+      }
+      // Tra lai ton kho: so luong quay ve ke, gia von (AVCO) giu nguyen vi ban
+      // khong lam thay doi gia von binh quan.
+      for (const item of order.orderItems) {
+        const balance = await tx.inventoryBalance.findFirst({
+          where: { businessId, variantId: item.variantId, lotItemId: item.lotItemId },
+        });
+        const quantityOnHand = (balance?.quantityOnHand ?? 0) + item.quantity;
+        if (balance) {
+          await tx.inventoryBalance.update({
+            where: { id: balance.id },
+            data: {
+              quantityOnHand,
+              outOfStockSince: quantityOnHand > 0 ? null : balance.outOfStockSince,
+              updatedAt: new Date(),
+            },
+          });
+        } else {
+          await tx.inventoryBalance.create({
+            data: { businessId, variantId: item.variantId, lotItemId: item.lotItemId, quantityOnHand: item.quantity },
+          });
+        }
+        await tx.inventoryLedger.create({
+          data: {
+            businessId,
+            variantId: item.variantId,
+            lotItemId: item.lotItemId,
+            transactionType: "STOCK_ADJUSTMENT_IN",
+            quantityChanged: item.quantity,
+            balanceAfter: quantityOnHand,
+            unitCost: item.unitCost,
+            totalCostValue: item.unitCost.mul(item.quantity),
+            referenceDocType: "ORDER_CANCEL",
+            referenceDocId: id,
+            createdBy: userId,
+          },
+        });
+      }
+      // Hoan lai tien mat cho khach tu ke hien tai.
+      const cashPayments = order.orderPayments.filter((payment) => payment.paymentMethod === "CASH");
+      if (cashPayments.length) {
+        const activeShift = await tx.cashShift.findFirst({
+          where: { businessId, userId, status: "OPEN" },
+          orderBy: { openedAt: "desc" },
+        });
+        if (!activeShift) throw new HttpError(409, "Open a cash shift owned by the current user first.");
+        for (const payment of cashPayments) {
+          await tx.cashTransaction.create({
+            data: {
+              businessId,
+              shiftId: activeShift.id,
+              transactionType: "OUT",
+              category: "ORDER_CANCEL_REFUND",
+              amount: payment.amount,
+              refDocType: "ORDER",
+              refDocId: id,
+              recipientOrPayer: order.customer?.name || "Khách lẻ",
+              notes: `Hoàn tiền hủy hóa đơn ${order.orderCode}`,
+              createdBy: userId,
+            },
+          });
+        }
+      }
+      // Tra lai luot dung khuyen mai cho don nay.
+      await tx.promotionRedemption.deleteMany({ where: { businessId, orderId: id } });
       return tx.order.update({ where: { id }, data: { status: "CANCELLED" }, include });
     });
   }

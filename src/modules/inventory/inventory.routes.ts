@@ -132,7 +132,7 @@ router.patch(
   controller.assignLotItemShelf.bind(controller),
 );
 
-// F08: the Owner hands an expired lot to one employee, who then files the scrap order. The
+// F08: the Owner hands a lot to one employee, who then files the scrap order. The
 // photos have to come from the person in front of the goods, so the Owner gives the work away
 // instead of doing it himself. A lot nobody was given can still be scrapped by any employee.
 router.patch(

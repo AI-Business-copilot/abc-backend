@@ -461,7 +461,7 @@ components:
     ScrapTask:
       type: object
       description: >
-        The task the Owner put on an expired lot: the employee who files the scrap order. A lot
+        The task the Owner put on a lot: the employee who files the scrap order. A lot
         with a task is reserved for that employee, because the evidence photos have to be taken
         by the person who stands in front of the goods.
       properties:
@@ -608,6 +608,21 @@ components:
           description: >
             The code of the lot label the staff scanned when the order was raised, like
             LI-2026-00001. Null for an order raised without a scan, which is approved without one.
+        causeCode:
+          type: string
+          nullable: true
+          enum: [EXPIRED, OLD_STOCK, DAMAGED, QUALITY_FAIL]
+        causeDetail:
+          type: string
+          nullable: true
+          description: What exactly happened to the goods. Only the damage causes carry one.
+        scrapScope:
+          type: string
+          enum: [LOT_EXPIRED, DEFECTIVE_UNITS, SELLABLE_UNITS]
+          description: >
+            What the order covers: the whole expired lot, the faulty units of a sellable lot
+            (the units that are already broken and the ones the order takes off the shelf), or the
+            good units of a sellable lot that are too old to keep.
 
     Pagination:
       type: object
@@ -1591,14 +1606,15 @@ paths:
   /inventory/lots/{lotId}/items/{itemId}/scrap-task:
     patch:
       tags: [F08 Scrap Management]
-      summary: Hand an expired lot to an employee
+      summary: Hand a lot to an employee
       description: >
         "Permission: inventory.scrap.assign (Owner only). The evidence photos of a scrap order
         have to be taken by the person who stands in front of the goods, so the Owner never files
         the order himself. Handing the lot over puts the work on one employee's desk. The task is
-        optional: a lot nobody was given can still be scrapped by any employee, as before. Only an
-        expired lot can be given over, and a lot that already has an order waiting for review is
-        left alone. The employee must be an active STAFF member of this business."
+        optional: a lot nobody was given can still be scrapped by any employee, as before. Any
+        lot that still holds goods can be given over, whatever its expiry date, and a lot that
+        already has an order waiting for review is left alone. The employee must be an active
+        STAFF member of this business."
       parameters:
         - $ref: '#/components/parameters/businessIdHeader'
         - $ref: '#/components/parameters/lotId'
@@ -1625,7 +1641,7 @@ paths:
         '400':
           description: No employee chosen, or the employee is not an active staff member
         '409':
-          description: The lot still has shelf life, or it already has an order waiting for review
+          description: The lot holds no stock, or it already has an order waiting for review
     delete:
       tags: [F08 Scrap Management]
       summary: Take the task back
@@ -1945,8 +1961,15 @@ paths:
                   description: The expired lot item to scrap.
                 causeCode:
                   type: string
-                  enum: [EXPIRED, DAMAGED_TRANSIT, QUALITY_FAIL, OLD_STOCK]
+                  enum: [EXPIRED, OLD_STOCK, DAMAGED, QUALITY_FAIL]
                   description: The cause of the loss, as the disposal dossier states it.
+                causeDetail:
+                  type: string
+                  maxLength: 500
+                  description: >
+                    What exactly happened to the goods, in the words of the staff. Required for
+                    the causes that mean physical damage (DAMAGED, QUALITY_FAIL) and ignored for
+                    the others.
                 disposalMethod:
                   type: string
                   enum: [INCINERATION, BURIAL, LANDFILL, MECHANICAL]
@@ -1955,6 +1978,16 @@ paths:
                   type: string
                   maxLength: 255
                   description: Where the goods are destroyed.
+                quantity:
+                  type: integer
+                  minimum: 1
+                  description: >
+                    How many units the order covers. Left out for an expired lot, which is always
+                    scrapped whole. A lot that is still sellable is scrapped in part: for DAMAGED
+                    and QUALITY_FAIL the order may take the units that are already broken and the
+                    units that are still on the shelf, up to the sum of the two; the units taken
+                    off the shelf wait in the held bucket and go back on the shelf when the order is
+                    rejected or cancelled. For OLD_STOCK the order takes the sellable units.
                 scannedBarcode:
                   type: string
                   description: >
@@ -2022,8 +2055,12 @@ paths:
               properties:
                 causeCode:
                   type: string
-                  enum: [EXPIRED, DAMAGED_TRANSIT, QUALITY_FAIL, OLD_STOCK]
+                  enum: [EXPIRED, OLD_STOCK, DAMAGED, QUALITY_FAIL]
                   description: The cause of the loss, as the disposal dossier states it.
+                causeDetail:
+                  type: string
+                  maxLength: 500
+                  description: What exactly happened to the goods. Required for DAMAGED and QUALITY_FAIL.
       responses:
         '200':
           description: Scrap order updated
@@ -2102,7 +2139,11 @@ paths:
               properties:
                 causeCode:
                   type: string
-                  enum: [EXPIRED, DAMAGED_TRANSIT, QUALITY_FAIL, OLD_STOCK]
+                  enum: [EXPIRED, OLD_STOCK, DAMAGED, QUALITY_FAIL]
+                causeDetail:
+                  type: string
+                  maxLength: 500
+                  description: What exactly happened to the goods. Required for DAMAGED and QUALITY_FAIL.
                 compensatedAmount:
                   type: number
                   description: The amount recovered from an insurer or a third party. Only the loss that was not compensated may be deducted.

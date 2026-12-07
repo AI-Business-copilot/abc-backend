@@ -9,7 +9,7 @@ const router = Router();
 
 router.use(requireSupabaseIdentity, requireBusinessScope);
 
-router.get("/owner", requirePermission("analytics.read"), (req, res, next) => {
+router.get("/owner", requirePermission("analytics.read"), requirePermission("finance.read"), (req, res, next) => {
   dashboardController.getOwnerDashboard(req, res).catch(next);
 });
 

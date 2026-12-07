@@ -370,7 +370,8 @@ async function main() {
       variantId: variant.id,
       scrapQty: 5,
       scrapSource: "SELLABLE_STOCK", // Xuất trừ khỏi tồn kho
-      causeCode: "DAMAGED_TRANSIT",
+      causeCode: "DAMAGED",
+      causeDetail: "Bị chuột gặm, móp vỏ",
       disposalMethod: "INCINERATION",
       disposalLocation: "Khu xử lý môi trường Quận 1",
     },
