@@ -52,7 +52,10 @@ export async function requireBusinessScope(
 
     res.locals.userId = access.user.id;
     res.locals.businessId = access.membership.businessId;
-    res.locals.businessRole = req.header("x-test-role") || access.membership.role.code;
+    // Header khai vai trò chi dung o moi truong dev/test. O production client
+    // co the tu khai "OWNER" va bypass toan bo F10, nen phai bo qua no.
+    const testRole = process.env.NODE_ENV === "production" ? undefined : req.header("x-test-role");
+    res.locals.businessRole = testRole || access.membership.role.code;
     res.locals.permissionCodes = access.permissionCodes;
     next();
   } catch (error) {

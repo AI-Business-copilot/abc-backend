@@ -12,8 +12,8 @@ const LOT_ACTIONS = [{ label: "Xem lô hàng", to: "/inventory/lots" }];
 
 interface LotRow { sku: string; name: string; lot: string; expires: string; qty: number; cost: number }
 
-async function lots(businessId: string, where: Prisma.Sql): Promise<LotRow[]> {
-  return prisma.$queryRaw<LotRow[]>`
+async function lots(businessId: string, where: Prisma.Sql, finance = true): Promise<LotRow[]> {
+  const rows = await prisma.$queryRaw<LotRow[]>`
     SELECT pv."sku", pt."name", pl."lot_number" AS "lot", (li."expiration_date")::text AS "expires",
            SUM(GREATEST(ib."quantity_on_hand" - ib."damaged_quantity", 0))::int AS "qty", pv."cost_price"::float8 AS "cost"
     FROM "inventory_balances" ib
@@ -25,6 +25,8 @@ async function lots(businessId: string, where: Prisma.Sql): Promise<LotRow[]> {
     GROUP BY pv."sku", pt."name", pl."lot_number", li."expiration_date", pv."cost_price"
     HAVING SUM(GREATEST(ib."quantity_on_hand" - ib."damaged_quantity", 0)) > 0
     ORDER BY li."expiration_date", pt."name"`;
+  // F10: gia von chi Owner duoc xem.
+  return finance ? rows : rows.map((row) => ({ ...row, cost: 0 }));
 }
 
 const within = (today: string, days: number) => Prisma.sql`li."status" IN ('HEALTHY', 'WARNING') AND li."expiration_date" >= ${today}::date AND li."expiration_date" <= ${addDays(today, days)}::date`;
@@ -35,7 +37,7 @@ const expiring: Intent = {
   questions: ["Lô nào sắp hết hạn trong {days} ngày tới?", "Hàng nào sắp hết hạn?", "Có lô hàng nào hết hạn trong {days} ngày tới không?", "Danh sách lô cần bán gấp vì sắp hết hạn", "Top {topN} lô gần hết hạn nhất"],
   keywords: ["hết hạn", "sắp hết hạn", "hạn dùng", "date", "cận date"],
   async run(ctx, slots) {
-    const rows = await lots(ctx.businessId, within(ctx.today, slots.days));
+    const rows = await lots(ctx.businessId, within(ctx.today, slots.days), ctx.finance);
     const basis = { sources: ["Lô hàng còn tồn"], period: `Hết hạn từ hôm nay đến ${fullDay(addDays(ctx.today, slots.days))}`, notes: ["Chỉ tính lô còn tồn, chưa hết hạn và đang dùng được."] };
     if (!rows.length) return { headline: `Không có lô nào còn tồn sẽ hết hạn trong ${slots.days} ngày tới.`, tone: "good", empty: true, basis, actions: LOT_ACTIONS };
     const units = rows.reduce((sum, row) => sum + row.qty, 0);
@@ -73,7 +75,7 @@ const atRiskValue: Intent = {
   questions: ["Hàng sắp hết hạn trong {days} ngày tới trị giá bao nhiêu?", "Có thể mất bao nhiêu tiền nếu hàng hết hạn không bán kịp?", "Giá trị lô sắp hết hạn là bao nhiêu?"],
   keywords: ["trị giá", "mất bao nhiêu", "thiệt hại", "giá trị hết hạn"],
   async run(ctx, slots) {
-    const rows = await lots(ctx.businessId, within(ctx.today, slots.days));
+    const rows = await lots(ctx.businessId, within(ctx.today, slots.days), ctx.finance);
     const basis = { sources: ["Lô hàng còn tồn", "Giá vốn trong danh mục sản phẩm"], period: `Hết hạn từ hôm nay đến ${fullDay(addDays(ctx.today, slots.days))}`, notes: ["Giá trị tính theo giá vốn, là mức tối đa có thể mất nếu không bán hết trước mốc xử lý và nhà cung cấp không nhận trả."] };
     if (!rows.length) return { headline: `Không có lô nào hết hạn trong ${slots.days} ngày tới.`, tone: "good", empty: true, basis, actions: LOT_ACTIONS };
     const total = rows.reduce((sum, row) => sum + row.qty * row.cost, 0);
@@ -93,7 +95,7 @@ const risk: Intent = {
   questions: ["Lô nào có nguy cơ không bán hết trước khi hết hạn?", "Hàng nào bán không kịp trước hạn dùng?", "Lô nào cần đẩy bán gấp?"],
   keywords: ["không bán hết", "bán không kịp", "đẩy bán", "nguy cơ hủy"],
   async run(ctx, slots) {
-    const { analysis, items } = await findings(ctx.businessId, { group: "expiry" }, slots.topN);
+    const { analysis, items } = await findings(ctx.businessId, { group: "expiry" }, slots.topN, ctx.finance);
     const current = items.filter((row) => row.current);
     const basis = insightBasis(analysis, "Phân tích hạn dùng và tốc độ bán");
     const actions = [{ label: "Mở Cảnh báo & ưu tiên", to: "/app/today" }, ...LOT_ACTIONS];

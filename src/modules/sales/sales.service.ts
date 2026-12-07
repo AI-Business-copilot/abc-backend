@@ -162,7 +162,7 @@ export class SalesService {
     });
   }
 
-  async list(businessId: string, query: Record<string, unknown>, customers = false) {
+  async list(businessId: string, query: Record<string, unknown>, customers = false, finance = false) {
     const f = filters(query, ["DRAFT", "COMPLETED", "CANCELLED"]);
     if (customers) {
       const where: Prisma.CustomerWhereInput = { businessId, ...(f.search ? { OR: [{ name: { contains: f.search, mode: "insensitive" } }, { phone: { contains: f.search } }] } : {}) };
@@ -260,12 +260,18 @@ export class SalesService {
           const itemsSummary = preview ? `${preview}${names.length > 2 ? ", ..." : ""} (${totalQty} SP)` : `${totalQty} SP`;
           const stats = returnStats.get(o.id);
           const { orderItems, ...listRow } = o;
-          return {
+          const row = {
             ...(compact ? listRow : { ...listRow, orderItems }),
             returnCount: stats?.count ?? 0,
             returnedAmount: stats?.amount ?? 0,
             itemsSummary,
           };
+          // F10: gia von (COGS) va bien loi nhuan chi Owner duoc xem.
+          if (!finance) {
+            delete (row as Record<string, unknown>).totalCogsAmount;
+            delete (row as Record<string, unknown>).grossProfit;
+          }
+          return row;
         }),
         pagination: pagination(f.page, f.pageSize, total),
         summary: {
@@ -285,7 +291,7 @@ export class SalesService {
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
   }
 
-  async get(businessId: string, value: string, includeLedger = true) {
+  async get(businessId: string, value: string, includeLedger = true, finance = false) {
     const id = uuid(value, "orderId");
     const read = async (tx: Prisma.TransactionClient) => {
       const order = await tx.order.findFirst({
@@ -314,7 +320,24 @@ export class SalesService {
       const inventoryLedger = includeLedger
         ? await tx.inventoryLedger.findMany({ where: { businessId, referenceDocType: "ORDER", referenceDocId: id }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] })
         : [];
-      return { ...order, inventoryLedger, customerReturns: order.customerReturns ?? [], exchangeFromReturn: order.exchangeFromReturn ?? null };
+      const result = { ...order, inventoryLedger, customerReturns: order.customerReturns ?? [], exchangeFromReturn: order.exchangeFromReturn ?? null };
+      if (finance) return result;
+      // F10: gia von dong, COGS va bien loi nhuan chi Owner duoc xem.
+      const masked: Record<string, unknown> = { ...result };
+      delete masked.totalCogsAmount;
+      delete masked.grossProfit;
+      masked.orderItems = (order.orderItems ?? []).map((item: Record<string, unknown>) => {
+        const copy = { ...item };
+        delete copy.unitCost;
+        return copy;
+      });
+      masked.inventoryLedger = inventoryLedger.map((entry: Record<string, unknown>) => {
+        const copy = { ...entry };
+        delete copy.unitCost;
+        delete copy.totalCostValue;
+        return copy;
+      });
+      return masked;
     };
     // The receipt is one joined SELECT with its own consistent snapshot. Only
     // the explicit stock audit needs an additional statement and transaction.
@@ -551,15 +574,88 @@ export class SalesService {
     });
   }
 
-  async cancel(businessId: string, authUserId: string, value: string) {
+  async cancel(businessId: string, authUserId: string, value: string, options: { finance: boolean }) {
     const id = uuid(value, "orderId");
     return atomic(async tx => {
       const userId = await actor(tx, authUserId);
       const order = await tx.order.findFirst({ where: { id, businessId }, include });
       if (!order) throw new HttpError(404, "Order not found.");
-      if (order.cashierId !== userId) throw new HttpError(403, "Only the cashier can cancel this draft.");
+      if (order.status === "DRAFT") {
+        if (order.cashierId !== userId) throw new HttpError(403, "Only the cashier can cancel this draft.");
+        if (order.orderPayments.length) throw new HttpError(409, "Only an unpaid draft can be cancelled.");
+        return tx.order.update({ where: { id }, data: { status: "CANCELLED" }, include });
+      }
       if (order.status === "CANCELLED") return order;
-      if (order.status !== "DRAFT" || order.orderPayments.length) throw new HttpError(409, "Only an unpaid draft can be cancelled.");
+      // F10: huy hoa don da hoan tat chi chu cua hang duoc thuc hien. Nhan vien
+      // chi duoc huy don nhap chua thanh toan.
+      if (!options.finance) throw new HttpError(403, "Chi chu cua hang moi duoc huy hoa don da hoan tat.");
+      if (await tx.customerReturn.count({ where: { businessId, originalOrderId: id, status: { not: "CANCELLED" } } })) {
+        throw new HttpError(409, "Don da co phieu tra hang. Hay xu ly tra hang truoc khi huy don.");
+      }
+      // Tra lai ton kho: so luong quay ve ke, gia von (AVCO) giu nguyen vi ban
+      // khong lam thay doi gia von binh quan.
+      for (const item of order.orderItems) {
+        const balance = await tx.inventoryBalance.findFirst({
+          where: { businessId, variantId: item.variantId, lotItemId: item.lotItemId },
+        });
+        const quantityOnHand = (balance?.quantityOnHand ?? 0) + item.quantity;
+        if (balance) {
+          await tx.inventoryBalance.update({
+            where: { id: balance.id },
+            data: {
+              quantityOnHand,
+              outOfStockSince: quantityOnHand > 0 ? null : balance.outOfStockSince,
+              updatedAt: new Date(),
+            },
+          });
+        } else {
+          await tx.inventoryBalance.create({
+            data: { businessId, variantId: item.variantId, lotItemId: item.lotItemId, quantityOnHand: item.quantity },
+          });
+        }
+        await tx.inventoryLedger.create({
+          data: {
+            businessId,
+            variantId: item.variantId,
+            lotItemId: item.lotItemId,
+            transactionType: "STOCK_ADJUSTMENT_IN",
+            quantityChanged: item.quantity,
+            balanceAfter: quantityOnHand,
+            unitCost: item.unitCost,
+            totalCostValue: item.unitCost.mul(item.quantity),
+            referenceDocType: "ORDER_CANCEL",
+            referenceDocId: id,
+            createdBy: userId,
+          },
+        });
+      }
+      // Hoan lai tien mat cho khach tu ke hien tai.
+      const cashPayments = order.orderPayments.filter((payment) => payment.paymentMethod === "CASH");
+      if (cashPayments.length) {
+        const activeShift = await tx.cashShift.findFirst({
+          where: { businessId, userId, status: "OPEN" },
+          orderBy: { openedAt: "desc" },
+        });
+        if (!activeShift) throw new HttpError(409, "Open a cash shift owned by the current user first.");
+        for (const payment of cashPayments) {
+          await tx.cashTransaction.create({
+            data: {
+              businessId,
+              shiftId: activeShift.id,
+              transactionType: "OUT",
+              category: "ORDER_CANCEL_REFUND",
+              amount: payment.amount,
+              refDocType: "ORDER",
+              refDocId: id,
+              recipientOrPayer: order.customer?.name || "Khách lẻ",
+              notes: `Hoàn tiền hủy hóa đơn ${order.orderCode}`,
+              createdBy: userId,
+            },
+          });
+        }
+      }
+      // Tra lai luot dung khuyen mai cho don nay.
+      await tx.promotionRedemption.deleteMany({ where: { businessId, orderId: id } });
       return tx.order.update({ where: { id }, data: { status: "CANCELLED" }, include });
     });
   }

@@ -14,7 +14,7 @@ const item: Intent = {
   keywords: ["còn bao nhiêu", "tồn", "tồn kho", "sắp hết", "đủ bán"],
   async run(ctx, slots) {
     const target = await variantName(ctx.businessId, slots.item!);
-    const [rows, sold, incoming] = await Promise.all([stockRows(ctx.businessId, ctx.today, target.id), soldByVariant(ctx.businessId, ctx.today), incomingByVariant(ctx.businessId)]);
+    const [rows, sold, incoming] = await Promise.all([stockRows(ctx.businessId, ctx.today, target.id, ctx.finance), soldByVariant(ctx.businessId, ctx.today), incomingByVariant(ctx.businessId)]);
     const row = rows[0];
     const qty = row?.qty ?? 0;
     const units = sold.get(target.id) ?? 0;
@@ -49,7 +49,7 @@ function insightIntent(spec: { id: string; title: string; questions: string[]; k
   return {
     id: spec.id, group: "inventory", title: spec.title, questions: spec.questions, keywords: spec.keywords, permissions: ["analytics.read"], slots: [topNSpec],
     async run(ctx, slots) {
-      const { analysis, items } = await findings(ctx.businessId, spec.query, slots.topN);
+      const { analysis, items } = await findings(ctx.businessId, spec.query, slots.topN, ctx.finance);
       const current = items.filter((row) => row.current);
       const basis = insightBasis(analysis, INSIGHT_SOURCE);
       const actions = [link("/app/today", "Mở Cảnh báo & ưu tiên")];
@@ -98,7 +98,7 @@ const outOfStock: Intent = {
   questions: ["Mã nào đang hết hàng?", "Hiện có những mặt hàng nào hết hàng?", "Hàng nào đã hết mà vẫn bán chạy?", "Danh sách hàng hết kho"],
   keywords: ["hết hàng", "đã hết", "hết kho", "không còn"],
   async run(ctx, slots) {
-    const [rows, sold] = await Promise.all([stockRows(ctx.businessId, ctx.today), soldByVariant(ctx.businessId, ctx.today, 60)]);
+    const [rows, sold] = await Promise.all([stockRows(ctx.businessId, ctx.today, undefined, ctx.finance), soldByVariant(ctx.businessId, ctx.today, 60)]);
     const gone = rows.filter((row) => row.qty === 0 && (sold.get(row.id) ?? 0) > 0).sort((a, b) => (sold.get(b.id) ?? 0) - (sold.get(a.id) ?? 0));
     const basis = { sources: ["Tồn kho hiện tại", "Đơn hàng hoàn tất 60 ngày qua"], notes: ["Chỉ liệt kê mã đang hoạt động, hết hàng có thể bán và đã bán được trong 60 ngày qua."] };
     if (!gone.length) return { headline: "Hiện không có mã hàng nào đang hết mà vẫn có người mua gần đây.", tone: "good", empty: true, basis, actions: [] };
@@ -115,7 +115,7 @@ const value: Intent = {
   questions: ["Giá trị tồn kho hiện tại là bao nhiêu?", "Kho đang giữ bao nhiêu tiền hàng?", "Vốn nằm trong kho là bao nhiêu?", "Giá trị tồn kho theo nhóm hàng"],
   keywords: ["giá trị tồn", "vốn", "tiền hàng", "tổng tồn"],
   async run(ctx, slots) {
-    const rows = await stockRows(ctx.businessId, ctx.today);
+    const rows = await stockRows(ctx.businessId, ctx.today, undefined, ctx.finance);
     const total = rows.reduce((sum, row) => sum + row.qty * row.cost, 0);
     const units = rows.reduce((sum, row) => sum + row.qty, 0);
     const groups = new Map<string, { units: number; value: number }>();
@@ -143,7 +143,7 @@ const topValue: Intent = {
   questions: ["Mã nào đang giữ nhiều vốn nhất trong kho?", "Top {topN} mã hàng có giá trị tồn cao nhất", "Hàng nào chiếm nhiều tiền vốn nhất?"],
   keywords: ["nhiều vốn", "giá trị cao", "chiếm vốn"],
   async run(ctx, slots) {
-    const [rows, sold] = await Promise.all([stockRows(ctx.businessId, ctx.today), soldByVariant(ctx.businessId, ctx.today)]);
+    const [rows, sold] = await Promise.all([stockRows(ctx.businessId, ctx.today, undefined, ctx.finance), soldByVariant(ctx.businessId, ctx.today)]);
     const total = rows.reduce((sum, row) => sum + row.qty * row.cost, 0);
     const top = rows.filter((row) => row.qty > 0 && row.cost > 0).sort((a, b) => b.qty * b.cost - a.qty * a.cost);
     const basis = { sources: ["Tồn kho hiện tại", "Giá vốn trong danh mục sản phẩm"], notes: ["Giá trị = số lượng có thể bán × giá vốn hiện tại."] };

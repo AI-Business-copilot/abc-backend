@@ -51,7 +51,7 @@ export async function ask(businessId: string, permissions: string[], intentId: u
   const today = vietnamToday();
   const slots = resolveSlots(intent, raw, today);
   const name = slots.item ? (await variantName(businessId, slots.item)).label : undefined;
-  const draft = await intent.run({ businessId, today }, slots);
+  const draft = await intent.run({ businessId, today, finance: permissions.includes("finance.read") }, slots);
   const answer: Answer = {
     version: 2, intent: intent.id, title: intent.title, ...draft,
     basis: { sources: draft.basis.sources, period: draft.basis.period, asOf: new Date().toISOString(), notes: draft.basis.notes ?? [] },

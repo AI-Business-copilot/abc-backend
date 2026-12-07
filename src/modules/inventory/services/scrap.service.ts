@@ -498,6 +498,7 @@ export class ScrapService {
       skip?: number;
       take?: number;
     },
+    finance = false,
   ) {
     const take = filters?.take || 20;
     const skip = filters?.skip || 0;
@@ -526,11 +527,23 @@ export class ScrapService {
       prisma.scrapOrder.count({ where }),
     ]);
 
-    return { orders: orders.map(formatScrapOrder), total };
+    return {
+      orders: orders.map((order) => {
+        const formatted = formatScrapOrder(order) as Record<string, unknown>;
+        if (finance) return formatted;
+        // F10: gia von va gia tri ton that chi Owner duoc xem.
+        const masked = { ...formatted };
+        delete masked.unitCost;
+        delete masked.totalLossValue;
+        delete masked.compensatedAmount;
+        delete masked.provisionAmount;
+        return masked;
+      }),
+      total,
+    };
   }
-
   /** One order with its non-deleted photos as 5-minute signed links, so the Owner can review it. */
-  async getScrapOrder(businessId: string, scrapOrderId: string) {
+  async getScrapOrder(businessId: string, scrapOrderId: string, finance = false) {
     assertUuid(scrapOrderId, "Scrap order");
     const order = await prisma.scrapOrder.findFirst({
       where: { id: scrapOrderId, businessId },
@@ -540,7 +553,15 @@ export class ScrapService {
       throw new HttpError(404, "Scrap order not found");
     }
     const images: ScrapImageDto[] = await imageService.listImagesForOrder(businessId, scrapOrderId);
-    return formatScrapOrder({ ...order, images });
+    const formatted = formatScrapOrder({ ...order, images }) as Record<string, unknown>;
+    if (finance) return formatted;
+    // F10: gia von va gia tri ton that chi Owner duoc xem.
+    const masked = { ...formatted };
+    delete masked.unitCost;
+    delete masked.totalLossValue;
+    delete masked.compensatedAmount;
+    delete masked.provisionAmount;
+    return masked;
   }
 
   /** Only the STAFF member who created the order, and only while it is PENDING. */
@@ -1101,7 +1122,7 @@ export class ScrapService {
    * The dossier as the tax rules ask for it: the six steps of the disposal procedure, the bảng kê
    * xuất nhập tồn built from the ledger, and the amounts that decide what may be deducted.
    */
-  async generateDossierReport(businessId: string, scrapOrderId: string) {
+  async generateDossierReport(businessId: string, scrapOrderId: string, finance = false) {
     assertUuid(scrapOrderId, "Scrap order");
 
     const order = await prisma.scrapOrder.findFirst({
@@ -1173,8 +1194,8 @@ export class ScrapService {
         lotNumber: order.lotItem?.lot.lotNumber ?? null,
         expiryDate: order.lotItem?.expirationDate ? order.lotItem.expirationDate.toISOString() : null,
         quantity: order.scrapQty,
-        unitCost: Number(order.unitCost),
-        totalValue: totalLossValue,
+        // F10: gia von chi Owner duoc xem.
+        ...(finance ? { unitCost: Number(order.unitCost), totalValue: totalLossValue } : {}),
         // The condition of the goods, not the cause of the loss: the cause is stated once, in step 3.
         // An order that covers the broken units of a sellable lot is about faulty goods, whatever
         // the status of the lot itself is.
@@ -1203,17 +1224,23 @@ export class ScrapService {
           date: entry.createdAt ? entry.createdAt.toISOString() : "",
           transactionType: entry.transactionType,
           quantity: entry.quantityChanged,
-          unitCost: Number(entry.unitCost),
-          totalValue: Number(entry.totalCostValue),
+          ...(finance
+            ? { unitCost: Number(entry.unitCost), totalValue: Number(entry.totalCostValue) }
+            : {}),
           note: `${entry.referenceDocType}:${entry.referenceDocId}`,
         })),
       },
       tax_fields: {
         businessTaxCode: order.business?.taxCode ?? null,
-        totalLossValue,
-        compensatedAmount,
-        provisionAmount,
-        deductibleLoss,
+        // F10: so lieu ton tai chinh chi Owner duoc xem.
+        ...(finance
+          ? {
+              totalLossValue,
+              compensatedAmount,
+              provisionAmount,
+              deductibleLoss,
+            }
+          : {}),
         taxLegislation: TAX_LEGISLATION,
       },
     };

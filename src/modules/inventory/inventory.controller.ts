@@ -1,5 +1,6 @@
 import type { Request, Response } from "express";
 
+import { canReadFinance } from "../../shared/finance/finance-access";
 import { inventoryService, auditService } from "./inventory.service";
 import { LotService } from "./services/lot.service";
 import { ScrapService } from "./services/scrap.service";
@@ -34,13 +35,17 @@ export class InventoryController {
   async listSheets(req: Request, res: Response) {
     try {
       const businessId = String(res.locals.businessId || "");
-      const result = await inventoryService.listSheets(businessId, {
-        search: String(req.query.search || ""),
-        status: String(req.query.status || ""),
-        month: String(req.query.month || ""),
-        page: Number(req.query.page) || 1,
-        pageSize: Number(req.query.pageSize) || 5,
-      });
+      const result = await inventoryService.listSheets(
+        businessId,
+        {
+          search: String(req.query.search || ""),
+          status: String(req.query.status || ""),
+          month: String(req.query.month || ""),
+          page: Number(req.query.page) || 1,
+          pageSize: Number(req.query.pageSize) || 5,
+        },
+        canReadFinance(res.locals),
+      );
       return res.json(result);
     } catch (err: any) {
       return fail(res, err);
@@ -52,7 +57,13 @@ export class InventoryController {
       const businessId = String(res.locals.businessId || "");
       const limit = Math.min(500, Math.max(1, Number(req.query.limit) || 3));
       const offset = Math.max(0, Number(req.query.offset) || 0);
-      const result = await inventoryService.getSheet(businessId, String(req.params.id), limit, offset);
+      const result = await inventoryService.getSheet(
+        businessId,
+        String(req.params.id),
+        limit,
+        offset,
+        canReadFinance(res.locals),
+      );
       return res.json(result);
     } catch (err: any) {
       return fail(res, err);
@@ -112,7 +123,7 @@ export class InventoryController {
   async createSheet(req: Request, res: Response) {
     try {
       const businessId = String(res.locals.businessId || "");
-      const result = await inventoryService.createSheet(businessId, authUserId(req), req.body ?? {});
+      const result = await inventoryService.createSheet(businessId, authUserId(req), req.body ?? {}, canReadFinance(res.locals));
       return res.status(201).json(result);
     } catch (err: any) {
       return fail(res, err);
@@ -127,6 +138,7 @@ export class InventoryController {
         authUserId(req),
         String(req.params.id),
         req.body ?? {},
+        canReadFinance(res.locals),
       );
       return res.json(result);
     } catch (err: any) {
@@ -137,7 +149,7 @@ export class InventoryController {
   async applySheet(req: Request, res: Response) {
     try {
       const businessId = String(res.locals.businessId || "");
-      const result = await inventoryService.applySheet(businessId, authUserId(req), String(req.params.id));
+      const result = await inventoryService.applySheet(businessId, authUserId(req), String(req.params.id), canReadFinance(res.locals));
       return res.json(result);
     } catch (err: any) {
       return fail(res, err);
@@ -157,13 +169,17 @@ export class InventoryController {
   async variants(req: Request, res: Response) {
     try {
       const businessId = String(res.locals.businessId || "");
-      const result = await inventoryService.searchVariants(businessId, {
-        search: String(req.query.search || ""),
-        categoryId: String(req.query.categoryId || ""),
-        limit: Number(req.query.limit) || 20,
-        includeCategories: req.query.includeCategories !== "false",
-        pricedOnly: req.query.pricedOnly === "true",
-      });
+      const result = await inventoryService.searchVariants(
+        businessId,
+        {
+          search: String(req.query.search || ""),
+          categoryId: String(req.query.categoryId || ""),
+          limit: Number(req.query.limit) || 20,
+          includeCategories: req.query.includeCategories !== "false",
+          pricedOnly: req.query.pricedOnly === "true",
+        },
+        canReadFinance(res.locals),
+      );
       return res.json(result);
     } catch (err: any) {
       return fail(res, err);
@@ -194,14 +210,18 @@ export class InventoryController {
   async ledger(req: Request, res: Response) {
     try {
       const businessId = String(res.locals.businessId || "");
-      const result = await inventoryService.ledger(businessId, {
-        search: String(req.query.search || ""),
-        type: String(req.query.type || ""),
-        from: String(req.query.from || ""),
-        to: String(req.query.to || ""),
-        page: Number(req.query.page) || 1,
-        pageSize: Number(req.query.pageSize) || 20,
-      });
+      const result = await inventoryService.ledger(
+        businessId,
+        {
+          search: String(req.query.search || ""),
+          type: String(req.query.type || ""),
+          from: String(req.query.from || ""),
+          to: String(req.query.to || ""),
+          page: Number(req.query.page) || 1,
+          pageSize: Number(req.query.pageSize) || 20,
+        },
+        canReadFinance(res.locals),
+      );
       return res.json(result);
     } catch (err: any) {
       return fail(res, err);
@@ -805,7 +825,7 @@ export class InventoryController {
         endDate: req.query.endDate ? new Date(String(req.query.endDate)) : undefined,
         skip: Math.max(0, Number(req.query.skip) || 0),
         take: Math.min(100, Math.max(1, Number(req.query.take) || 20)),
-      });
+      }, canReadFinance(res.locals));
       return res.json(result);
     } catch (err: any) {
       return fail(res, err);
@@ -815,7 +835,7 @@ export class InventoryController {
   async getScrapOrder(req: Request, res: Response) {
     try {
       const businessId = String(res.locals.businessId || "");
-      const result = await scrapService.getScrapOrder(businessId, String(req.params.id));
+      const result = await scrapService.getScrapOrder(businessId, String(req.params.id), canReadFinance(res.locals));
       return res.json(result);
     } catch (err: any) {
       return fail(res, err);
@@ -939,7 +959,7 @@ export class InventoryController {
   async getScrapDossierReport(req: Request, res: Response) {
     try {
       const businessId = String(res.locals.businessId || "");
-      return res.json(await scrapService.generateDossierReport(businessId, String(req.params.id)));
+      return res.json(await scrapService.generateDossierReport(businessId, String(req.params.id), canReadFinance(res.locals)));
     } catch (err: any) {
       return fail(res, err);
     }

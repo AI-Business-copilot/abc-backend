@@ -4,6 +4,7 @@ import { requireBusinessScope } from "../../shared/auth/business-scope.middlewar
 import { requirePermission } from "../../shared/auth/require-permission.middleware";
 import { requireSupabaseIdentity } from "../../shared/auth/supabase-auth.middleware";
 import { HttpError } from "../../shared/http/http-error";
+import { canReadFinance } from "../../shared/finance/finance-access";
 import { aiInsightsService } from "./ai-insights.service";
 import { alertHides } from "./alert-hides";
 import { createPlan, deletePlan, saveInsightSettings, settingsScreen, updatePlan } from "./settings-store";
@@ -18,7 +19,7 @@ router.use(requireSupabaseIdentity, requireBusinessScope);
 const businessId = (locals: Record<string, unknown>) => String(locals.businessId);
 
 router.get("/summary", requirePermission("analytics.read"), async (_req, res) => {
-  res.json(await aiInsightsService.summary(businessId(res.locals)));
+  res.json(await aiInsightsService.summary(businessId(res.locals), canReadFinance(res.locals)));
 });
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -136,7 +137,7 @@ router.get("/forecasts/:variantId/stock-projection", requirePermission("analytic
 });
 
 router.get("/", requirePermission("analytics.read"), async (req, res) => {
-  res.json(await aiInsightsService.list(businessId(res.locals), req.query));
+  res.json(await aiInsightsService.list(businessId(res.locals), req.query, canReadFinance(res.locals)));
 });
 
 router.get("/:id/sales-history", requirePermission("analytics.read"), async (req, res) => {
@@ -148,7 +149,7 @@ router.get("/:id/stock-projection", requirePermission("analytics.read"), async (
 });
 
 router.get("/:id", requirePermission("analytics.read"), async (req, res) => {
-  res.json(await aiInsightsService.get(businessId(res.locals), String(req.params.id)));
+  res.json(await aiInsightsService.get(businessId(res.locals), String(req.params.id), canReadFinance(res.locals)));
 });
 
 // The owner hides an alert for a number of days (at most 28); it keeps updating and only moves to the end of the list.

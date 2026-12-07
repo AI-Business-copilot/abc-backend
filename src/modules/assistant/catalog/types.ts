@@ -31,7 +31,8 @@ export interface Slots {
   days: number;
 }
 
-export interface Ctx { businessId: string; today: string }
+export interface Ctx { businessId: string; today: string; /** F10: co quyen doc so lieu tai chinh hay khong. */
+  finance: boolean }
 
 export type ColumnKind = "text" | "money" | "number" | "percent" | "date" | "change";
 export interface Column { key: string; label: string; kind?: ColumnKind }

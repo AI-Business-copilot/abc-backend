@@ -45,7 +45,7 @@ router.use(requireBusinessScope);
 router.get("/list", requirePermission("products.read"), listCtrl.list.bind(listCtrl));
 
 // P2: xuat/nhap Excel san pham, bien the va don vi quy doi.
-router.get("/excel/export", requirePermission("products.read"), excelCtrl.export.bind(excelCtrl));
+router.get("/excel/export", requirePermission("products.read"), requirePermission("finance.read"), excelCtrl.export.bind(excelCtrl));
 router.post("/excel/import/preview", requirePermission("products.manage"), workbook, excelCtrl.preview.bind(excelCtrl));
 router.post("/excel/import/confirm", requirePermission("products.manage"), workbook, excelCtrl.confirm.bind(excelCtrl));
 // P3: xuat/nhap danh sách kệ/gán vị trí

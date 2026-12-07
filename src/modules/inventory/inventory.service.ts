@@ -321,7 +321,7 @@ async function cleanupOrphanLotItems(tx: Prisma.TransactionClient, lotItemIds: s
 }
 
 class InventoryService {
-  private async sheetRows(businessId: string, sheetId: string, limit: number, offset: number) {
+  private async sheetRows(businessId: string, sheetId: string, limit: number, offset: number, finance: boolean) {
     const sheet = await prisma.openingStockSheet.findFirst({
       where: { id: sheetId, businessId },
       include: {
@@ -359,7 +359,9 @@ class InventoryService {
       totals: {
         itemCount: totals._count._all,
         quantity: totals._sum.quantity ?? 0,
-        value: Math.round(totalValue * 100) / 100,
+        // F10: tong gia tri phieu chi Owner duoc xem; dong gia nhap van giu lai
+        // vi do la gia mua nhan vien tu go.
+        ...(finance ? { value: Math.round(totalValue * 100) / 100 } : {}),
       },
       items: pairItems.map(({ item, onHand }) => {
         const hasLotTracking = Boolean(item.variant?.template?.hasLotTracking);
@@ -382,7 +384,7 @@ class InventoryService {
           expirationDate: hasLotTracking && !isExp2099 ? item.lotItem?.expirationDate ?? null : null,
           quantity: item.quantity,
           unitCost: num(item.unitCost),
-          lineTotal: num(item.unitCost) * item.quantity,
+          ...(finance ? { lineTotal: num(item.unitCost) * item.quantity } : {}),
           onHand,
           stockStatus: sheet.status === "APPLIED" ? "recorded" : "pending",
         };
@@ -393,6 +395,7 @@ class InventoryService {
   async listSheets(
     businessId: string,
     params: { search?: string; status?: string; month?: string; page?: number; pageSize?: number },
+    finance = false,
   ) {
     const page = Math.max(1, Number(params.page) || 1);
     const pageSize = Math.min(50, Math.max(1, Number(params.pageSize) || 5));
@@ -453,7 +456,8 @@ class InventoryService {
         draftSheets: statusMap.get("DRAFT") ?? 0,
         loadedSkuCount: loaded[0]?.count ?? 0,
         totalSkuCount: totalSku,
-        totalOpeningValue: num(appliedValue[0]?.amount),
+        // F10: quy mo von nap ton chi Owner duoc xem.
+        ...(finance ? { totalOpeningValue: num(appliedValue[0]?.amount) } : {}),
       },
       items: rows.map((row) => ({
         id: row.id,
@@ -465,9 +469,13 @@ class InventoryService {
         appliedAt: row.appliedAt,
         itemCount: row.openingStockItems.length,
         totalQty: row.openingStockItems.reduce((sum, item) => sum + item.quantity, 0),
-        totalValue: Math.round(
-          row.openingStockItems.reduce((sum, item) => sum + item.quantity * num(item.unitCost), 0),
-        ),
+        ...(finance
+          ? {
+              totalValue: Math.round(
+                row.openingStockItems.reduce((sum, item) => sum + item.quantity * num(item.unitCost), 0),
+              ),
+            }
+          : {}),
       })),
       pagination: {
         page,
@@ -478,15 +486,15 @@ class InventoryService {
     };
   }
 
-  async getSheet(businessId: string, sheetId: string, limit: number, offset: number) {
-    return this.sheetRows(businessId, sheetId, limit, offset);
+  async getSheet(businessId: string, sheetId: string, limit: number, offset: number, finance = false) {
+    return this.sheetRows(businessId, sheetId, limit, offset, finance);
   }
 
   async getNextCode(businessId: string) {
     return { code: await nextSheetCode(businessId) };
   }
 
-  async createSheet(businessId: string, authUserId: string, body: OpeningSheetBody) {
+  async createSheet(businessId: string, authUserId: string, body: OpeningSheetBody, finance = false) {
     const user = await resolveUser(authUserId);
     const items = normalizeItems(body);
     assertNoDuplicates(items);
@@ -512,7 +520,7 @@ class InventoryService {
       return created;
     }, { timeout: 60000 });
 
-    return this.sheetRows(businessId, sheet.id, 500, 0);
+    return this.sheetRows(businessId, sheet.id, 500, 0, finance);
   }
 
   async updateSheet(
@@ -520,6 +528,7 @@ class InventoryService {
     authUserId: string,
     sheetId: string,
     body: OpeningSheetBody,
+    finance = false,
   ) {
     const user = await resolveUser(authUserId);
     const items = normalizeItems(body);
@@ -549,10 +558,10 @@ class InventoryService {
       );
     }, { timeout: 30000 });
 
-    return this.sheetRows(businessId, sheetId, 500, 0);
+    return this.sheetRows(businessId, sheetId, 500, 0, finance);
   }
 
-  async applySheet(businessId: string, authUserId: string, sheetId: string) {
+  async applySheet(businessId: string, authUserId: string, sheetId: string, finance = false) {
     const user = await resolveUser(authUserId);
     await prisma.$transaction(async (tx) => {
       await tx.$queryRaw`
@@ -562,7 +571,7 @@ class InventoryService {
       `;
       await this.applyWithin(tx, businessId, user.id, sheetId);
     }, { timeout: 60000 });
-    return this.sheetRows(businessId, sheetId, 500, 0);
+    return this.sheetRows(businessId, sheetId, 500, 0, finance);
   }
 
   private async applyWithin(
@@ -661,6 +670,7 @@ class InventoryService {
   async searchVariants(
     businessId: string,
     params: { search?: string; categoryId?: string; limit?: number; includeCategories?: boolean; pricedOnly?: boolean },
+    finance = false,
   ) {
     const search = String(params.search ?? "").trim();
     const categoryId = String(params.categoryId ?? "").trim();
@@ -691,7 +701,7 @@ class InventoryService {
       ...(categoryIds.length > 0 ? { template: { categoryId: { in: categoryIds } } } : {}),
     };
 
-    const [rows, total, categories] = await Promise.all([
+    const [rows, total, lastCosts, categories] = await Promise.all([
       prisma.productVariant.findMany({
         where,
         include: {
@@ -729,6 +739,18 @@ class InventoryService {
         take: limit,
       }),
       prisma.productVariant.count({ where }),
+      // F10: gia mua gan nhat cua SKU, dung de prefill phieu nap ton cho nhan vien
+      // (khong phai AVCO, va khong lo gia von cua cua hang).
+      prisma.$queryRaw<{ variantId: string; lastCost: number }[]>`
+        select distinct on (i."variant_id")
+               i."variant_id" as "variantId",
+               i."actual_cost"::float8 as "lastCost"
+          from purchase_receipt_items i
+          join purchase_receipts r on r."id" = i."receipt_id"
+         where r."business_id" = ${businessId}::uuid
+           and r."status" = 'RECEIVED'
+         order by i."variant_id", r."received_at" desc, i."id" desc
+      `,
       params.includeCategories === false ? Promise.resolve([]) : prisma.$queryRaw<{ id: string; name: string; count: number }[]>`
         select c.id, c.name, count(distinct v.id)::int as count
           from categories c
@@ -741,6 +763,8 @@ class InventoryService {
          order by c.name
       `,
     ]);
+
+    const lastCostByVariant = new Map(lastCosts.map((row) => [row.variantId, row.lastCost]));
 
     return {
       total,
@@ -777,7 +801,10 @@ class InventoryService {
           hasLotTracking: Boolean(row.template?.hasLotTracking),
           categoryId: row.template?.category?.id ?? null,
           categoryName: row.template?.category?.name ?? null,
-          costPrice: num(row.costPrice),
+          // F10: gia von (AVCO) chi Owner duoc xem.
+          ...(finance ? { costPrice: num(row.costPrice) } : {}),
+          // Gia mua lan nhap gan nhat: dung de prefill phieu nap ton cho nhan vien.
+          lastReceivedCost: lastCostByVariant.get(row.id) ?? null,
           basePrice: num(row.basePrice),
           onHand,
           units,
@@ -852,7 +879,7 @@ class InventoryService {
     };
   }
 
-  async ledger(businessId: string, params: LedgerQuery) {
+  async ledger(businessId: string, params: LedgerQuery, finance = false) {
     const page = Math.max(1, Number(params.page) || 1);
     const pageSize = Math.min(100, Math.max(1, Number(params.pageSize) || 20));
     const search = String(params.search ?? "").trim();
@@ -981,8 +1008,10 @@ class InventoryService {
           typeLabel: LEDGER_LABELS[row.transaction_type] ?? row.transaction_type,
           quantityChanged: row.quantity_changed,
           balanceAfter: row.balance_after,
-          unitCost: num(row.unit_cost),
-          totalCostValue: num(row.total_cost_value),
+          // F10: gia von va gia tri von chi Owner duoc xem.
+          ...(finance
+            ? { unitCost: num(row.unit_cost), totalCostValue: num(row.total_cost_value) }
+            : {}),
           createdByName: row.created_by_name || "Hệ thống",
           variantId: row.variant_id,
           sku: row.sku,
