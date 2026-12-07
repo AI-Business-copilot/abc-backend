@@ -52,11 +52,15 @@ export function resolveSlots(intent: Intent, raw: Raw, today: string): Slots {
   const slots: Slots = { topN: 5, horizon: 7, metric: "netRevenue", discount: 10, days: 30 };
   for (const spec of intent.slots) {
     const value = raw[spec.key];
-    if (spec.key === "period") slots.period = resolvePeriod(value ?? spec.default ?? "last_7_days", raw, today);
+    if (spec.key === "period") {
+      const preset = value ?? spec.default ?? "last_7_days";
+      if (!periodAllowed(spec, preset)) throw new HttpError(400, "Kỳ này không áp dụng cho câu hỏi đã chọn.");
+      slots.period = resolvePeriod(preset, raw, today);
+    }
     else if (spec.key === "item") {
       if (typeof value !== "string" || !UUID.test(value)) throw new HttpError(400, "Hãy chọn một mã hàng.");
       slots.item = value;
-    } else if (spec.key === "topN") slots.topN = choice(value, [3, 5, 10, 20], Number(spec.default ?? 5), "Số dòng");
+    } else if (spec.key === "topN") slots.topN = choice(value, [3, 5, 10, 20], Number(spec.default ?? 5), "Số dòng xếp hạng");
     else if (spec.key === "horizon") slots.horizon = choice(value, [7, 14, 28] as const, Number(spec.default ?? 7) as 7 | 14 | 28, "Số ngày dự báo");
     else if (spec.key === "metric") slots.metric = choice(value, ["netRevenue", "grossProfit", "unitsSold"] as const, (spec.default ?? "netRevenue") as Slots["metric"], "Chỉ số");
     else if (spec.key === "days") slots.days = choice(value, spec.options?.map((option) => Number(option.value)) ?? [7, 14, 30, 60], Number(spec.default ?? 30), "Số ngày");
@@ -83,8 +87,18 @@ export function fillQuestion(template: string, intent: Intent, slots: Slots, ite
     .replace(/\s+/g, " ").replace(/\s+([?,.])/g, "$1").trim().replace(/^./u, (first) => first.toLocaleUpperCase("vi"));
 }
 
-export const periodSpec = (label = "Kỳ", fallback = "last_7_days"): SlotSpec => ({ key: "period", label, default: fallback, options: PERIOD_OPTIONS });
-export const topNSpec: SlotSpec = { key: "topN", label: "Số dòng", default: "5", options: [3, 5, 10, 20].map((n) => ({ value: String(n), label: `Top ${n}` })) };
+/** The period input; `only` narrows the choices to the periods that make sense for the question (a custom range is always allowed). */
+export const periodSpec = (label = "Kỳ", fallback = "last_7_days", only?: string[]): SlotSpec => ({
+  key: "period", label, default: fallback, options: only ? PERIOD_OPTIONS.filter((option) => only.includes(option.value)) : PERIOD_OPTIONS,
+});
+/** Whether a period preset is offered by the question (a custom range always is). */
+export const periodAllowed = (spec: SlotSpec | undefined, preset: unknown) => preset === "custom" || Boolean(spec?.options?.some((option) => option.value === preset));
+/** How many of a ranking to show ("Top 5 sản phẩm"); only questions that rank things take it. */
+export const rankSpec = (noun = "sản phẩm"): SlotSpec => ({ key: "topN", label: "Xếp hạng", default: "5", options: [3, 5, 10, 20].map((n) => ({ value: String(n), label: `Top ${n} ${noun}` })) });
+/** Lists of things to act on show this many rows, most urgent first, with the total and a link to the full list. */
+export const LIST_ROWS = 10;
+/** Wages and most running costs are paid monthly, so a real profit over a few days would mislead. */
+export const REAL_PROFIT_PERIODS = ["last_30_days", "this_month", "last_month"];
 export const horizonSpec: SlotSpec = { key: "horizon", label: "Dự báo cho", default: "7", options: [7, 14, 28].map((n) => ({ value: String(n), label: `${n} ngày tới` })) };
 export const itemSpec: SlotSpec = { key: "item", label: "Mã hàng", required: true };
 export const metricSpec: SlotSpec = { key: "metric", label: "Theo", default: "netRevenue", options: [

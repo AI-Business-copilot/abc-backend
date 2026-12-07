@@ -1,4 +1,5 @@
 import { Prisma } from "@prisma/client";
+import { sqlNow } from "../../../shared/dates/demo-clock";
 import { prisma } from "../../../shared/infrastructure/database/prisma.client";
 import { loadExpiryOverrides } from "../sku-expiry-thresholds";
 import { loadLotHandling, type LotHandling } from "../../inventory/services/lot-handling";
@@ -34,7 +35,7 @@ export function daysBetween(from: string, to: string): number {
 
 export async function businessToday(): Promise<string> {
   const rows = await prisma.$queryRaw<Array<{ today: string }>>`
-    SELECT ((NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)::text AS "today"
+    SELECT ((${sqlNow()} AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)::text AS "today"
   `;
   return rows[0].today;
 }
@@ -173,7 +174,7 @@ export async function buildSnapshot(businessId: string, today: string, options: 
                WHERE ib."lot_item_id" IS NULL
                   OR (li."status" IN ('HEALTHY', 'WARNING') AND li."expiration_date" > ${today}::date)
              ), 0)::int AS "qty",
-             COALESCE(BOOL_OR(ib."out_of_stock_since" >= NOW() - INTERVAL '30 days'), FALSE) AS "recentStockout"
+             COALESCE(BOOL_OR(ib."out_of_stock_since" >= ${sqlNow()} - INTERVAL '30 days'), FALSE) AS "recentStockout"
       FROM "inventory_balances" ib
       LEFT JOIN "product_lot_items" li ON li."id" = ib."lot_item_id"
       WHERE ib."business_id" = ${businessId}::uuid ${only('ib."variant_id"')}
@@ -279,7 +280,7 @@ export async function buildSnapshot(businessId: string, today: string, options: 
       FROM "purchase_receipt_items" pri
       JOIN "purchase_receipts" pr ON pr."id" = pri."receipt_id" AND pr."status" = 'RECEIVED'
       JOIN "purchase_orders" po ON po."id" = pr."po_id"
-      WHERE pr."business_id" = ${businessId}::uuid AND pr."received_at" >= NOW() - INTERVAL '180 days'
+      WHERE pr."business_id" = ${businessId}::uuid AND pr."received_at" >= ${sqlNow()} - INTERVAL '180 days'
         ${only('pri."variant_id"')}
       GROUP BY pri."variant_id", po."supplier_id"
     `,

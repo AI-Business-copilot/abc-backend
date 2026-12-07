@@ -40,8 +40,10 @@ function endpoint(api: "v1" | "v2" = "v1", route = "predict") {
   if (!raw || !token) throw new HttpError(503, "Dịch vụ dự báo chưa được cấu hình.");
   let url: URL;
   try { url = new URL(raw); } catch { throw new HttpError(503, "Địa chỉ dịch vụ dự báo không hợp lệ."); }
-  if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.username || url.password || url.search || url.hash || url.pathname !== "/") {
-    throw new HttpError(503, "Dịch vụ dự báo phải dùng địa chỉ HTTP nội bộ 127.0.0.1.");
+  // The token travels in a header, so it may only leave this machine over HTTPS (e.g. the service hosted apart from the backend).
+  const local = url.protocol === "http:" && url.hostname === "127.0.0.1";
+  if ((!local && url.protocol !== "https:") || url.username || url.password || url.search || url.hash || url.pathname !== "/") {
+    throw new HttpError(503, "Dịch vụ dự báo phải dùng địa chỉ HTTPS hoặc HTTP nội bộ 127.0.0.1.");
   }
   return { url: new URL(`/${api}/forecasts:${route}`, url).toString(), token };
 }
