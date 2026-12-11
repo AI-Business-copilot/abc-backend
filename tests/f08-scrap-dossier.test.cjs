@@ -189,15 +189,6 @@ test("the council needs at least two witnesses", async () => {
   assert.equal(call("orderUpdate")[1].data.witnessNames, "A, B");
 });
 
-test("the recovered amount stays between zero and the loss it comes from", async () => {
-  await rejects(() => service.recordDisposalDossier(BUSINESS, staffActor, ORDER, { compensatedAmount: -1 }), 400);
-  // The loss is 3 units at 10 = 30, so 30 is the most that can have been recovered.
-  await rejects(() => service.recordDisposalDossier(BUSINESS, staffActor, ORDER, { compensatedAmount: 31 }), 400);
-
-  await service.recordDisposalDossier(BUSINESS, staffActor, ORDER, { compensatedAmount: 12.5 });
-  assert.equal(call("orderUpdate")[1].data.compensatedAmount.toFixed(2), "12.50");
-});
-
 test("the disposal methods of Thông tư 173/2013 are accepted, and only a pending order can still be completed", async () => {
   // Điều 4 Thông tư 173/2013/TT-BTC lists the methods the shop may pick again.
   for (const method of ["INCINERATION", "BURIAL", "LANDFILL", "MECHANICAL"]) {
@@ -263,7 +254,7 @@ test("a disposal cannot be confirmed twice, nor on an order that was never appro
   );
 });
 
-test("the dossier report carries the six steps, the bảng kê and the deductible loss", async () => {
+test("the dossier report carries the six steps and the bảng kê", async () => {
   state.order.status = "COMPLETED";
   state.order.approvedByUser = { id: OWNER, fullName: "Lê Thị C", email: "c@example.com" };
   state.order.approvedAt = new Date("2026-11-21T14:00:00Z");
@@ -272,7 +263,6 @@ test("the dossier report carries the six steps, the bảng kê and the deductibl
   state.order.disposalLocation = "Khu xử lý Quận 1";
   state.order.witnessNames = "Nguyễn Văn A, Trần Thị B";
   state.order.disposalDate = new Date("2026-11-22T10:30:00Z");
-  state.order.compensatedAmount = new Prisma.Decimal("10");
   state.ledger = [
     {
       createdAt: new Date("2026-11-15T00:00:00Z"),
@@ -294,7 +284,8 @@ test("the dossier report carries the six steps, the bảng kê and the deductibl
     },
   ];
 
-  const report = await service.generateDossierReport(BUSINESS, ORDER);
+  // The Owner prints the dossier, so the loss figures come with it.
+  const report = await service.generateDossierReport(BUSINESS, ORDER, true);
 
   assert.equal(report.scrapCode, "SCRAP-2026-00001");
   assert.equal(report.businessName, "Công ty ABC");
@@ -311,30 +302,11 @@ test("the dossier report carries the six steps, the bảng kê and the deductibl
   assert.equal(bangKe[0].transactionType, "PURCHASE_RECEIPT");
   assert.equal(bangKe[1].quantity, -3);
 
-  // Only the part of the loss that was not compensated may be deducted.
+  // The loss value and the tax code stay in the report for the printed dossier.
   assert.equal(report.tax_fields.totalLossValue, 30);
-  assert.equal(report.tax_fields.compensatedAmount, 10);
-  assert.equal(report.tax_fields.deductibleLoss, 20);
   assert.equal(report.tax_fields.businessTaxCode, "0301234567");
-  assert.equal(report.tax_fields.provisionAmount, 0);
 });
 
 test("the dossier report is only written for an approved order", async () => {
   await rejects(() => service.generateDossierReport(BUSINESS, ORDER), 409);
-});
-
-test("the tax fields decide what may be written off, and the provision cannot be negative", async () => {
-  await rejects(
-    () => service.recordDisposalDossier(BUSINESS, staffActor, ORDER, { provisionAmount: -5 }),
-    400,
-  );
-
-  state.order.status = "COMPLETED";
-  state.order.totalLossValue = new Prisma.Decimal("30");
-  state.order.compensatedAmount = new Prisma.Decimal("0");
-  state.order.provisionAmount = new Prisma.Decimal("10");
-
-  const report = await service.generateDossierReport(BUSINESS, ORDER);
-  // 30 - 0 - 10 = 20: the provision that was already deducted before cannot be deducted again.
-  assert.equal(report.tax_fields.deductibleLoss, 20);
 });

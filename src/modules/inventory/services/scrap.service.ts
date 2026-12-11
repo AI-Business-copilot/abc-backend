@@ -9,7 +9,6 @@ import {
   DISPOSAL_METHODS,
   MIN_DISPOSAL_WITNESSES,
   SCRAP_CAUSE_CODES,
-  TAX_LEGISLATION,
   scrapCauseCodeLabel,
   disposalMethodText,
   type AnyDisposalMethod,
@@ -198,24 +197,6 @@ function parseWitnessNames(value: unknown): string[] {
     throw new HttpError(400, "witnessNames must be 500 characters or fewer.");
   }
   return names;
-}
-
-/** The amount recovered from an insurer or a third party. It cannot be negative. */
-function parseCompensatedAmount(value: unknown): Prisma.Decimal {
-  const amount = new Prisma.Decimal(String(value ?? 0));
-  if (amount.isNegative() || !amount.isFinite()) {
-    throw new HttpError(400, "compensatedAmount must be zero or more.");
-  }
-  return amount;
-}
-
-/** The provision already set aside for the loss. It cannot be negative. */
-function parseProvisionAmount(value: unknown): Prisma.Decimal {
-  const amount = new Prisma.Decimal(String(value ?? 0));
-  if (amount.isNegative() || !amount.isFinite()) {
-    throw new HttpError(400, "provisionAmount must be zero or more.");
-  }
-  return amount;
 }
 
 /** A day that has already passed. The dossier cannot claim a disposal that did not happen yet. */
@@ -722,8 +703,6 @@ export class ScrapService {
         const masked = { ...formatted };
         delete masked.unitCost;
         delete masked.totalLossValue;
-        delete masked.compensatedAmount;
-        delete masked.provisionAmount;
         return masked;
       }),
       total,
@@ -747,8 +726,6 @@ export class ScrapService {
     const masked = { ...formatted };
     delete masked.unitCost;
     delete masked.totalLossValue;
-    delete masked.compensatedAmount;
-    delete masked.provisionAmount;
     return masked;
   }
 
@@ -1547,12 +1524,10 @@ export class ScrapService {
     data: {
       causeCode?: unknown;
       causeDetail?: unknown;
-      compensatedAmount?: unknown;
       disposalDate?: unknown;
       disposalMethod?: unknown;
       disposalLocation?: unknown;
       witnessNames?: unknown;
-      provisionAmount?: unknown;
     },
   ) {
     if (!actor.userId || !actor.role) {
@@ -1561,7 +1536,6 @@ export class ScrapService {
     assertUuid(scrapOrderId, "Scrap order");
 
     const update: Prisma.ScrapOrderUpdateInput = {};
-    let compensated: Prisma.Decimal | null = null;
 
     if (data.causeCode !== undefined && data.causeCode !== null && data.causeCode !== "") {
       const causeCode = parseCauseCode(data.causeCode);
@@ -1596,15 +1570,8 @@ export class ScrapService {
     if (data.witnessNames !== undefined && data.witnessNames !== null && data.witnessNames !== "") {
       update.witnessNames = parseWitnessNames(data.witnessNames).join(", ");
     }
-    if (data.compensatedAmount !== undefined && data.compensatedAmount !== null) {
-      compensated = parseCompensatedAmount(data.compensatedAmount);
-      update.compensatedAmount = compensated;
-    }
     if (data.disposalDate !== undefined && data.disposalDate !== null && data.disposalDate !== "") {
       update.disposalDate = parseDisposalDate(data.disposalDate);
-    }
-    if (data.provisionAmount !== undefined && data.provisionAmount !== null && data.provisionAmount !== "") {
-      update.provisionAmount = parseProvisionAmount(data.provisionAmount);
     }
 
     if (Object.keys(update).length === 0) {
@@ -1615,17 +1582,6 @@ export class ScrapService {
       const locked = await lockScrapOrder(tx, businessId, scrapOrderId);
       if (locked.status !== "PENDING") {
         throw new HttpError(409, `Phiếu hủy đang ${scrapStatusLabel(locked.status)} không thể được bổ sung hồ sơ.`);
-      }
-
-      // The recovered amount can never be larger than the loss it comes from.
-      const order = await tx.scrapOrder.findFirstOrThrow({
-        where: { id: scrapOrderId, businessId },
-        select: { scrapQty: true, unitCost: true },
-      });
-      const loss = new Prisma.Decimal(order.unitCost).mul(order.scrapQty);
-      const current = compensated ?? (await this.currentCompensatedAmount(tx, businessId, scrapOrderId));
-      if (current.gt(loss)) {
-        throw new HttpError(400, "compensatedAmount cannot be more than the loss it comes from.");
       }
 
       const updated = await tx.scrapOrder.update({ where: { id: scrapOrderId }, data: update, include: orderInclude });
@@ -1758,16 +1714,6 @@ export class ScrapService {
       .filter(Boolean);
 
     const totalLossValue = Number(order.totalLossValue ?? 0);
-    const compensatedAmount = Number(order.compensatedAmount ?? 0);
-    const provisionAmount = Number(order.provisionAmount ?? 0);
-
-    // Nghị định 320/2025/NĐ-CP Điều 9 khoản 2 điểm i7: the loss that was compensated cannot be
-    // deducted, and the provision that was already deducted before cannot be deducted again. The
-    // rule works with amounts, not with percentages, so nothing is scaled here.
-    const deductibleLoss = Math.max(
-      0,
-      totalLossValue - compensatedAmount - provisionAmount,
-    );
 
     return {
       scrapCode: order.scrapCode,
@@ -1824,25 +1770,8 @@ export class ScrapService {
       tax_fields: {
         businessTaxCode: order.business?.taxCode ?? null,
         // F10: so lieu ton tai chinh chi Owner duoc xem.
-        ...(finance
-          ? {
-              totalLossValue,
-              compensatedAmount,
-              provisionAmount,
-              deductibleLoss,
-            }
-          : {}),
-        taxLegislation: TAX_LEGISLATION,
+        ...(finance ? { totalLossValue } : {}),
       },
     };
-  }
-
-  private async currentCompensatedAmount(
-    db: Prisma.TransactionClient,
-    businessId: string,
-    scrapOrderId: string,
-  ): Promise<Prisma.Decimal> {
-    const order = await db.scrapOrder.findFirst({ where: { id: scrapOrderId, businessId }, select: { compensatedAmount: true } });
-    return order?.compensatedAmount ?? new Prisma.Decimal(0);
   }
 }

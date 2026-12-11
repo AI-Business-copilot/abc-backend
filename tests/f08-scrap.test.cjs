@@ -26,6 +26,7 @@ const dossier = {
   disposalMethod: "INCINERATION",
   disposalLocation: "Khu xử lý Quận 1",
 };
+const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
 const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01]);
 const webp = Buffer.concat([
   Buffer.from("RIFF", "ascii"),
@@ -729,14 +730,22 @@ test("the Owner hands an expired lot over to an employee", async () => {
   assert.equal(removed.scrapAssignedAt, null);
 });
 
-test("a lot that still has shelf life is not handed over", async () => {
+test("a lot that still has shelf life is handed over too", async () => {
+  // The Owner may want a healthy lot taken off the shelf, so the expiry date does not block
+  // handing it over. Only a lot with nothing left has nothing to scrap.
   state.lotItem = { ...state.lotItem, expirationDate: new Date("2027-01-01T00:00:00Z") };
 
+  await scrapTaskService.assignScrapTask(BUSINESS, ownerActor, { lotItemId: LOT_ITEM, assignedToUserId: STAFF });
+  const data = call("lotItemUpdate")[1].data;
+  assert.equal(data.scrapAssignedToUserId, STAFF);
+
+  // A lot with no stock left is refused: there is nothing to scrap.
+  state.lotItem = { ...state.lotItem, expirationDate: new Date("2027-01-01T00:00:00Z") };
+  state.balance = { id: "balance-1", quantityOnHand: 0, damagedQuantity: 0 };
   await rejects(
     () => scrapTaskService.assignScrapTask(BUSINESS, ownerActor, { lotItemId: LOT_ITEM, assignedToUserId: STAFF }),
     409,
   );
-  assert.equal(calls.some(([key]) => key === "lotItemUpdate"), false, "no task is written");
 });
 
 test("a lot that already has an order waiting for review is not handed over", async () => {

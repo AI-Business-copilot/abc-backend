@@ -20,7 +20,8 @@
     "demo:run": "ts-node --transpile-only scripts/demo-shop/run.ts",
     "demo:verify": "ts-node --transpile-only scripts/demo-shop/verify.ts",
     "test:unit": "node scripts/run-tests.cjs unit",
-    "test:contracts": "node scripts/run-tests.cjs contracts"
+    "test:contracts": "node scripts/run-tests.cjs contracts",
+    "test:postgres": "node --test tests/*.postgres.test.cjs tests/*.postgres-flow.test.cjs tests/*.postgres-concurrency.test.cjs"
   },
   "keywords": [],
   "author": "",
