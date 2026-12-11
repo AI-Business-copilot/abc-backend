@@ -825,10 +825,10 @@ class InventoryService {
       include: {
         lot: { select: { id: true, lotNumber: true } },
         inventoryBalances: { select: { quantityOnHand: true, damagedQuantity: true, heldQuantity: true } },
-        // Only orders that keep the lot out of an audit: one waiting for the Owner, and one the
-        // Owner rejected. An approved or closed order is settled, so its lot can be counted.
+        // Only an order waiting for the Owner keeps the lot out of an audit. A rejected or
+        // cancelled order is settled, so its lot can be counted.
         scrapOrders: {
-          where: { status: { in: ["PENDING", "REJECTED"] } },
+          where: { status: "PENDING" },
           select: { id: true, scrapCode: true, status: true },
           orderBy: { createdAt: "desc" },
           take: 1,
