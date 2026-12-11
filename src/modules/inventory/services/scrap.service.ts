@@ -1010,8 +1010,13 @@ export class ScrapService {
       }
 
       const order = await tx.scrapOrder.findFirstOrThrow({ where: { id: scrapOrderId, businessId } });
+      // A second, independent count is mandatory: the Owner never settles an order the staff
+      // filed alone, and the second counter must have accepted and sent their number.
+      if (!order.secondCounterUserId) {
+        throw new HttpError(409, "Phiếu chưa có người kiểm kê thứ hai. Hãy gán người đếm và chờ họ gửi số đếm trước khi duyệt.");
+      }
       let effectiveQty = order.scrapQty;
-      let countSourceChosen: "CREATOR" | "SECOND_COUNTER" | null = order.secondCounterUserId ? "CREATOR" : null;
+      let countSourceChosen: "CREATOR" | "SECOND_COUNTER" | null = "CREATOR";
       if (order.secondCounterUserId) {
         if (order.secondCounterStatus !== "ACCEPTED") throw new HttpError(409, "Người kiểm kê thứ hai chưa xác nhận. Hãy chờ họ nhận việc và gửi số đếm, hoặc gán người khác.");
         const counts = await tx.scrapOrderCount.findMany({ where: { orderId: scrapOrderId }, select: { countedQty: true, countedDamagedQty: true, submittedAt: true } });

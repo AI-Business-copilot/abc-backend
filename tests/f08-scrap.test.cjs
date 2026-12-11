@@ -14,7 +14,11 @@ const IMAGE_2 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
 const staffActor = { userId: STAFF, role: "STAFF" };
 const ownerActor = { userId: OWNER, role: "OWNER" };
-const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0x01]);
+const SECOND = "77777777-7777-4777-8777-777777777777";
+// Every approval needs a second, independent count. The default order has one: the colleague
+// accepted and sent the same number as the creator, so the two counts agree.
+const secondCount = () => [{ countedQty: 3, countedDamagedQty: 0, submittedAt: new Date() }];
+
 // The three dossier fields every scrap order carries. The reason is written from the cause code,
 // so staff never state it.
 const dossier = {
@@ -69,7 +73,11 @@ const resetState = () => {
       scannedBarcode: null,
       status: "PENDING",
       createdBy: STAFF,
+      // The second counter assigned to the order, who accepted and counted independently.
+      secondCounterUserId: SECOND,
+      secondCounterStatus: "ACCEPTED",
     },
+    counts: secondCount(),
     images: [{ id: IMAGE_1 }],
     balance: { id: "balance-1", quantityOnHand: 10, damagedQuantity: 2 },
     reduceCount: 1,
@@ -446,8 +454,7 @@ test("an order raised before the label scan is approved as it is", async () => {
   assert.equal(call("orderUpdate")[1].data.status, "COMPLETED");
 });
 
-test("scrap approval needs an owner, the reviewed photos and a quarantined lot", async () => {
-  await rejects(() => service.approveScrapOrder(BUSINESS, staffActor, ORDER, { reviewedImageIds: [] }), 403);
+test("scrap approval needs an owner, the reviewed photos and a quarantined lot", async () => {  await rejects(() => service.approveScrapOrder(BUSINESS, staffActor, ORDER, { reviewedImageIds: [] }), 403);
   await rejects(() => service.approveScrapOrder(BUSINESS, ownerActor, ORDER, {}), 400);
   await rejects(() => service.approveScrapOrder(BUSINESS, ownerActor, ORDER, { reviewedImageIds: [1] }), 400);
 
@@ -471,6 +478,31 @@ test("scrap approval needs an owner, the reviewed photos and a quarantined lot",
   state.reduceCount = 0;
   await rejects(() => service.approveScrapOrder(BUSINESS, ownerActor, ORDER, { reviewedImageIds: [IMAGE_1] }), 409);
   assert.equal(calls.some(([key]) => key === "ledgerCreate"), false);
+});
+
+test("approval is refused until a second counter is assigned and has sent a count", async () => {
+  // Nobody is assigned to the second count: the Owner cannot settle the order alone.
+  state.order = { ...state.order, secondCounterUserId: null, secondCounterStatus: "PENDING" };
+  await rejects(() => service.approveScrapOrder(BUSINESS, ownerActor, ORDER, { reviewedImageIds: [IMAGE_1] }), 409);
+  assert.equal(calls.some(([key]) => key === "ledgerCreate"), false, "nothing is written off");
+  assert.equal(calls.some(([key]) => key === "balanceUpdateMany"), false, "stock does not move");
+  assert.equal(calls.some(([key]) => key === "orderUpdate"), false, "the order stays pending");
+
+  // Assigned, but the second counter has not accepted the job yet.
+  state.order = { ...state.order, secondCounterUserId: SECOND, secondCounterStatus: "PENDING" };
+  await rejects(() => service.approveScrapOrder(BUSINESS, ownerActor, ORDER, { reviewedImageIds: [IMAGE_1] }), 409);
+  assert.equal(calls.some(([key]) => key === "ledgerCreate"), false);
+
+  // Accepted, but no count has been sent yet.
+  state.order = { ...state.order, secondCounterStatus: "ACCEPTED" };
+  state.counts = [];
+  await rejects(() => service.approveScrapOrder(BUSINESS, ownerActor, ORDER, { reviewedImageIds: [IMAGE_1] }), 409);
+  assert.equal(calls.some(([key]) => key === "ledgerCreate"), false);
+
+  // Accepted and counted: the approval goes through.
+  state.counts = secondCount();
+  await service.approveScrapOrder(BUSINESS, ownerActor, ORDER, { reviewedImageIds: [IMAGE_1] });
+  assert.equal(call("orderUpdate")[1].data.status, "COMPLETED");
 });
 
 test("approval writes off the damaged goods first and scraps a lot left with nothing", async () => {
@@ -717,7 +749,6 @@ test("a lot that already has an order waiting for review is not handed over", as
   assert.equal(calls.some(([key]) => key === "lotItemUpdate"), false, "no task is written");
 });
 
-const SECOND = "77777777-7777-4777-8777-777777777777";
 const ASSIGNER = "88888888-8888-4888-8888-888888888888";
 const secondActor = { userId: SECOND, role: "STAFF" };
 const assignerActor = { userId: ASSIGNER, role: "STAFF" };
