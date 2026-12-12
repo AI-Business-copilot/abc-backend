@@ -294,7 +294,7 @@ test("the dossier report carries the six steps, the bảng kê and the deductibl
     },
   ];
 
-  const report = await service.generateDossierReport(BUSINESS, ORDER);
+  const report = await service.generateDossierReport(BUSINESS, ORDER, true);
 
   assert.equal(report.scrapCode, "SCRAP-2026-00001");
   assert.equal(report.businessName, "Công ty ABC");
@@ -317,6 +317,13 @@ test("the dossier report carries the six steps, the bảng kê and the deductibl
   assert.equal(report.tax_fields.deductibleLoss, 20);
   assert.equal(report.tax_fields.businessTaxCode, "0301234567");
   assert.equal(report.tax_fields.provisionAmount, 0);
+
+  // F10: someone who may not read finance gets the same dossier without any money.
+  const masked = await service.generateDossierReport(BUSINESS, ORDER, false);
+  assert.equal(masked.step2_inspection.quantity, 3);
+  assert.equal("totalLossValue" in masked.tax_fields || "deductibleLoss" in masked.tax_fields, false);
+  assert.equal(masked.tax_fields.businessTaxCode, "0301234567");
+  assert.equal(masked.step6_archive_bangke.bangKeXuatNhapTon.some((entry) => "totalValue" in entry), false);
 });
 
 test("the dossier report is only written for an approved order", async () => {
@@ -334,7 +341,7 @@ test("the tax fields decide what may be written off, and the provision cannot be
   state.order.compensatedAmount = new Prisma.Decimal("0");
   state.order.provisionAmount = new Prisma.Decimal("10");
 
-  const report = await service.generateDossierReport(BUSINESS, ORDER);
+  const report = await service.generateDossierReport(BUSINESS, ORDER, true);
   // 30 - 0 - 10 = 20: the provision that was already deducted before cannot be deducted again.
   assert.equal(report.tax_fields.deductibleLoss, 20);
 });

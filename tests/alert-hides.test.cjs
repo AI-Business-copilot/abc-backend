@@ -234,6 +234,18 @@ test("all=true answers with every active alert in screen order, so the screen ca
   assert.equal(all.items[1].supply, null);
 });
 
+test("all=true hides what comes from cost from someone who may not read finance, like the paged list", async () => {
+  hides = [];
+  activeInsights = [{ ...insightRow("over"), type: "OVERSTOCK", valueAtRisk: 90, metrics: { costPrice: 5, stockValue: 50, daysOfCover: 30 } }];
+  const [staff] = (await aiInsightsService.list(BUSINESS, { all: "true" }, false)).items;
+  assert.equal(staff.valueAtRisk, null);
+  assert.equal("costPrice" in staff.metrics || "stockValue" in staff.metrics, false);
+  assert.equal(staff.metrics.daysOfCover, 30);
+  const [owner] = (await aiInsightsService.list(BUSINESS, { all: "true" })).items;
+  assert.equal(owner.valueAtRisk, 90);
+  assert.equal(owner.metrics.costPrice, 5);
+});
+
 test("all=true sends only the total once there are too many alerts, so the screen pages on the server", async () => {
   hides = [];
   activeInsights = Array.from({ length: 501 }, (_, index) => insightRow(`row-${index}`));

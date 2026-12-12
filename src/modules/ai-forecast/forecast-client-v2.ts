@@ -2,10 +2,13 @@ import { HttpError } from "../../shared/http/http-error";
 import { addDays } from "../ai-insights/snapshot/build-snapshot";
 import type { InsightSettings, VariantSnapshot } from "../ai-insights/types";
 import { buildPlan, isClosed, MAX_FORECAST_DISCOUNT, type PromotionContext } from "./forecast-context";
+import { modelCategoryOf } from "./forecast-category";
 import type {
-  BacktestScore, Confidence, ForecastComparison, ForecastDriver, ForecastEvent, ForecastModelName, ForecastQuantiles,
+  BacktestScore, BacktestWeek, Confidence, ForecastReference, SimpleMethod, ForecastAdjustments, ForecastComparison, ForecastDriver, ForecastEvent, ForecastModelName, ForecastQuantiles,
   ForecastResult, ForecastTotals, QuantileBand, SelectionReason,
 } from "./forecast";
+import { SIMPLE_METHODS } from "./forecast";
+import type { PastCorrection } from "./forecast-backtest-corrections";
 
 export const V2_MODELS: ForecastModelName[] = ["MEAN_28", "LIGHTGBM_V2"];
 const SELECTION_REASONS: SelectionReason[] = ["MODEL", "FEW_CLEAN_DAYS", "LOW_VOLUME", "CALENDAR_UNSUPPORTED", "BACKTEST_WORSE"];
@@ -58,7 +61,43 @@ function backtest(value: unknown): BacktestScore {
   const row = object(value);
   const count = row.count;
   if (!Number.isInteger(count) || (count as number) < 0 || (count as number) > 8) return fail();
-  return { count: count as number, model: score(row.model), mean28: score(row.mean_28) };
+  const result: BacktestScore = { count: count as number, model: score(row.model), mean28: score(row.mean_28) };
+  if (row.actual !== undefined) result.actual = nonnegative(row.actual);
+  const simple: Partial<Record<SimpleMethod, ReturnType<typeof score>>> = {};
+  for (const name of SIMPLE_METHODS) if (row[name] !== undefined) simple[name] = score(row[name]);
+  if (Object.keys(simple).length) result.simple = simple;
+  if (row.served !== undefined) result.served = score(row.served);
+  if (row.weeks !== undefined) result.weeks = backtestWeeks(row.weeks, result.count);
+  return result;
+}
+
+/** The scored weeks: one per counted week, newest first, each a valid day with every method's 7-day total. */
+function backtestWeeks(value: unknown, count: number): BacktestWeek[] {
+  if (!Array.isArray(value) || value.length !== count) return fail();
+  const weeks = value.map((entry): BacktestWeek => {
+    const row = object(entry);
+    if (typeof row.as_of !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(row.as_of)) return fail();
+    const week: BacktestWeek = {
+      asOf: row.as_of, actual: nonnegative(row.actual), model: nonnegative(row.model), mean28: nonnegative(row.mean_28),
+      weekday: nonnegative(row.weekday), ses: nonnegative(row.ses), croston: nonnegative(row.croston),
+    };
+    if (row.served !== undefined) week.served = nonnegative(row.served);
+    return week;
+  });
+  if (weeks.some((week, index) => index > 0 && week.asOf >= weeks[index - 1].asOf)) return fail();
+  return weeks;
+}
+
+/** The weekday reference line; older services leave it out, and it is null when too few plain days back it. */
+function reference(value: unknown): ForecastReference | undefined {
+  if (value === undefined || value === null) return undefined;
+  const row = object(value);
+  if (row.method !== "WEEKDAY_MEAN" || !Array.isArray(row.daily) || row.daily.length !== HORIZON) return fail();
+  const daily = row.daily.map(nonnegative);
+  const sums = totals(row.totals);
+  const sum = (to: number) => daily.slice(0, to).reduce((a, b) => a + b, 0);
+  if (Math.abs(sums.d7 - sum(7)) > 1e-3 || Math.abs(sums.d14 - sum(14)) > 1e-3 || Math.abs(sums.d28 - sum(28)) > 1e-3) return fail();
+  return { method: "WEEKDAY_MEAN", daily, totals: sums };
 }
 
 function drivers(value: unknown): ForecastDriver[] {
@@ -146,6 +185,16 @@ export function parseForecastResponseV2(value: unknown, requestId: string, asOf:
     const next = object(row.next_day_forecast);
     if (next.status !== "OK" || next.policy !== "next-day-v1") return fail();
     const bands = quantiles(row.quantiles);
+    const line = reference(row.reference);
+    // Older services do not report the factors they applied: then nothing was applied.
+    let factorMultipliers: number[] | undefined;
+    if (row.factor_multipliers !== undefined) {
+      if (!Array.isArray(row.factor_multipliers) || row.factor_multipliers.length !== HORIZON) return fail();
+      factorMultipliers = row.factor_multipliers.map((value: unknown) => {
+        const number = nonnegative(value);
+        return number >= 0.5 - EPSILON && number <= 2 + EPSILON ? number : fail();
+      });
+    }
     output.set(row.variant_id, {
       status: "OK", seriesDays, reason: null, model, modelVersion, datasetKind,
       dailyRate: predicted.d28 / HORIZON, dailySigma: nonnegative(row.daily_sigma),
@@ -155,7 +204,8 @@ export function parseForecastResponseV2(value: unknown, requestId: string, asOf:
       confidence: confidence as Confidence | null, activeShare, stockoutShare, comparison,
       details: {
         quantiles: bands, drivers: drivers(row.drivers), events: events(row.events), selectionReason,
-        backtest: backtest(row.backtest), warnings: stringList(row.warnings), calibrationScale: nonnegative(row.calibration_scale),
+        backtest: backtest(row.backtest), ...(line ? { reference: line } : {}), warnings: stringList(row.warnings), calibrationScale: nonnegative(row.calibration_scale),
+        ...(factorMultipliers ? { factorMultipliers } : {}),
       },
     });
   }
@@ -170,6 +220,10 @@ export interface V2Variant {
   plan: ReturnType<typeof buildPlan>;
   /** Level correction of this product learned from its own past forecasts; left out when there is none. */
   calibration_scale?: number;
+  /** The shop's weekday, promotion and event factors that passed the check; left out when there is none. */
+  adjustments?: ForecastAdjustments;
+  /** The corrections of each past week the service scores, so the forecast as served is scored too; left out when unknown. */
+  backtest_corrections?: PastCorrection[];
 }
 
 /** Shapes one snapshot variant into the v2 payload; throws when the verified history is missing or misaligned. */
@@ -184,7 +238,8 @@ export function toV2Variant(variant: VariantSnapshot, asOf: string, settings: In
   const closed = settings.forecast.closedRanges;
   return {
     variant_id: variant.variantId,
-    category: variant.category,
+    // The model only knows its own product groups, so the shop's category is translated; unknown stays null.
+    category: modelCategoryOf(variant.name, variant.categoryPath ?? [variant.category]).category,
     age_days: variant.ageDays,
     history: sales.map((units, index) => {
       const date = addDays(asOf, index - days + 1);

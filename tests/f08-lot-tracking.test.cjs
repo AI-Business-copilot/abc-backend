@@ -41,6 +41,8 @@ const resetState = () => {
     pendingScrapOrders: 0,
     variantLock: { isLockedForAudit: false },
     balanceAgg: { _sum: { quantityOnHand: 4, damagedQuantity: 2 } },
+    // The lot's balance rows: 4 sellable units and 2 broken ones.
+    balances: [{ id: "balance-1", quantityOnHand: 4, damagedQuantity: 2 }],
     updatedLotItem: { id: "item-1", status: "QUARANTINED" },
     queryRows: [],
     queryError: null,
@@ -70,6 +72,19 @@ const db = {
     aggregate: async (args) => {
       calls.push(["balanceAggregate", args]);
       return state.balanceAgg;
+    },
+    findMany: async (args) => {
+      calls.push(["balanceFindMany", args]);
+      return state.balances.map((balance) => ({ ...balance }));
+    },
+    // Marking units defective moves them from the sellable bucket to the broken one, only while enough are left.
+    updateMany: async (args) => {
+      calls.push(["balanceUpdateMany", args]);
+      const balance = state.balances.find((row) => row.id === args.where.id && row.quantityOnHand >= args.where.quantityOnHand.gte);
+      if (!balance) return { count: 0 };
+      balance.quantityOnHand -= args.data.quantityOnHand.decrement;
+      balance.damagedQuantity += args.data.damagedQuantity.increment;
+      return { count: 1 };
     },
   },
   scrapOrder: {
@@ -389,6 +404,8 @@ test("defective units are counted apart: off the shelf first, then moved over fr
   state.quarantineItem = { id: "item-1", businessId: BUSINESS, status: "QUARANTINED", quarantineQty: 3, quarantineDefectiveQty: null };
   result = await lotService.quarantineLot(BUSINESS, "item-1", USER, { quantity: 5, reason: "DEFECTIVE" });
   assert.deepEqual([lastCall("lotItemUpdate")[1].data.quarantineQty, lastCall("lotItemUpdate")[1].data.quarantineDefectiveQty, result.quarantine.state], [6, 5, "FULL"]);
+  // 2 of the 5 were already counted broken; the other 3 leave the sellable bucket for the broken one.
+  assert.deepEqual([state.balances[0].quantityOnHand, state.balances[0].damagedQuantity], [1, 5]);
 
   // Never more defective units than the stock.
   state.quarantineItem = { id: "item-1", businessId: BUSINESS, status: "QUARANTINED", quarantineQty: 6, quarantineDefectiveQty: 5 };

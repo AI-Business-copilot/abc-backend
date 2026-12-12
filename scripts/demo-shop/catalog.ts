@@ -85,6 +85,7 @@ export const PRODUCTS: ProductSpec[] = [
   { code: "MP-XITKHOANG", name: "Xịt khoáng dưỡng ẩm 150ml", branch: "COSMETICS", category: "Chống nắng & xịt khoáng", unit: "Chai", price: 175_000, cost: 108_000, supplier: "TH", demand: 0.8, shelfLifeDays: 540, minOrderQty: 12, orderMultiple: 6, description: "Xịt khoáng làm dịu da." },
   { code: "MP-KDD", name: "Kem dưỡng đêm 50g", branch: "COSMETICS", category: "Dưỡng da", unit: "Hũ", price: 350_000, cost: 205_000, supplier: "HB", demand: 1.2, shelfLifeDays: 540, minOrderQty: 12, orderMultiple: 6, description: "Kem dưỡng phục hồi ban đêm." },
   { code: "MP-SONKEM", name: "Son kem lì màu đỏ gạch", branch: "COSMETICS", category: "Trang điểm", unit: "Thỏi", price: 189_000, cost: 112_000, supplier: "HB", demand: 2.0, shelfLifeDays: 720, minOrderQty: 12, orderMultiple: 6, description: "Son kem lì lâu trôi." },
+  { code: "MP-MASCARA", name: "Mascara dài mi chống lem", branch: "COSMETICS", category: "Trang điểm", unit: "Cây", price: 225_000, cost: 135_000, supplier: "HB", demand: 1.4, shelfLifeDays: 720, minOrderQty: 12, orderMultiple: 6, description: "Mascara làm dài mi, không lem." },
   { code: "MP-DAUGOI", name: "Dầu gội thảo dược 500ml", branch: "COSMETICS", category: "Chăm sóc tóc", unit: "Chai", price: 145_000, cost: 88_000, supplier: "HB", demand: 1.5, shelfLifeDays: 720, minOrderQty: 12, orderMultiple: 6, description: "Dầu gội bồ kết, giảm gãy rụng. Sản phẩm mới." },
 
   // Fashion: no lots.
