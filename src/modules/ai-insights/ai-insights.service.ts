@@ -84,7 +84,7 @@ export class AiInsightsService {
    * stock or orders already cover), so the screen can filter, search and page without asking again. When there are more
    * than `MAX_ALL_INSIGHTS`, only the total comes back with `truncated`, and the screen asks for pages instead.
    */
-  private async listAll(businessId: string) {
+  private async listAll(businessId: string, finance = true) {
     const where: Prisma.AiInsightWhereInput = { businessId, status: { not: "RESOLVED" } };
     const total = await prisma.aiInsight.count({ where });
     if (total > MAX_ALL_INSIGHTS) return { page: 1, pageSize: MAX_ALL_INSIGHTS, total, items: [], truncated: true };
@@ -98,7 +98,7 @@ export class AiInsightsService {
     const entries = orderEntries(rows.map((row) => ({ row, hide: lookup.forInsight(row), live: live.get(row.id) })));
     return {
       page: 1, pageSize: Math.max(1, entries.length), total: entries.length, truncated: false,
-      items: await withLiveLotHandling(businessId, entries.map((entry) => presentInsight(entry.row, freshness, entry.hide, entry.live))),
+      items: await withLiveLotHandling(businessId, entries.map((entry) => presentInsight(entry.row, freshness, entry.hide, entry.live, finance))),
     };
   }
 
@@ -108,7 +108,7 @@ export class AiInsightsService {
    * `includeHidden=false` leaves the hidden ones out. `all=true` returns everything at once (see `listAll`).
    */
   async list(businessId: string, query: Record<string, unknown>, finance = true) {
-    if (["true", "1"].includes(String(query.all))) return this.listAll(businessId);
+    if (["true", "1"].includes(String(query.all))) return this.listAll(businessId, finance);
     const type = pick<InsightType>(query.type, INSIGHT_TYPES, "type");
     const group = pick<InsightGroup>(query.group, INSIGHT_GROUPS, "group");
     const severity = pick<Severity>(query.severity, SEVERITIES, "severity");
