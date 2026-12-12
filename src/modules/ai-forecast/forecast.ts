@@ -1,3 +1,5 @@
+import type { ModelCategoryMatch } from "./forecast-category";
+
 export type ForecastModelName = "MEAN_28" | "SES" | "CROSTON_SBA" | "LIGHTGBM" | "LIGHTGBM_V2";
 export type Confidence = "HIGH" | "MEDIUM" | "LOW";
 
@@ -49,10 +51,47 @@ export interface ForecastEvent {
   daysFromOrigin: number;
 }
 
+export type MethodScore = { mae: number; wape: number | null; bias: number | null };
+
+/** The simple methods the service scores beside the model on the same past weeks. */
+export const SIMPLE_METHODS = ["weekday", "ses", "croston"] as const;
+export type SimpleMethod = typeof SIMPLE_METHODS[number];
+
+/** One past week the forecast was scored on: its last known day, what sold over the next 7 days and each method's total. */
+export interface BacktestWeek {
+  asOf: string;
+  actual: number;
+  model: number;
+  mean28: number;
+  weekday: number;
+  ses: number;
+  croston: number;
+  /** Only when the forecast as served was scored. */
+  served?: number;
+}
+
 export interface BacktestScore {
   count: number;
-  model: { mae: number; wape: number | null; bias: number | null } | null;
-  mean28: { mae: number; wape: number | null; bias: number | null } | null;
+  model: MethodScore | null;
+  mean28: MethodScore | null;
+  /** Units sold over the compared weeks, to pool the scores of many products; absent from older services. */
+  actual?: number;
+  /** Absent from older services. */
+  simple?: Partial<Record<SimpleMethod, MethodScore | null>>;
+  /**
+   * The forecast as served: the model with the shop's corrections of each week's time (the 28-day mean with the product's level
+   * correction when the model is not used). Absent when the corrections were not sent or the service is older.
+   */
+  served?: MethodScore | null;
+  /** Each scored week, newest first: what sold and what each method forecast for it. Absent from older services. */
+  weeks?: BacktestWeek[];
+}
+
+/** What the product usually sells on each weekday on plain days (no promotion, in stock): shown next to the forecast. */
+export interface ForecastReference {
+  method: "WEEKDAY_MEAN";
+  daily: number[];
+  totals: ForecastTotals;
 }
 
 /** Fields only produced by the v2 service. */
@@ -62,10 +101,30 @@ export interface ForecastDetails {
   events: ForecastEvent[];
   selectionReason: SelectionReason;
   backtest: BacktestScore | null;
+  /** Absent from older services. */
+  reference?: ForecastReference;
   warnings: string[];
   calibrationScale: number;
   /** What the past forecasts of this product said about the level of this one; set by the analysis, not by the service. */
   correction?: ForecastCorrection;
+  /** The discount of each of the 28 planned days the forecast was made with; set by the analysis, not by the service. */
+  plannedDiscounts?: number[];
+  /** The product group the model was told; set by the analysis, not by the service. */
+  modelCategory?: ModelCategoryMatch;
+  /** The shop's weekday, promotion and event factors sent with the forecast; set by the analysis. */
+  adjustments?: ForecastAdjustments;
+  /** What each of the 28 days of the model's forecast was multiplied by for them (1 = nothing); absent from older services. */
+  factorMultipliers?: number[];
+}
+
+export type AdjustedEventGroup = "tet" | "gift" | "shopping_day" | "school";
+
+/** The factors of the forecast check that passed it, as the forecast service takes them. */
+export interface ForecastAdjustments {
+  /** Monday first. */
+  weekday?: number[];
+  promotion?: number;
+  events?: Partial<Record<AdjustedEventGroup, { buildup?: number; after?: number }>>;
 }
 
 export type CorrectionReason = "APPLIED" | "NOT_ENOUGH_WINDOWS" | "INCONSISTENT" | "SMALL_DEVIATION";

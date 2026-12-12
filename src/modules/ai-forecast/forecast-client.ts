@@ -2,9 +2,11 @@ import { randomUUID } from "node:crypto";
 import { HttpError } from "../../shared/http/http-error";
 import { addDays } from "../ai-insights/snapshot/build-snapshot";
 import type { InsightSettings, Snapshot } from "../ai-insights/types";
-import type { Confidence, ForecastComparison, ForecastCorrection, ForecastModelName, ForecastResult, ForecastTotals, NextDayForecast } from "./forecast";
+import type { Confidence, ForecastAdjustments, ForecastComparison, ForecastCorrection, ForecastModelName, ForecastResult, ForecastTotals, NextDayForecast } from "./forecast";
+import type { PastCorrection } from "./forecast-backtest-corrections";
 import type { PromotionContext } from "./forecast-context";
 import { parseForecastResponseV2, parsePriceResponse, toV2Variant, type PriceResponse, type V2Variant } from "./forecast-client-v2";
+import { modelCategoryOf } from "./forecast-category";
 
 const MODELS: ForecastModelName[] = ["MEAN_28", "SES", "CROSTON_SBA", "LIGHTGBM"];
 const fail = (): never => { throw new HttpError(502, "Dịch vụ dự báo trả dữ liệu không hợp lệ."); };
@@ -122,6 +124,10 @@ export interface ForecastContext {
   calibrationScale?: number;
   /** What past forecasts of each product say about the level of the next one; a product's own factor is sent with it. */
   corrections?: ReadonlyMap<string, ForecastCorrection>;
+  /** The shop's weekday, promotion and event factors that passed the check, per product; sent with it to the service. */
+  adjustments?: ReadonlyMap<string, ForecastAdjustments>;
+  /** The corrections of each past week the service scores, per product; when given the forecast as served is scored too. */
+  backtestCorrections?: ReadonlyMap<string, PastCorrection[]>;
 }
 
 export async function attachForecasts(snapshot: Snapshot, settings: InsightSettings, context: ForecastContext = {}): Promise<Snapshot> {
@@ -130,13 +136,21 @@ export async function attachForecasts(snapshot: Snapshot, settings: InsightSetti
   const service = endpoint(api);
   const minSeriesDays = Math.max(28, settings.forecast.minSeriesDays);
   const forecasts = new Map<string, ForecastResult>();
+  // An older service refuses the past weeks' corrections it does not know: once it has, they are left out of every batch.
+  let sendCorrections = context.backtestCorrections !== undefined;
   for (let start = 0; start < snapshot.variants.length; start += 200) {
     const batch = snapshot.variants.slice(start, start + 200);
-    const variants = api === "v2"
+    let variants = api === "v2"
       ? batch.map((variant) => {
         const payload = toV2Variant(variant, snapshot.asOf, settings, context.promotions);
         const scale = context.corrections?.get(variant.variantId)?.scale;
-        return scale !== undefined && scale !== 1 ? { ...payload, calibration_scale: scale } : payload;
+        const adjustments = context.adjustments?.get(variant.variantId);
+        return {
+          ...payload,
+          ...(scale !== undefined && scale !== 1 ? { calibration_scale: scale } : {}),
+          ...(adjustments && Object.keys(adjustments).length ? { adjustments } : {}),
+          ...(sendCorrections && context.backtestCorrections ? { backtest_corrections: context.backtestCorrections.get(variant.variantId) ?? [] } : {}),
+        };
       })
       : batch.map((variant) => {
         if (!variant.grossDailySales) throw new HttpError(500, "Không có chuỗi số bán POS để dự báo.");
@@ -152,22 +166,34 @@ export async function attachForecasts(snapshot: Snapshot, settings: InsightSetti
       });
     const requestId = randomUUID();
     const scale = context.calibrationScale;
-    const body = {
-      request_id: requestId, as_of: snapshot.asOf, min_series_days: minSeriesDays, variants,
-      ...(api === "v2" && scale !== undefined && scale !== 1 ? { calibration: { scale } } : {}),
+    const post = async (sent: typeof variants) => {
+      const body = {
+        request_id: requestId, as_of: snapshot.asOf, min_series_days: minSeriesDays, variants: sent,
+        ...(api === "v2" && scale !== undefined && scale !== 1 ? { calibration: { scale } } : {}),
+      };
+      try {
+        return await fetch(service.url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Forecast-Token": service.token },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(60_000),
+          redirect: "error",
+        });
+      } catch (error) {
+        console.error("Forecast service request failed.", error);
+        throw new HttpError(503, "Không kết nối được dịch vụ dự báo.");
+      }
     };
-    let response: Response;
-    try {
-      response = await fetch(service.url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Forecast-Token": service.token },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(60_000),
-        redirect: "error",
+    let response = await post(variants);
+    if (response.status === 422 && variants.some((variant) => "backtest_corrections" in variant)) {
+      // Only the forecast as served goes unscored; everything else the older service answers as before.
+      console.warn("Forecast service refused the past weeks' corrections; sending again without them.");
+      sendCorrections = false;
+      variants = variants.map((variant) => {
+        const { backtest_corrections: _left, ...rest } = variant as V2Variant;
+        return rest;
       });
-    } catch (error) {
-      console.error("Forecast service request failed.", error);
-      throw new HttpError(503, "Không kết nối được dịch vụ dự báo.");
+      response = await post(variants);
     }
     if (!response.ok) throw new HttpError(502, `Dịch vụ dự báo trả lỗi HTTP ${response.status}.`);
     let payload: unknown;
@@ -176,10 +202,21 @@ export async function attachForecasts(snapshot: Snapshot, settings: InsightSetti
     const parsed = api === "v2"
       ? parseForecastResponseV2(payload, requestId, snapshot.asOf, lengths, minSeriesDays)
       : parseForecastResponse(payload, requestId, snapshot.asOf, lengths, minSeriesDays);
+    const sent = new Map(batch.map((variant, index) => [variant.variantId, { variant, payload: variants[index] }]));
     for (const [id, forecast] of parsed) {
       const correction = context.corrections?.get(id);
       // The decision and what it rests on stay with the forecast so the owner can be told why the level was moved.
       if (correction && forecast.details) forecast.details = { ...forecast.details, correction };
+      // What the forecast was made with is kept, so later checks compare it with what happened instead of rebuilding it.
+      const request = sent.get(id);
+      if (forecast.details && request && api === "v2") {
+        forecast.details = {
+          ...forecast.details,
+          plannedDiscounts: (request.payload as V2Variant).plan.map((day) => day.discount),
+          modelCategory: modelCategoryOf(request.variant.name, request.variant.categoryPath ?? [request.variant.category]),
+          ...((request.payload as V2Variant).adjustments ? { adjustments: (request.payload as V2Variant).adjustments } : {}),
+        };
+      }
       forecasts.set(id, forecast);
     }
   }

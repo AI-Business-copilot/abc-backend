@@ -7,6 +7,10 @@ import { businessDataService } from "../business-data/business-data.service";
 import { attachForecasts } from "../ai-forecast/forecast-client";
 import { correctionsOf, loadAccuracyWindows, measureAccuracy, type AccuracyWindow, type ForecastAccuracy } from "../ai-forecast/forecast-accuracy";
 import { loadPromotionContext } from "../ai-forecast/forecast-context";
+import type { ForecastFactors } from "../ai-forecast/forecast-factors";
+import { factorsOf, loadFactorEvidence } from "../ai-forecast/forecast-factors.service";
+import { pastCorrections, type PastCorrection } from "../ai-forecast/forecast-backtest-corrections";
+import { adjustmentsOf } from "../ai-forecast/forecast-factors";
 import { persistForecasts, persistReplenishment } from "../ai-forecast/replenishment.service";
 import { analyze, withoutLowStockCoveredBy } from "./engine";
 import { alertHides, activeHides, hideLookup, insightHiddenWhere, type HideRow } from "./alert-hides";
@@ -386,6 +390,7 @@ export class AiInsightsService {
       let snapshot = await buildSnapshot(businessId, today);
       let forecastAvailable = true;
       let accuracy: ForecastAccuracy | null = null;
+      let factors: ForecastFactors | null = null;
       try {
         const promotions = await loadPromotionContext(businessId, asOf);
         // What the past nightly forecasts of each product said about its level moves the next forecast; a failure here only skips that.
@@ -396,7 +401,21 @@ export class AiInsightsService {
           console.error(`Forecast accuracy unavailable for business ${businessId}.`, error);
         }
         const corrections = correctionsOf(windows);
-        snapshot = await attachForecasts(snapshot, settings, { promotions, corrections });
+        // The weekday, promotion and event factors past forecasts of this shop vouch for go with the next forecast;
+        // a failure here only leaves them out.
+        // The same evidence, cut at each past week the service scores, gives the corrections of that time, so the forecast
+        // as served is scored on weeks its corrections never saw.
+        const ids = snapshot.variants.map((variant) => variant.variantId);
+        let backtestCorrections: Map<string, PastCorrection[]> | undefined;
+        try {
+          const evidence = await loadFactorEvidence(businessId, snapshot.variants, today, settings.forecast.closedRanges);
+          factors = factorsOf(evidence);
+          backtestCorrections = pastCorrections(snapshot.asOf, evidence, windows, ids);
+        } catch (error) {
+          console.error(`Forecast factors unavailable for business ${businessId}.`, error);
+        }
+        const adjustments = adjustmentsOf(factors, ids);
+        snapshot = await attachForecasts(snapshot, settings, { promotions, corrections, adjustments, backtestCorrections });
         accuracy = measureAccuracy(windows, corrections, today, await this.previousAccuracy(businessId));
       } catch (error) {
         if (!(error instanceof HttpError) || (error.statusCode !== 502 && error.statusCode !== 503)) throw error;
@@ -415,6 +434,7 @@ export class AiInsightsService {
           forecasts: await persistForecasts(tx, businessId, run.id, snapshot),
           replenishment: await persistReplenishment(tx, businessId, run.id, analysis.replenishment),
           forecastAccuracy: accuracy,
+          forecastFactors: factors,
         } : {}),
       }), forecastAvailable);
       return { runId: run.id, ...summary, warnings: analysis.warnings };

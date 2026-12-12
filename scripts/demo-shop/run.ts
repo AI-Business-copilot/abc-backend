@@ -4,7 +4,7 @@
  * running costs, close the till; the weekly analysis runs as the scheduled job would. Today ends with the morning's
  * sales and the till still open.
  *
- *   npm run demo:run -- --business <business_id> [--days 100] [--seed 2026]
+ *   npm run demo:run -- --business <business_id> [--days 200] [--seed 2026]
  *
  * It only runs on a shop with no products and no orders yet, and it never touches another shop.
  *
@@ -34,9 +34,9 @@ import { salesService } from "../../src/modules/sales/sales.service";
 import { vendorReturnsService } from "../../src/modules/vendor-returns/vendor-returns.service";
 import { AUDIT_CATEGORY, PRODUCTS, markDays, productByCode, supplierByKey, type ProductSpec, type SupplierKey } from "./catalog";
 import {
-  AUDIT, AUTO_ORDER_UNTIL, DEAD_STOCK_UNITS, LAUNCHES, LOT_EVENTS, MANUAL_ORDERS, ONE_OFF_SALES, PROMOTIONS, SELL_OUTS,
+  AUDIT, AUTO_ORDER_UNTIL, DEAD_STOCK_UNITS, LAUNCHES, LOT_EVENTS, MANUAL_ORDERS, ONE_OFF_SALES, PROMOTION_NOTICE_DAYS, SELL_OUTS,
   SPECIAL_LOTS, TOP_UPS, addDays, analysisOn, atShop, demandScale, setDemandScale, costOn, customerReturnOn, daysBetween, demandOn, doubleDay, expensesOn, hm, isoDay, paidInCash,
-  payrollDue, planDay, roundUp, shiftExpenseOn, specialLotQty, type LotEvent, type PlannedOrder,
+  payrollDue, planDay, promotionsFor, roundUp, shiftExpenseOn, specialLotQty, type LotEvent, type PlannedOrder,
 } from "./scenario";
 import { addProduct, loadBase, seedBase, type Base, type VariantRef } from "./seed-base";
 
@@ -57,15 +57,27 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 const refused = (error: unknown) => { const status = statusOf(error); return typeof status === "number" && status < 500; };
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Retries what failed for a reason other than the business rules (the database is remote). */
-async function retry<T>(label: string, work: () => Promise<T>): Promise<T> {
+/** Waits between attempts: the remote database can be gone for minutes, so about eight minutes in all before giving up. */
+const RETRY_WAITS_MS = [2_000, 5_000, 10_000, 20_000, 40_000, 60_000, 90_000, 120_000, 120_000];
+
+/**
+ * Retries what failed for a reason other than the business rules (the database is remote). A dropped connection can hide a
+ * write that went through, so before each new attempt `done` is asked whether the work is already in the database: if it
+ * returns something, that is the result and nothing is written twice. A failed check counts as not done.
+ */
+async function retry<T, D = T>(label: string, work: () => Promise<T>, done?: () => Promise<D | null | undefined>): Promise<T | D> {
   for (let attempt = 1; ; attempt += 1) {
     try {
       return await work();
     } catch (error) {
-      if (refused(error) || attempt >= 4) throw error;
+      if (refused(error) || attempt > RETRY_WAITS_MS.length) throw error;
       console.warn(`    ! ${label}: ${messageOf(error)} (thử lại lần ${attempt})`);
-      await sleep(1500 * attempt);
+      await sleep(RETRY_WAITS_MS[attempt - 1]);
+      const already = done ? await done().catch(() => null) : null;
+      if (already) {
+        console.warn(`    ! ${label}: lần trước đã ghi được, đi tiếp`);
+        return already;
+      }
     }
   }
 }
@@ -235,7 +247,7 @@ class DemoShop {
       if (!this.live(product.code, this.firstDay)) continue;
       const special = SPECIAL_LOTS.find((lot) => lot.product === product.code && lot.day === "OPENING");
       for (const variant of this.variantsOf(product.code)) {
-        const qty = special ? specialLotQty(special, this.firstDay)
+        const qty = special ? specialLotQty(special, this.firstDay, this.today)
           : product.code === "TT-KHOACGIO" ? DEAD_STOCK_UNITS
           : roundUp(Math.max(product.demand * demandScale() * variant.share * 30, product.minOrderQty), product.orderMultiple);
         const lines = bySupplier.get(product.supplier) ?? [];
@@ -261,7 +273,7 @@ class DemoShop {
     const created = await retry(`đặt ${code}`, () => purchasesWriteService.createOrder(this.businessId, this.base.owner.authUserId, {
       poCode: code, supplierId: this.base.suppliers.get(supplier), orderDate: this.iso(day), expectedDeliveryDate: this.iso(expectedDay),
       items: lines.map((line, index) => ({ variantId: line.variant.id, orderedQty: line.qty, unitPrice: costs[index] })),
-    }, status));
+    }, status), () => prisma.purchaseOrder.findFirst({ where: { businessId: this.businessId, poCode: code }, include: { purchaseOrderItems: true } }));
     this.stats.purchaseOrders += 1;
     if (status === "DRAFT") return;
     const itemOf = new Map(created.purchaseOrderItems.map((item) => [item.variantId, item.id]));
@@ -280,7 +292,7 @@ class DemoShop {
           const lot = line.lot ?? this.lotFor(line.variant.product, day);
           return { poItemId: line.poItemId, receivedQty: line.qty, actualCost: line.cost, ...(lot ? { lotNumber: lot.number, expirationDate: lot.expiry, manufacturingDate: lot.manufactured } : {}) };
         }),
-      }));
+      }), () => prisma.purchaseReceipt.findFirst({ where: { businessId: this.businessId, receiptCode: code } }));
       this.stats.receipts += 1;
       for (const line of order.lines) {
         const tag = SPECIAL_LOTS.find((lot) => line.lot?.number.endsWith(`-${lot.tag}`))?.tag;
@@ -346,7 +358,7 @@ class DemoShop {
     this.at(day, hm(21, 10));
     await this.paySuppliers(day);
     await this.closeShift(day);
-    if (analysisOn(day)) {
+    if (analysisOn(day, this.firstDay)) {
       this.at(day, hm(22));
       await this.analyse();
     }
@@ -361,8 +373,9 @@ class DemoShop {
 
   private async openShift(day: number) {
     this.at(day, day === this.target ? hm(6, 50) : hm(7, 50));
-    const result = await retry("mở ca", () => cashShifts.openShift(this.businessId, this.base.owner.id, { openingCash: this.openingCash }, true));
-    this.shiftId = result.shift.id;
+    const opened = () => prisma.cashShift.findFirst({ where: { businessId: this.businessId, userId: this.base.owner.id, status: "OPEN" } });
+    const result = await retry("mở ca", async () => (await cashShifts.openShift(this.businessId, this.base.owner.id, { openingCash: this.openingCash }, true)).shift, opened);
+    this.shiftId = result.id;
   }
 
   private async closeShift(day: number) {
@@ -374,7 +387,8 @@ class DemoShop {
     }
     this.at(day, hm(21, 30));
     const actual = await this.drawer();
-    await retry("đóng ca", () => cashShifts.closeShift(this.businessId, this.base.owner.id, this.shiftId!, { actualCash: actual.toFixed(2) }, true));
+    await retry("đóng ca", () => cashShifts.closeShift(this.businessId, this.base.owner.id, this.shiftId!, { actualCash: actual.toFixed(2) }, true),
+      () => prisma.cashShift.findFirst({ where: { id: this.shiftId!, status: { not: "OPEN" } } }));
     this.openingCash = actual;
     this.shiftId = null;
   }
@@ -410,10 +424,10 @@ class DemoShop {
     try {
       const draft = await retry(`đơn ${code}`, () => salesService.create(this.businessId, this.base.owner.authUserId, {
         orderCode: code, shiftId: this.shiftId, items: lines.map((line) => ({ variantId: line.variant!.id, quantity: line.qty })),
-      }));
+      }), () => prisma.order.findFirst({ where: { businessId: this.businessId, orderCode: code } }));
       await retry(`thu tiền ${code}`, () => salesService.complete(this.businessId, this.base.owner.authUserId, draft.id, {
         confirmed: true, paymentMethod: paidInCash(this.seed, code) ? "CASH" : "BANK_TRANSFER", amount: draft.totalNetAmount.toFixed(2),
-      }));
+      }), () => prisma.order.findFirst({ where: { id: draft.id, status: "COMPLETED" } }));
       this.stats.orders += 1;
       this.stats.units += lines.reduce((sum, line) => sum + line.qty, 0);
       return true;
@@ -578,7 +592,7 @@ class DemoShop {
       const lead = supplierByKey.get(product.supplier)!.leadTimeDays;
       if (Math.max(lot.day - lead, this.firstDay) !== day) continue;
       const variant = this.variantsOf(product.code)[0];
-      await this.order(day, product.supplier, [{ variant, qty: specialLotQty(lot, this.firstDay), lot: this.lotFor(product, lot.day, lot.tag, this.iso(lot.expiryDay)) }], lot.day);
+      await this.order(day, product.supplier, [{ variant, qty: specialLotQty(lot, this.firstDay, this.today), lot: this.lotFor(product, lot.day, lot.tag, this.iso(lot.expiryDay)) }], lot.day);
     }
 
     // Orders placed by hand: one still on its way, one late, one left as a draft.
@@ -592,16 +606,17 @@ class DemoShop {
 
   private async promotions(day: number) {
     this.at(day, hm(7, 40));
-    for (const promotion of PROMOTIONS) {
-      if (Math.max(promotion.from, this.firstDay) !== day) continue;
+    for (const promotion of promotionsFor(this.today)) {
+      // Planned a week ahead, like a shop that announces its sales; one that started before the history is made on its first day.
+      if (Math.max(promotion.from - PROMOTION_NOTICE_DAYS, this.firstDay) !== day) continue;
       await retry("khuyến mãi", () => promotionsService.create(this.businessId, this.base.owner.authUserId, {
         name: promotion.name, discountType: "PERCENTAGE", discountValue: promotion.percent, scope: "PRODUCT",
-        targetIds: [this.base.templates.get(promotion.product)], startsAt: atShop(this.iso(promotion.from), 0).toISOString(),
+        targetIds: promotion.products.map((code) => this.base.templates.get(code)), startsAt: atShop(this.iso(promotion.from), 0).toISOString(),
         endsAt: atShop(this.iso(promotion.to), hm(23, 59)).toISOString(),
       }));
     }
-    if (this.storeSale === day) {
-      const iso = this.iso(day);
+    if (this.storeSale !== null && Math.max(this.storeSale - PROMOTION_NOTICE_DAYS, this.firstDay) === day) {
+      const iso = this.iso(this.storeSale);
       await retry("khuyến mãi", () => promotionsService.create(this.businessId, this.base.owner.authUserId, {
         name: `Ngày đôi ${iso.slice(8, 10)}/${iso.slice(5, 7)}: giảm 10% toàn cửa hàng`, discountType: "PERCENTAGE", discountValue: 10, scope: "STORE",
         targetIds: [], startsAt: atShop(iso, 0).toISOString(), endsAt: atShop(iso, hm(23, 59)).toISOString(),
@@ -709,7 +724,7 @@ if (require.main === module) {
   (async () => {
     const businessId = argument("business");
     if (!businessId || !/^[0-9a-f-]{36}$/i.test(businessId)) throw new Error("Thiếu --business <business_id>.");
-    const days = Number(argument("days") ?? 100);
+    const days = Number(argument("days") ?? 200);
     if (!Number.isInteger(days) || days < 60 || days > 200) throw new Error("--days phải từ 60 đến 200 (phân tích cần ít nhất 60 ngày, đánh giá dự báo cần ~95).");
     const seed = Number(argument("seed") ?? 2026);
     const scale = Number(argument("scale") ?? 1);

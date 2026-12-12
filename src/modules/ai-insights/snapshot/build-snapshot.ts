@@ -140,6 +140,7 @@ export async function buildSnapshot(businessId: string, today: string, options: 
         sku: string;
         name: string;
         category: string | null;
+        categoryPath: string[] | null;
         templateId: string;
         categoryId: string | null;
         costPrice: number;
@@ -153,6 +154,11 @@ export async function buildSnapshot(businessId: string, today: string, options: 
       }>
     >`
       SELECT pv."id", pv."sku", pt."name", c."name" AS "category", pt."id" AS "templateId", pt."category_id" AS "categoryId",
+             (WITH RECURSIVE up AS (
+                SELECT k."name", k."parent_id", 0 AS "depth" FROM "categories" k WHERE k."id" = pt."category_id"
+                UNION ALL
+                SELECT p."name", p."parent_id", up."depth" + 1 FROM "categories" p JOIN up ON p."id" = up."parent_id" WHERE up."depth" < 8
+              ) SELECT array_agg(up."name" ORDER BY up."depth") FROM up) AS "categoryPath",
              pv."cost_price"::float8 AS "costPrice",
              pv."base_price"::float8 AS "basePrice",
              pv."lead_time_days" AS "leadTimeDays",
@@ -404,6 +410,7 @@ export async function buildSnapshot(businessId: string, today: string, options: 
         sku: row.sku,
         name: row.name,
         category: row.category,
+        categoryPath: row.categoryPath ?? (row.category ? [row.category] : []),
         costPrice: row.costPrice,
         leadTimeDays: row.leadTimeDays,
         safetyStockQty: row.safetyStockQty,

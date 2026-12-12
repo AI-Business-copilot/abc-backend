@@ -1,0 +1,250 @@
+require("ts-node/register/transpile-only");
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { measureFactors, observedDays, eventsOn, levelsOf, adjustmentsOf, FACTOR_RULES } = require("../src/modules/ai-forecast/forecast-factors");
+const { addDays } = require("../src/modules/ai-insights/snapshot/build-snapshot");
+
+// Weeks of model forecasts made every Sunday from this day on.
+const FIRST = "2026-06-07";
+const weekdayOf = (day) => (new Date(`${day}T00:00:00Z`).getUTCDay() + 6) % 7;
+
+/** Days of `products` products over `weeks` weeks; `shape(day)` gives what sold over the model's forecast of 2 a day. */
+function shopDays({ weeks, products = 6, segments = [null], shape = () => 1, tag = () => ({}) }) {
+  const days = [];
+  for (let w = 0; w < weeks; w++) {
+    const asOf = addDays(FIRST, 7 * w);
+    for (let p = 0; p < products; p++) {
+      const segment = segments[p % segments.length];
+      for (let step = 1; step <= 7; step++) {
+        const day = addDays(asOf, step);
+        const base = { block: `v${p}|${asOf}`, variantId: `v${p}`, segments: { PROMOTION: segment, gift: segment }, segment, asOf, day, weekday: weekdayOf(day), predicted: 2,
+          plannedDiscount: 0, actualDiscount: 0, promotionId: null, events: [] };
+        const row = { ...base, ...tag(base, w, p) };
+        days.push({ ...row, actual: 2 * shape(row, w, p) });
+      }
+    }
+  }
+  return days;
+}
+const find = (result, key, extra = {}) => result.factors.find((factor) => factor.key === key
+  && Object.entries(extra).every(([name, value]) => factor[name] === value));
+
+test("a shop that sells more at the weekend than the model thought gets a weekday pattern, once it has eight weeks", () => {
+  const pattern = [0.85, 0.85, 0.85, 0.9, 1.05, 1.3, 1.2];
+  const full = measureFactors(shopDays({ weeks: 10, shape: (row) => pattern[row.weekday] }), "2026-08-20");
+  const weekday = find(full, "WEEKDAY");
+  assert.equal(weekday.status, "READY");
+  assert.ok(weekday.values[5] > 1.15 && weekday.values[0] < 0.92, `got ${weekday.values}`);
+  assert.ok(Math.abs(weekday.values.reduce((a, b) => a + b, 0) / 7 - 1) < 0.02, "the pattern keeps the level");
+  assert.ok(weekday.check.after < weekday.check.before);
+  const short = find(measureFactors(shopDays({ weeks: 5, shape: (row) => pattern[row.weekday] }), "2026-07-20"), "WEEKDAY");
+  assert.deepEqual([short.status, short.waitingFor, short.evidence.weeks, short.required.weeks], ["WAITING", "DATA", 5, 8]);
+  assert.equal(short.values, undefined);
+});
+
+test("a forecast that was only too high overall is left to the level correction, not read as a weekday effect", () => {
+  const result = measureFactors(shopDays({ weeks: 10, shape: () => 0.6 }), "2026-08-20");
+  assert.equal(find(result, "WEEKDAY").status, "NO_CHANGE");
+});
+
+const promoWeeks = (lift, weeks = 10, products = 8) => shopDays({
+  products,
+  weeks,
+  // Every other week the first three days of each product are on a 20% promotion the forecast knew about.
+  tag: (row, w) => (w % 2 === 0 && row.day <= addDays(row.asOf, 3)
+    ? { plannedDiscount: 0.2, actualDiscount: 0.2, promotionId: `promo-${w}` } : {}),
+  shape: (row) => (row.actualDiscount > 0 ? lift : 1),
+});
+
+test("promotions that sold 40% more than the model expected give a shop multiplier above 1 that would have helped", () => {
+  const promo = find(measureFactors(promoWeeks(1.4), "2026-08-20"), "PROMOTION", { scope: "SHOP" });
+  assert.equal(promo.status, "READY");
+  assert.ok(promo.value > 1.3 && promo.value <= 1.4, `got ${promo.value}`);
+  assert.equal(promo.evidence.occasions, 5);
+  assert.ok(promo.check.after < promo.check.before);
+});
+
+test("a promotion factor is checked on its newest promotions, so it still holds in quiet weeks before the next one", () => {
+  // Three promotions in the first six weeks, then four weeks without any.
+  const days = shopDays({
+    weeks: 10, products: 8,
+    tag: (row, w) => (w % 2 === 0 && w < 6 && row.day <= addDays(row.asOf, 3)
+      ? { plannedDiscount: 0.2, actualDiscount: 0.2, promotionId: `promo-${w}` } : {}),
+    shape: (row) => (row.actualDiscount > 0 ? 1.4 : 1),
+  });
+  const promo = find(measureFactors(days, "2026-08-20"), "PROMOTION", { scope: "SHOP" });
+  assert.equal(promo.status, "READY");
+  assert.ok(promo.check.days >= FACTOR_RULES.minCheckDays && promo.check.after < promo.check.before);
+  // A long first promotion, then two that ran one day on one product: the newest hold too few days for a verdict.
+  const thin = shopDays({
+    weeks: 10, products: 8,
+    tag: (row, w, p) => ((w === 0 || ((w === 2 || w === 4) && p === 0 && row.day === addDays(row.asOf, 1)))
+      ? { plannedDiscount: 0.2, actualDiscount: 0.2, promotionId: `promo-${w}` } : {}),
+    shape: (row) => (row.actualDiscount > 0 ? 1.4 : 1),
+  });
+  const waiting = find(measureFactors(thin, "2026-08-20"), "PROMOTION", { scope: "SHOP" });
+  assert.deepEqual([waiting.status, waiting.waitingFor], ["WAITING", "CHECK"]);
+});
+
+test("a promotion the model already got right needs no change, and too few promotions wait", () => {
+  assert.equal(find(measureFactors(promoWeeks(1), "2026-08-20"), "PROMOTION", { scope: "SHOP" }).status, "NO_CHANGE");
+  const few = find(measureFactors(promoWeeks(1.4, 3), "2026-07-01"), "PROMOTION", { scope: "SHOP" });
+  assert.deepEqual([few.status, few.waitingFor, few.evidence.occasions, few.value], ["WAITING", "DATA", 2, null]);
+});
+
+test("a promotion the forecast did not know about, or that ran deeper than planned, says nothing about the model", () => {
+  const days = shopDays({
+    weeks: 10,
+    tag: (row, w) => (row.day <= addDays(row.asOf, 2)
+      ? (w % 2 ? { plannedDiscount: 0, actualDiscount: 0.3, promotionId: `late-${w}` } : { plannedDiscount: 0.1, actualDiscount: 0.4, promotionId: `deep-${w}` })
+      : {}),
+    shape: (row) => (row.actualDiscount > 0 ? 2 : 1),
+  });
+  const promo = find(measureFactors(days, "2026-08-20"), "PROMOTION", { scope: "SHOP" });
+  assert.deepEqual([promo.status, promo.evidence.days], ["WAITING", 0]);
+});
+
+test("gift days lift the products that react to them but not the others: each segment stands apart only on its own evidence", () => {
+  // Two gift occasions; in their build-up the products whose sales jump before gift days (lipstick) sold 80% above the
+  // forecast, the ones that do not move (cleanser) as forecast.
+  const occasions = { 2: "womens_day_intl:2026-06-25", 8: "womens_day_vn:2026-08-06" };
+  const days = shopDays({
+    weeks: 10, products: 12, segments: ["gift:STRONG_UP", "gift:FLAT"],
+    tag: (row, w) => (occasions[w] ? { events: [{ group: "gift", phase: "BUILDUP", occasion: occasions[w] }] } : {}),
+    shape: (row) => (row.events.length && row.segment === "gift:STRONG_UP" ? 1.8 : 1),
+  });
+  // The event weeks have no ordinary day, so the product's level from other weeks is used.
+  const result = measureFactors(days, "2026-08-20");
+  const lip = find(result, "EVENT", { scope: "SEGMENT", segment: "gift:STRONG_UP", group: "gift", phase: "BUILDUP" });
+  const clean = find(result, "EVENT", { scope: "SEGMENT", segment: "gift:FLAT", group: "gift", phase: "BUILDUP" });
+  const shop = find(result, "EVENT", { scope: "SHOP", group: "gift", phase: "BUILDUP" });
+  assert.equal(lip.evidence.occasions, 2);
+  assert.ok(lip.value > shop.value && shop.value > clean.value, `lip ${lip.value} shop ${shop.value} clean ${clean.value}`);
+  assert.ok(lip.value > 1.5 && clean.value < 1.2);
+  assert.equal(lip.status, "READY");
+});
+
+test("an event seen once waits for a second occasion", () => {
+  const days = shopDays({
+    weeks: 10,
+    tag: (row, w) => (w === 8 ? { events: [{ group: "shopping_day", phase: "BUILDUP", occasion: "singles_day:2026-08-11" }] } : {}),
+    shape: (row) => (row.events.length ? 1.5 : 1),
+  });
+  const shop = find(measureFactors(days, "2026-08-20"), "EVENT", { scope: "SHOP", group: "shopping_day" });
+  assert.deepEqual([shop.status, shop.waitingFor, shop.evidence.occasions, shop.required.occasions], ["WAITING", "DATA", 1, 2]);
+});
+
+test("event days are tagged with the build-up and after windows the model was trained with", () => {
+  const events = [{ id: "singles_day", date: "2026-11-11" }, { id: "national_day", date: "2026-09-02" }];
+  assert.deepEqual(eventsOn("2026-11-09", events), [{ group: "shopping_day", phase: "BUILDUP", occasion: "singles_day:2026-11-11" }]);
+  assert.deepEqual(eventsOn("2026-11-11", events).map((e) => e.phase), ["BUILDUP"]);
+  assert.deepEqual(eventsOn("2026-11-12", events).map((e) => e.phase), ["AFTER"]);
+  assert.deepEqual(eventsOn("2026-11-14", events), []);
+  assert.deepEqual(eventsOn("2026-09-02", events), [], "holidays outside the trained events are not a factor");
+});
+
+test("the level of a week comes from its ordinary days, or from the product when the week has too few", () => {
+  const days = shopDays({ weeks: 2, products: 1, shape: (row, w) => (w === 0 ? 1.5 : 1),
+    tag: (row, w) => (w === 1 && row.day > addDays(row.asOf, 1) ? { plannedDiscount: 0.2, actualDiscount: 0.2, promotionId: "p" } : {}) });
+  const level = levelsOf(days);
+  assert.equal(level(days[0]), 1.5);
+  // Week 2 has a single ordinary day, so it takes the product's level over all eight.
+  assert.ok(Math.abs(level(days[7]) - (7 * 3 + 1 * 2) / (8 * 2)) < 1e-9);
+  assert.equal(FACTOR_RULES.minLevelDays, 3);
+});
+
+test("only days that ended in stock, with the shop open and not already selling at publication are observed", () => {
+  const firstDay = "2026-06-01";
+  const sales = Array(60).fill(3);
+  const stockout = Array(60).fill(false);
+  stockout[9] = true; // 2026-06-10
+  stockout[10] = null; // 2026-06-11
+  const model = (asOf, extra = {}) => ({ asOf, issuedAt: new Date(`${asOf}T20:00:00Z`), availableAt: new Date(`${asOf}T20:00:00Z`),
+    dailyRates: Array(28).fill(2.4), scale: 1.2, byModel: true, events: [], ...extra });
+  const record = {
+    variantId: "v", segments: { gift: "gift:UP" }, plan: { productTemplateId: "t", categoryId: "c" }, firstDay, completeThrough: "2026-07-20",
+    sales, stockout, firstSale: (day) => (day === "2026-06-15" ? new Date("2026-06-14T19:00:00Z") : null),
+    forecasts: [
+      model("2026-06-07"), model("2026-06-10"), // three days after the first: skipped, the weeks would overlap
+      model("2026-06-14", { availableAt: new Date("2026-06-14T19:30:00Z") }), // published after the first sale of 15/6
+      model("2026-06-21", { byModel: false }),
+      model("2026-07-19"), // its week is not over
+    ],
+  };
+  const promotions = [{ id: "p", discountType: "PERCENTAGE", discountValue: 20, scope: "STORE", minOrderAmount: null,
+    startsAt: Date.parse("2026-06-08T00:00:00+07:00"), endsAt: Date.parse("2026-06-09T00:00:00+07:00"), productTemplateIds: [], categoryIds: [],
+    createdAt: Date.parse("2026-06-08T10:00:00+07:00") }];
+  const days = observedDays(record, promotions, { categoryAncestors: {} }, [{ from: "2026-06-13", to: "2026-06-13" }], []);
+  assert.deepEqual(days.map((d) => d.day), [
+    "2026-06-16", "2026-06-17", "2026-06-18", "2026-06-19", "2026-06-20", "2026-06-21",
+    "2026-06-08", "2026-06-09", "2026-06-12", "2026-06-14",
+  ]);
+  assert.equal(days[0].predicted, 2, "the model's own figure, before the level correction");
+  const first = days.find((d) => d.day === "2026-06-08");
+  // The promotion was created after the forecast, so it was not planned; it still happened.
+  assert.deepEqual([first.plannedDiscount, first.actualDiscount, first.promotionId], [0, 0.2, "p"]);
+  const recorded = observedDays({ ...record, forecasts: [model("2026-06-07", { plannedDiscounts: [0.2, ...Array(27).fill(0)] })] },
+    promotions, { categoryAncestors: {} }, [], []);
+  assert.equal(recorded[0].plannedDiscount, 0.2, "a recorded plan wins over rebuilding it");
+  // A forecast that already carried the shop's factors is measured on the model's own figure, or the factor would undo itself.
+  const adjusted = observedDays({ ...record, forecasts: [model("2026-06-07", { factorMultipliers: [1.5, ...Array(27).fill(1)] })] },
+    promotions, { categoryAncestors: {} }, [], []);
+  assert.equal(adjusted[0].predicted, 2 / 1.5);
+  assert.equal(adjusted[1].predicted, 2);
+});
+
+test("stored forecasts are read with their correction, events and plan, and only model forecasts count", () => {
+  const { recordForecastOf, shopEventsOf } = require("../src/modules/ai-forecast/forecast-factors.service");
+  const row = (overrides) => ({
+    variantId: "v", asOf: new Date("2026-11-01T00:00:00Z"), issuedAt: new Date("2026-11-01T18:00:00Z"), finishedAt: new Date("2026-11-01T18:05:00Z"),
+    dailyRates: Array(28).fill(2), scale: 1.2, reason: "MODEL", events: [{ id: "singles_day", date: "2026-11-11", daysFromOrigin: 10 }],
+    planned: Array(28).fill(0), multipliers: null, ...overrides,
+  });
+  const read = recordForecastOf(row({}));
+  assert.equal(read.asOf, "2026-11-01");
+  assert.equal(read.scale, 1.2);
+  assert.equal(read.byModel, true);
+  assert.equal(read.availableAt.toISOString(), "2026-11-01T18:05:00.000Z");
+  assert.deepEqual(read.events, [{ id: "singles_day", date: "2026-11-11" }]);
+  assert.equal(read.plannedDiscounts.length, 28);
+  assert.equal(recordForecastOf(row({ reason: "BASELINE_FALLBACK" })).byModel, false);
+  assert.equal(recordForecastOf(row({ scale: null, planned: null })).scale, 1);
+  assert.equal(recordForecastOf(row({ scale: null, planned: null })).plannedDiscounts, undefined);
+  assert.equal(recordForecastOf(row({ dailyRates: null })), null);
+  assert.equal(recordForecastOf(row({ multipliers: Array(28).fill(1.2) })).factorMultipliers[0], 1.2);
+  assert.equal(recordForecastOf(row({ multipliers: [0, ...Array(27).fill(1)] })).factorMultipliers, undefined, "a zero would divide by nothing");
+  // A past event only stays in the forecasts made before it, so the shop's events are gathered from all of them.
+  const later = recordForecastOf(row({ asOf: new Date("2026-11-20T00:00:00Z"), events: [{ id: "black_friday", date: "2026-11-27" }] }));
+  assert.deepEqual(shopEventsOf([read, later, read]).map((event) => event.id), ["singles_day", "black_friday"]);
+});
+
+test("a product's next forecast takes the factors that passed the check: its segment's when that has evidence, else the shop's", () => {
+  const factor = (overrides) => ({ key: "EVENT", scope: "SHOP", segment: null, status: "READY", value: 1.2,
+    evidence: { days: 30, occasions: 2, weeks: 2 }, required: { days: 20, occasions: 2, weeks: 0 }, check: null, ...overrides });
+  const factors = {
+    measuredAt: "2026-11-29", days: 500, products: 3,
+    factors: [
+      factor({ key: "WEEKDAY", value: null, values: [0.9, 0.9, 0.9, 1, 1, 1.2, 1.2] }),
+      factor({ key: "PROMOTION", status: "NO_CHANGE", value: 1.02 }),
+      factor({ group: "gift", phase: "BUILDUP", value: 1.2 }),
+      factor({ group: "gift", phase: "BUILDUP", scope: "SEGMENT", segment: "gift:STRONG_UP", value: 1.7 }),
+      factor({ group: "gift", phase: "BUILDUP", scope: "SEGMENT", segment: "gift:FLAT", status: "NOT_HELPFUL", value: 0.9 }),
+      factor({ group: "gift", phase: "BUILDUP", scope: "SEGMENT", segment: "gift:UP", status: "WAITING", value: null }),
+      factor({ group: "gift", phase: "AFTER", status: "WAITING", value: null }),
+    ],
+    behaviour: {
+      lipstick: { gift: { segment: "gift:STRONG_UP" } },
+      cleanser: { gift: { segment: "gift:FLAT" } },
+      cream: { gift: { segment: "gift:UP" } },
+    },
+  };
+  const result = adjustmentsOf(factors, ["lipstick", "cleanser", "cream", "new"]);
+  assert.deepEqual(result.get("lipstick"), { weekday: [0.9, 0.9, 0.9, 1, 1, 1.2, 1.2], events: { gift: { buildup: 1.7 } } });
+  // Its own segment measured and did not help: the shop's factor is not forced on it.
+  assert.deepEqual(result.get("cleanser"), { weekday: [0.9, 0.9, 0.9, 1, 1, 1.2, 1.2] });
+  // Its segment is still waiting: it goes with the shop.
+  assert.deepEqual(result.get("cream").events, { gift: { buildup: 1.2 } });
+  assert.deepEqual(result.get("new").events, { gift: { buildup: 1.2 } });
+  assert.equal(result.get("new").promotion, undefined, "no change needed is not sent");
+  assert.equal(adjustmentsOf(null, ["x"]).size, 0);
+});
