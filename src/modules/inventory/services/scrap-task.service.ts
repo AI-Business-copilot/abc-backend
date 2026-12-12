@@ -1,12 +1,9 @@
 import { HttpError } from "../../../shared/http/http-error";
 import { prisma } from "../../../shared/infrastructure/database/prisma.client";
-import { LotStatusService } from "./lot-status.service";
 import { assertOwner, assertUuid, type ScrapActor } from "./scrap-access";
 
-const lotStatusService = new LotStatusService();
-
 /**
- * F08: the Owner hands an expired lot over to one employee, who then files the scrap order.
+ * F08: the Owner hands a lot over to one employee, who then files the scrap order.
  *
  * The evidence photos have to come from the person who stands in front of the goods, so the
  * Owner never files the order himself. Handing the lot over is how he puts the work on a desk
@@ -17,11 +14,12 @@ const lotStatusService = new LotStatusService();
  */
 export class ScrapTaskService {
   /**
-   * The Owner puts an expired lot on an employee's desk.
+   * The Owner puts a lot on an employee's desk.
    *
-   * Only an expired lot can be given over: a lot that still has shelf life is not to be scrapped
-   * yet. A lot that already has an order waiting for review is left alone, because that order
-   * is the decision in progress.
+   * Any lot that still holds goods can be given over, whatever its expiry date: the owner may
+   * want a healthy lot taken off the shelf too. A lot with nothing left has nothing to scrap.
+   * A lot that already has an order waiting for review is left alone, because that order is
+   * the decision in progress.
    */
   async assignScrapTask(
     businessId: string,
@@ -38,7 +36,7 @@ export class ScrapTaskService {
 
     const lotItem = await prisma.productLotItem.findFirst({
       where: { id: lotItemId, businessId },
-      select: { id: true, expirationDate: true, status: true },
+      select: { id: true, variantId: true, status: true },
     });
     if (!lotItem) {
       throw new HttpError(404, "Lot item not found");
@@ -46,10 +44,14 @@ export class ScrapTaskService {
     if (lotItem.status === "SCRAPPED") {
       throw new HttpError(409, "Lô hàng này đã được hủy.");
     }
-    // Only expired goods are to be scrapped, so only an expired lot can be given over.
-    if (lotStatusService.calculateStatus(lotItem.expirationDate) !== "UNUSABLE") {
-      const days = lotStatusService.getDaysUntilExpiry(lotItem.expirationDate);
-      throw new HttpError(409, `Chỉ lô hết hạn mới được giao việc hủy hàng. Lô này còn ${days} ngày sử dụng.`);
+    // The lot must still hold goods: a lot with nothing left has nothing to scrap.
+    const balance = await prisma.inventoryBalance.findFirst({
+      where: { businessId, variantId: lotItem.variantId, lotItemId },
+      select: { quantityOnHand: true, damagedQuantity: true },
+    });
+    const stockQty = (balance?.quantityOnHand ?? 0) + (balance?.damagedQuantity ?? 0);
+    if (stockQty <= 0) {
+      throw new HttpError(409, "Lô hàng này không còn tồn kho để giao việc hủy.");
     }
 
     // A waiting order is the decision in progress: handing the lot over now would put two

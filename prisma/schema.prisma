@@ -706,7 +706,7 @@ model ProductLotItem {
   quarantineNote        String?   @map("quarantine_note") @db.VarChar(500)
   /// O ke dang chua lo hang nay. Khi gan vi tri, o ke duoc tao tu dong neu chua co.
   shelfCellId           String?   @map("shelf_cell_id") @db.Uuid
-  /// F08: the employee the Owner handed this expired lot to, so that only that employee files
+  /// F08: the employee the Owner handed this lot to, so that only that employee files
   /// the scrap order. Null when nobody was given the lot, and then any employee may file it.
   scrapAssignedToUserId String?   @map("scrap_assigned_to_user_id") @db.Uuid
   /// The Owner who handed the lot over. Kept for the trail, next to the task itself.
@@ -754,6 +754,11 @@ model InventoryBalance {
   quantityOnHand  Int       @default(0) @map("quantity_on_hand")
   /// SQL CHECK (damaged_quantity >= 0); can ap dung bang SQL rieng.
   damagedQuantity Int       @default(0) @map("damaged_quantity")
+  /// The units pulled off the shelf and waiting for a scrap decision (OLD_STOCK). They are not
+  /// broken and not lost yet, but they are not sellable either: the quantity left the shelf when
+  /// the order was raised and comes back when the order is rejected or cancelled.
+  /// SQL CHECK (held_quantity >= 0); can ap dung bang SQL rieng.
+  heldQuantity    Int       @default(0) @map("held_quantity")
   lastCountedAt   DateTime? @map("last_counted_at") @db.Timestamptz(6)
   outOfStockSince DateTime? @map("out_of_stock_since") @db.Timestamptz(6)
   updatedAt       DateTime? @default(now()) @map("updated_at") @db.Timestamptz(6)
@@ -1547,6 +1552,11 @@ model ScrapOrder {
   totalLossValue      Decimal?  @default(dbgenerated()) @map("total_loss_value") @db.Decimal(14, 2)
   /// SQL CHECK (scrap_source IN ('DAMAGED_STOCK', 'SELLABLE_STOCK')); can ap dung bang SQL rieng.
   scrapSource         String    @default("DAMAGED_STOCK") @map("scrap_source") @db.VarChar(30)
+  /// What the order covers: LOT_EXPIRED (the whole lot of an expired lot item), DEFECTIVE_UNITS
+  /// (only the broken units of a lot that is still sellable) or SELLABLE_UNITS (N good units of a
+  /// lot that is still sellable, taken off the shelf because they are old).
+  /// SQL CHECK (scrap_scope IN ('LOT_EXPIRED', 'DEFECTIVE_UNITS', 'SELLABLE_UNITS')); can ap dung bang SQL rieng.
+  scrapScope          String    @default("LOT_EXPIRED") @map("scrap_scope") @db.VarChar(30)
   /// The plain-text reason of the loss. The server writes it from the cause code, so the two
   /// can never disagree; staff never state it themselves.
   scrapReason         String    @map("scrap_reason") @db.VarChar(255)
@@ -1566,8 +1576,12 @@ model ScrapOrder {
   cancelledAt         DateTime? @map("cancelled_at") @db.Timestamptz(6)
   cancelledNote       String?   @map("cancelled_note") @db.VarChar(500)
   /// The cause of the loss as stated in the disposal dossier (Nghị định 320/2025/NĐ-CP).
-  /// SQL CHECK (cause_code IN ('EXPIRED', 'DAMAGED_TRANSIT', 'QUALITY_FAIL', 'OLD_STOCK')).
+  /// SQL CHECK (cause_code IN ('EXPIRED', 'OLD_STOCK', 'DAMAGED', 'QUALITY_FAIL')).
   causeCode           String?   @map("cause_code") @db.VarChar(50)
+  /// The detail of the loss, in the words of the staff: why exactly the goods are damaged
+  /// ("bị chuột gặm", "móp vỏ"). Needed for the causes that mean physical damage, hidden for the
+  /// others.
+  causeDetail         String?   @map("cause_detail") @db.VarChar(500)
   /// Reimbursement received from an insurer or a third party. Only the part of the loss that was
   /// not compensated may be deducted for corporate income tax (Nghị định 320/2025/NĐ-CP Điều 9
   /// khoản 2 điểm i7).
@@ -2245,6 +2259,10 @@ enum StockTransactionType {
   /// Written when the physical disposal is confirmed. It changes no stock: the quantity was
   /// already written off by the SCRAP_DISPOSAL row when the order was approved.
   SCRAP_PHYSICALLY_DISPOSED
+  /// Written when units of a sellable lot are pulled off the shelf because they are old. The
+  /// quantity left the sellable count when the order was raised and is written off by the
+  /// SCRAP_DISPOSAL row when the order is approved.
+  SCRAP_HELD
 
   @@map("stock_transaction_type")
 }

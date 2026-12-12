@@ -14,6 +14,8 @@ export const RESERVED_BUSINESS_ROLE_PERMISSION_CODES = new Set([
   "inventory.audit.approve",
   "inventory.scrap.approve",
   "inventory.scrap.assign",
+  // F10: gia von va loi nhuan chi danh cho Owner. Khong cap duoc cho vai tro nhan vien.
+  "finance.read",
 ]);
 
 export function isAssignableBusinessPermission(permission: { code: string; scope: string }) {

@@ -517,6 +517,7 @@ export async function confirmProductImport(
   productMapping: unknown,
   unitMapping: unknown,
   expectedDigest: unknown,
+  options: { finance: boolean },
 ) {
   if (typeof expectedDigest !== "string" || !/^[a-f0-9]{64}$/.test(expectedDigest)) {
     throw new HttpError(400, "Hãy xem trước file trước khi nhập.");
@@ -581,7 +582,8 @@ export async function confirmProductImport(
           where: { id: item.variantId },
           data: {
             barcode: item.barcode || undefined,
-            costPrice: money(item.costPrice),
+            // F10: chi Owner (co `finance.read`) moi duoc dat gia von.
+            ...(options.finance ? { costPrice: money(item.costPrice) } : {}),
             basePrice: money(item.basePrice),
             safetyStockQty: item.safetyStockQty,
             isActive: item.isActive,
@@ -604,7 +606,8 @@ export async function confirmProductImport(
           sku: item.sku,
           barcode,
           basePrice: money(item.basePrice),
-          costPrice: money(item.costPrice),
+          // F10: chi Owner (co `finance.read`) moi duoc dat gia von.
+          costPrice: options.finance ? money(item.costPrice) : new Prisma.Decimal(0),
           safetyStockQty: item.safetyStockQty,
           isActive: item.isActive,
         },

@@ -1,6 +1,7 @@
 import { Request, Response } from "express";
 import ExcelJS from "exceljs";
 import { HttpError } from "../../../shared/http/http-error";
+import { canReadFinance } from "../../../shared/finance/finance-access";
 import { buildProductWorkbook } from "../services/product-export.service";
 import { confirmProductImport, previewProductImport } from "../services/product-import.service";
 import { prisma } from "../../../shared/infrastructure/database/prisma.client";
@@ -53,14 +54,16 @@ export class ProductExcelController {
     try {
       const businessId = String(res.locals.businessId || "");
       if (!req.file) throw new HttpError(400, "Chọn file Excel .xlsx hoặc CSV UTF-8.");
+      const finance = canReadFinance(res.locals);
       const result = await confirmProductImport(
         businessId,
         req.file,
         parseMapping(req.body?.productMapping, "sản phẩm"),
         parseMapping(req.body?.unitMapping, "đơn vị quy đổi"),
         req.body?.digest,
+        { finance },
       );
-      return res.json(result);
+      return res.json({ ...result, costPriceApplied: finance });
     } catch (err: any) {
       console.error(err);
       return res.status(err.status || err.statusCode || 500).json({ message: err.message || "Lỗi hệ thống" });

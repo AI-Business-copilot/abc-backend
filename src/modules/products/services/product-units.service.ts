@@ -433,7 +433,7 @@ export class ProductUnitsService {
    * Tim hang hoa tu mot ma vach quet duoc. Uu tien tem cua lo hang, roi den tem cua don vi
    * (thung/hop), cuoi cung la ma cua bien the.
    */
-  async resolveBarcode(businessId: string, rawBarcode: unknown) {
+  async resolveBarcode(businessId: string, rawBarcode: unknown, finance = false) {
     const barcode = text(rawBarcode);
     if (!barcode) throw new BadRequestException("Thiếu mã vạch cần quét.");
 
@@ -453,7 +453,7 @@ export class ProductUnitsService {
     if (lotItem) {
       return {
         kind: "LOT_ITEM" as const,
-        variant: this.mapVariant(lotItem.variant),
+        variant: this.mapVariant(lotItem.variant, finance),
         unit: {
           id: null,
           name: lotItem.variant.template.unitOfMeasure || "Cái",
@@ -485,7 +485,7 @@ export class ProductUnitsService {
     if (variantUnit) {
       return {
         kind: "VARIANT_UNIT" as const,
-        variant: this.mapVariant(variantUnit.variant),
+        variant: this.mapVariant(variantUnit.variant, finance),
         unit: variantUnit.unit,
         lotItem: null,
       };
@@ -502,7 +502,7 @@ export class ProductUnitsService {
     if (variant) {
       return {
         kind: "VARIANT" as const,
-        variant: this.mapVariant(variant),
+        variant: this.mapVariant(variant, finance),
         unit: {
           id: null,
           name: variant.template.unitOfMeasure || "Cái",
@@ -529,13 +529,14 @@ export class ProductUnitsService {
       hasLotTracking: boolean | null;
       imageUrl: string | null;
     };
-  }) {
+  }, finance = false) {
     return {
       id: variant.id,
       sku: variant.sku,
       barcode: variant.barcode,
       basePrice: variant.basePrice,
-      costPrice: variant.costPrice,
+      // F10: gia von chi Owner duoc xem.
+      ...(finance ? { costPrice: variant.costPrice } : {}),
       productName: variant.template.name,
       templateId: variant.template.id,
       imageUrl: variant.template.imageUrl,

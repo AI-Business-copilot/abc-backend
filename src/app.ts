@@ -15,8 +15,12 @@ import { errorHandler } from "./shared/http/error-handler";
 
 const app = express();
 
+const corsOrigins = process.env.CORS_ORIGIN
+  ? process.env.CORS_ORIGIN.split(",").map((origin) => origin.trim()).filter(Boolean)
+  : undefined;
+
 app.use(helmet());
-app.use(cors());
+app.use(cors(corsOrigins && corsOrigins.length > 0 ? { origin: corsOrigins, credentials: true } : undefined));
 app.use(morgan("dev"));
 
 app.use(express.json({ limit: "10mb" }));

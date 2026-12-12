@@ -14,8 +14,12 @@ export const sellableSql = (today: string) => Prisma.sql`COALESCE(SUM(GREATEST(i
 
 export interface StockRow { id: string; sku: string; name: string; category: string | null; cost: number; leadTime: number; qty: number; physical: number }
 
-export async function stockRows(businessId: string, today: string, variantId?: string): Promise<StockRow[]> {
-  return prisma.$queryRaw<StockRow[]>`
+/**
+ * F10: gia von chi Owner duoc xem. Nguoi khong co `finance.read` nhan `cost = 0`
+ * de khong con so lieu gia von trong ket qua.
+ */
+export async function stockRows(businessId: string, today: string, variantId?: string, finance = true): Promise<StockRow[]> {
+  const rows = await prisma.$queryRaw<StockRow[]>`
     SELECT pv."id", pv."sku", pt."name", c."name" AS "category", pv."cost_price"::float8 AS "cost", pv."lead_time_days" AS "leadTime",
            ${sellableSql(today)} AS "qty",
            COALESCE(SUM(GREATEST(ib."quantity_on_hand" - ib."damaged_quantity", 0)), 0)::int AS "physical"
@@ -27,6 +31,7 @@ export async function stockRows(businessId: string, today: string, variantId?: s
     WHERE pv."business_id" = ${businessId}::uuid AND COALESCE(pv."is_active", TRUE) AND COALESCE(pt."is_active", TRUE)
       ${variantId ? Prisma.sql`AND pv."id" = ${variantId}::uuid` : Prisma.empty}
     GROUP BY pv."id", pt."name", c."name"`;
+  return finance ? rows : rows.map((row) => ({ ...row, cost: 0 }));
 }
 
 /** Units sold per variant over the last `days` complete days. */
@@ -75,8 +80,8 @@ export interface InsightRow {
 }
 
 /** Open findings of the latest analysis for one group or type, newest priority first. Only findings of the latest analysis count as current. */
-export async function findings(businessId: string, query: { group?: string; type?: string }, take: number) {
-  const [analysis, page] = await Promise.all([latestAnalysis(businessId), aiInsightsService.list(businessId, { ...query, pageSize: String(Math.max(1, Math.min(100, take * 3))) })]);
+export async function findings(businessId: string, query: { group?: string; type?: string }, take: number, finance = true) {
+  const [analysis, page] = await Promise.all([latestAnalysis(businessId), aiInsightsService.list(businessId, { ...query, pageSize: String(Math.max(1, Math.min(100, take * 3))) }, finance)]);
   const items = (page.items as unknown as InsightRow[]).map((row) => ({ ...row, metrics: (row.metrics ?? {}) as Record<string, unknown> }));
   return { analysis, total: page.total, items };
 }

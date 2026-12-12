@@ -34,7 +34,7 @@ export async function activeNotifications(scope: NotificationScope, now = new Da
       where: { assignedToUserId: userId, itemStatus: "IN_PROGRESS", audit: { businessId, status: "IN_PROGRESS" } },
       select: { id: true, auditId: true, rejectedAt: true, audit: { select: { countStartAt: true } }, variant: { select: { sku: true } } },
     }) : [],
-    // F08: the Owner handed this employee an expired lot, so the lot waits for their scrap order.
+    // F08: the Owner handed this employee a lot, so the lot waits for their scrap order.
     can("inventory.read") && can("inventory.lot.read") ? prisma.productLotItem.findMany({
       where: { businessId, scrapAssignedToUserId: userId },
       select: {
@@ -78,7 +78,7 @@ export async function activeNotifications(scope: NotificationScope, now = new Da
   }
   for (const task of scrapTasks) notifications.push({
     id: `scrap-task:${task.id}`, type: "SCRAP_ASSIGNED", title: "Bạn có lô hàng cần lập phiếu hủy",
-    message: `${task.variant.template?.name ?? task.variant.sku} (${task.variant.sku}), lô ${task.lot.lotNumber} đã hết hạn và đang chờ bạn lập phiếu hủy.`,
+    message: `${task.variant.template?.name ?? task.variant.sku} (${task.variant.sku}), lô ${task.lot.lotNumber} đang chờ bạn lập phiếu hủy.`,
     href: "/inventory/lots",
     occurredAt: (task.scrapAssignedAt ?? new Date(0)).toISOString(),
   });

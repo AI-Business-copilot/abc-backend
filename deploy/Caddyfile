@@ -1,0 +1,4 @@
+api.abccopilot.id.vn {
+  encode gzip zstd
+  reverse_proxy backend:5000
+}
