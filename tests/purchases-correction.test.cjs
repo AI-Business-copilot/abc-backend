@@ -14,6 +14,7 @@ function clone(v) {
   return v;
 }
 const tx = {
+  businessMembership: { findFirst: async () => state.owner === false ? null : { id } },
   user: { findUnique: async () => ({ id, status: "ACTIVE" }) },
   purchaseReceipt: {
     findFirst: async ({ where }) => { calls.push(where); return clone(state.receipt); },
@@ -105,8 +106,31 @@ test("later movements, audit lock, vendor returns or inconsistent inventory bloc
 });
 
 test("failure after inventory writes rolls everything back", async () => {
-  state.supplier.debtAmount = D("9999999999.99");
+  state.supplier.debtAmount = D("999999999999.99");
   await assert.rejects(service.correctReceipt(businessId, "auth", id, input(4, "11")), (err) => err.statusCode === 400);
   assert.equal(state.balance.quantityOnHand, 4); assert.equal(state.variant.costPrice.toFixed(2), "10.00");
   assert.equal(state.receipt.totalAmount.toFixed(2), "40.00"); assert.equal(state.ledger.length, 0);
+});
+
+test("correcting a short-closed order never reopens its remaining deliveries", async () => {
+  state.order.status = "CLOSED_SHORT";
+  state.order.purchaseOrderItems[0].orderedQty = 5;
+  await service.correctReceipt(businessId, "auth", id, input(5, "10"));
+  assert.equal(state.order.status, "CLOSED_SHORT");
+});
+
+test("staff cannot amend financial receipt values after the owner's approval", async () => {
+  state.owner = false;
+  await assert.rejects(service.correctReceipt(businessId, "auth", id, input()), err => err.statusCode === 403);
+  assert.equal(state.balance.quantityOnHand, 4);
+  assert.equal(state.ledger.length, 0);
+});
+
+test("receipt corrections cannot create new debt after the agreed payment limit is exhausted", async () => {
+  state.receipt.paidAmount = D(40); state.receipt.paymentCount = 1;
+  for (const policy of [{ paymentPolicy: "FULL_ON_RECEIPT", maxPayments: null }, { paymentPolicy: "INSTALLMENTS", maxPayments: 1 }]) {
+    Object.assign(state.order, policy);
+    await assert.rejects(service.correctReceipt(businessId, "auth", id, input(4, "11")), err => err.statusCode === 409);
+    assert.equal(state.receipt.totalAmount.toFixed(2), "40.00"); assert.equal(state.ledger.length, 0);
+  }
 });

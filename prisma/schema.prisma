@@ -24,6 +24,8 @@ model Business {
 
   memberships       BusinessMembership[]
   notificationReads NotificationRead[]
+  paymentSettings   BusinessPaymentSettings?
+  paymentConnections BusinessPaymentConnection[]
   invitations       BusinessInvitation[]
   auditLogs         PlatformAuditLog[]
   roles             Role[]
@@ -192,6 +194,36 @@ model AssistantMessage {
 }
 
 /// Read receipts for live operational notifications, scoped to each member and store.
+/// Private payment configuration. Accessed through owner-only backend endpoints.
+model BusinessPaymentSettings {
+  businessId       String    @id @map("business_id") @db.Uuid
+  bankBin          String?   @map("bank_bin") @db.VarChar(6)
+  bankName         String?   @map("bank_name") @db.VarChar(100)
+  accountNumber    String?   @map("account_number") @db.VarChar(19)
+  accountName      String?   @map("account_name") @db.VarChar(100)
+  payosConnectionId String? @map("payos_connection_id") @db.Uuid
+  payosConnection BusinessPaymentConnection? @relation(fields: [payosConnectionId], references: [id], onDelete: Restrict)
+  setupRequestedAt DateTime? @map("setup_requested_at") @db.Timestamptz(6)
+  updatedAt        DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  business         Business  @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@map("business_payment_settings")
+}
+
+/// Immutable encrypted credential versions, kept for in-flight payment requests.
+model BusinessPaymentConnection {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId String @map("business_id") @db.Uuid
+  encryptedCredentials String @map("encrypted_credentials") @db.Text
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  business Business @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  settings BusinessPaymentSettings[]
+  orders Order[]
+
+  @@index([businessId])
+  @@map("business_payment_connections")
+}
+
 model NotificationRead {
   businessId     String   @map("business_id") @db.Uuid
   userId         String   @map("user_id") @db.Uuid
@@ -556,6 +588,10 @@ model Supplier {
   address       String?   @db.Text
   taxCode       String?   @map("tax_code") @db.VarChar(30)
   note          String?   @db.Text
+  paymentTerms  String?   @map("payment_terms") @db.VarChar(1000)
+  paymentDueDays Int?     @map("payment_due_days")
+  paymentPolicy String?   @map("payment_policy") @db.VarChar(30)
+  maxPayments   Int?      @map("max_payments")
   isActive      Boolean   @default(true) @map("is_active")
   updatedAt     DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
   debtAmount    Decimal?  @default(0) @map("debt_amount") @db.Decimal(14, 2)
@@ -871,10 +907,15 @@ model PurchaseOrder {
   supplierId           String    @map("supplier_id") @db.Uuid
   orderDate            DateTime  @default(dbgenerated("CURRENT_DATE")) @map("order_date") @db.Date
   expectedDeliveryDate DateTime? @map("expected_delivery_date") @db.Date
-  /// SQL CHECK (status IN ('ORDERED', 'PARTIALLY_RECEIVED', 'COMPLETED', 'CLOSED_SHORT', 'CANCELLED')); can ap dung bang SQL rieng.
-  status               String    @default("ORDERED") @db.VarChar(30)
+  /// SQL CHECK (status IN ('DRAFT', 'ORDERED', 'PARTIALLY_RECEIVED', 'COMPLETED', 'CLOSED_SHORT', 'CANCELLED')).
+  status               String    @default("DRAFT") @db.VarChar(30)
   createdBy            String    @map("created_by") @db.Uuid
   createdAt            DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
+  paymentTerms         String?   @map("payment_terms") @db.VarChar(1000)
+  paymentDueDate       DateTime? @map("payment_due_date") @db.Date
+  paymentPolicy        String?   @map("payment_policy") @db.VarChar(30)
+  maxPayments          Int?      @map("max_payments")
+  lifecycleHistory     Json      @default("[]") @map("lifecycle_history") @db.JsonB
 
   business             Business              @relation("purchase_orders_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   supplier             Supplier              @relation("purchase_orders_supplier_id", fields: [supplierId], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -927,6 +968,8 @@ model PurchaseReceipt {
   totalAmount      Decimal   @map("total_amount") @db.Decimal(14, 2)
   /// SQL CHECK (paid_amount >= 0); can ap dung bang SQL rieng.
   paidAmount       Decimal   @default(0) @map("paid_amount") @db.Decimal(14, 2)
+  /// Null on historical receipts whose number of payments is not established.
+  paymentCount     Int?      @default(0) @map("payment_count")
   /// SQL GENERATED ALWAYS AS (total_amount - paid_amount) STORED; dbgenerated() chi danh dau gia tri do DB sinh.
   debtAmount       Decimal?  @default(dbgenerated()) @map("debt_amount") @db.Decimal(14, 2)
   /// SQL CHECK (status IN ('RECEIVED', 'CANCELLED')); can ap dung bang SQL rieng.
@@ -934,6 +977,9 @@ model PurchaseReceipt {
   createdBy        String    @map("created_by") @db.Uuid
   /// Printable identities captured when receiving; quantities/payments follow the receipt.
   documentSnapshot Json?     @map("document_snapshot") @db.JsonB
+  deliveryReference String? @map("delivery_reference") @db.VarChar(255)
+  deliveryNote      String? @map("delivery_note") @db.VarChar(1000)
+  recordedAt        DateTime? @default(now()) @map("recorded_at") @db.Timestamptz(6)
 
   business             Business              @relation("purchase_receipts_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   po                   PurchaseOrder?        @relation("purchase_receipts_po_id", fields: [poId], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -1070,6 +1116,10 @@ model CashTransaction {
   notes            String?   @db.Text
   createdBy        String    @map("created_by") @db.Uuid
   createdAt        DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
+  paymentRequestId String?   @unique(map: "uq_supplier_payment_request") @map("payment_request_id") @db.Uuid
+  paidAt           DateTime? @map("paid_at") @db.Timestamptz(6)
+  paymentMethod    String?   @map("payment_method") @db.VarChar(20)
+  paymentReference String?   @map("payment_reference") @db.VarChar(255)
 
   business      Business  @relation("cash_transactions_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   shift         CashShift @relation("cash_transactions_shift_id", fields: [shiftId], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -1227,6 +1277,13 @@ model Order {
   exchangeFromReturnId String?   @map("exchange_from_return_id") @db.Uuid
   promotionId          String?   @map("promotion_id") @db.Uuid
   promotionSnapshot    Json?     @map("promotion_snapshot") @db.JsonB
+  payosOrderCode       String?   @unique(map: "uq_orders_payos_code") @map("payos_order_code") @db.VarChar(16)
+  bankTransferQr      String?   @map("bank_transfer_qr") @db.Text
+  bankTransferReference String? @map("bank_transfer_reference") @db.VarChar(25)
+  payosPayment         Json?     @map("payos_payment") @db.JsonB
+  payosConnectionId    String? @map("payos_connection_id") @db.Uuid
+  payosConnection BusinessPaymentConnection? @relation(fields: [payosConnectionId], references: [id], onDelete: Restrict)
+  paymentAttentionAt DateTime? @map("payment_attention_at") @db.Timestamptz(6)
   createdAt            DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
 
   business            Business             @relation("orders_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)

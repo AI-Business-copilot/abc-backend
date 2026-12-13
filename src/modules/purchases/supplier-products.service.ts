@@ -6,6 +6,7 @@ import { HttpError } from "../../shared/http/http-error";
 import { object, quantity } from "./purchases.input";
 import { supplierPricing } from "./supplier-pricing";
 import { filters, pagination, uuid, type PurchaseQuery } from "./purchases.query";
+import { purchasePolicySchemaReady, purchasePolicySchemaState } from "./purchase-policy-schema";
 
 function handleSchemaError(error: unknown): never {
   if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2021" && error.message.includes("supplier_products")) {
@@ -20,8 +21,9 @@ export class SupplierProductsService {
     const f = filters(query, []);
     const isActive = activeFilter(query.isActive ?? "true");
     if (query.kind !== undefined && query.kind !== "catalog" && query.kind !== "history") throw new HttpError(400, "Invalid product list kind.");
+    const ready = await purchasePolicySchemaReady();
     return prisma.$transaction(async (tx) => {
-      const supplier = await tx.supplier.findFirst({ where: { id: supplierId, businessId } });
+      const supplier = await tx.supplier.findFirst({ where: { id: supplierId, businessId }, omit: ready ? undefined : { paymentPolicy: true, maxPayments: true } });
       if (!supplier) throw new HttpError(404, "Supplier not found.");
       const receiptWhere = { businessId, supplierId, status: "RECEIVED" as const };
       const where: Prisma.ProductVariantWhereInput = {
@@ -51,7 +53,7 @@ export class SupplierProductsService {
       });
       const total = await tx.productVariant.count({ where });
       return {
-        supplier, pagination: pagination(f.page, f.pageSize, total),
+        supplier: { ...supplier, ...purchasePolicySchemaState(ready), ...(!ready ? { paymentPolicy: null, maxPayments: null } : {}) }, pagination: pagination(f.page, f.pageSize, total),
         items: rows.map((row) => ({
           id: row.id, sku: row.sku, productName: row.template?.name ?? row.sku,
           unitOfMeasure: row.template?.unitOfMeasure ?? null,
