@@ -558,7 +558,7 @@ model Supplier {
   note          String?   @db.Text
   isActive      Boolean   @default(true) @map("is_active")
   updatedAt     DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
-  debtAmount    Decimal?  @default(0) @map("debt_amount") @db.Decimal(12, 2)
+  debtAmount    Decimal?  @default(0) @map("debt_amount") @db.Decimal(14, 2)
   createdAt     DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
 
   business             Business              @relation("suppliers_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -1032,10 +1032,10 @@ model CashShift {
   openedAt             DateTime? @default(now()) @map("opened_at") @db.Timestamptz(6)
   closedAt             DateTime? @map("closed_at") @db.Timestamptz(6)
   /// SQL CHECK (opening_cash >= 0); can ap dung bang SQL rieng.
-  openingCash          Decimal   @default(0) @map("opening_cash") @db.Decimal(12, 2)
-  expectedCash         Decimal?  @map("expected_cash") @db.Decimal(12, 2)
-  actualCash           Decimal?  @map("actual_cash") @db.Decimal(12, 2)
-  differenceCash       Decimal?  @map("difference_cash") @db.Decimal(12, 2)
+  openingCash          Decimal   @default(0) @map("opening_cash") @db.Decimal(14, 2)
+  expectedCash         Decimal?  @map("expected_cash") @db.Decimal(14, 2)
+  actualCash           Decimal?  @map("actual_cash") @db.Decimal(14, 2)
+  differenceCash       Decimal?  @map("difference_cash") @db.Decimal(14, 2)
   reconciliationStatus String    @default("INCOMPLETE_DATA") @map("reconciliation_status") @db.VarChar(30)
   shiftNotes           String?   @map("shift_notes") @db.Text
   /// SQL CHECK (status IN ('OPEN', 'CLOSED')); can ap dung bang SQL rieng.
@@ -1063,7 +1063,7 @@ model CashTransaction {
   transactionType  String    @map("transaction_type") @db.VarChar(10)
   category         String    @db.VarChar(100)
   /// SQL CHECK (amount > 0); can ap dung bang SQL rieng.
-  amount           Decimal   @db.Decimal(12, 2)
+  amount           Decimal   @db.Decimal(14, 2)
   refDocType       String?   @map("ref_doc_type") @db.VarChar(50)
   refDocId         String?   @map("ref_doc_id") @db.Uuid
   recipientOrPayer String?   @map("recipient_or_payer") @db.VarChar(255)
@@ -1134,9 +1134,9 @@ model CashShiftHandoff {
   businessId      String    @map("business_id") @db.Uuid
   previousShiftId String    @unique(map: "uq_cash_shift_handoffs_previous_shift") @map("previous_shift_id") @db.Uuid
   nextShiftId     String    @unique(map: "uq_cash_shift_handoffs_next_shift") @map("next_shift_id") @db.Uuid
-  handedOverCash  Decimal   @map("handed_over_cash") @db.Decimal(12, 2)
-  receivedCash    Decimal   @map("received_cash") @db.Decimal(12, 2)
-  differenceCash  Decimal   @map("difference_cash") @db.Decimal(12, 2)
+  handedOverCash  Decimal   @map("handed_over_cash") @db.Decimal(14, 2)
+  receivedCash    Decimal   @map("received_cash") @db.Decimal(14, 2)
+  differenceCash  Decimal   @map("difference_cash") @db.Decimal(14, 2)
   recordedBy      String    @map("recorded_by") @db.Uuid
   notes           String?   @db.Text
   status          String    @default("APPROVED") @db.VarChar(30)
@@ -1184,9 +1184,9 @@ model CashShiftCloseReview {
   businessId     String    @map("business_id") @db.Uuid
   shiftId        String    @map("shift_id") @db.Uuid
   revision       Int
-  expectedCash   Decimal   @map("expected_cash") @db.Decimal(12, 2)
-  actualCash     Decimal   @map("actual_cash") @db.Decimal(12, 2)
-  differenceCash Decimal   @map("difference_cash") @db.Decimal(12, 2)
+  expectedCash   Decimal   @map("expected_cash") @db.Decimal(14, 2)
+  actualCash     Decimal   @map("actual_cash") @db.Decimal(14, 2)
+  differenceCash Decimal   @map("difference_cash") @db.Decimal(14, 2)
   isMatched      Boolean   @map("is_matched")
   explanation    String?   @db.Text
   status         String    @default("PENDING_REVIEW") @db.VarChar(30)
