@@ -136,6 +136,8 @@ model User {
   stockAuditItemsApprovedBy        StockAuditItem[]             @relation("stock_audit_items_approved_by_user_id")
   stockAuditItemsRejectedBy        StockAuditItem[]             @relation("stock_audit_items_rejected_by_user_id")
   scrapOrders                      ScrapOrder[]                 @relation("scrap_orders_created_by")
+  scrapOrdersSecondCounter         ScrapOrder[]                 @relation("scrap_orders_second_counter_by")
+  scrapOrderCounts                 ScrapOrderCount[]            @relation("scrap_order_counts_counter_user_id")
   scrapOrdersApproved              ScrapOrder[]                 @relation("scrap_orders_approved_by")
   scrapOrdersRejected              ScrapOrder[]                 @relation("scrap_orders_rejected_by")
   scrapOrdersCancelled             ScrapOrder[]                 @relation("scrap_orders_cancelled_by")
@@ -1603,15 +1605,26 @@ model ScrapOrder {
   /// The provision already set aside for this loss. The whole amount is subtracted from the
   /// deductible loss (Nghị định 320/2025/NĐ-CP Điều 9 khoản 2 điểm i7).
   provisionAmount     Decimal?  @default(0) @map("provision_amount") @db.Decimal(12, 2)
+  /// The second staff member who counts the goods independently. SQL CHECK (second_counter_status IN ('PENDING','ACCEPTED','DECLINED')).
+  secondCounterUserId String?   @map("second_counter_user_id") @db.Uuid
+  secondCounterStatus String    @default("PENDING") @map("second_counter_status") @db.VarChar(20)
+  secondCounterNote   String?   @map("second_counter_note") @db.VarChar(500)
+  /// The quantity actually written off when the Owner approves. Equals scrapQty unless the
+  /// two counters disagreed and the Owner chose the second counter's number. Null until approved.
+  approvedQty         Int?      @map("approved_qty")
+  /// Which employee's count the Owner used on a CONFLICT. SQL CHECK (count_source_chosen IN ('CREATOR','SECOND_COUNTER')).
+  countSourceChosen   String?   @map("count_source_chosen") @db.VarChar(20)
 
   business        Business          @relation("scrap_orders_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   variant         ProductVariant    @relation("scrap_orders_variant_id", fields: [variantId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   lotItem         ProductLotItem?   @relation("scrap_orders_lot_item_id", fields: [lotItemId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   createdByUser   User              @relation("scrap_orders_created_by", fields: [createdBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  secondCounterUser User?           @relation("scrap_orders_second_counter_by", fields: [secondCounterUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   approvedByUser  User?             @relation("scrap_orders_approved_by", fields: [approvedBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
   rejectedByUser  User?             @relation("scrap_orders_rejected_by", fields: [rejectedBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
   cancelledByUser User?             @relation("scrap_orders_cancelled_by", fields: [cancelledBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
   images          ScrapOrderImage[] @relation("scrap_order_images_scrap_order_id")
+  counts          ScrapOrderCount[] @relation("scrap_order_counts_order_id")
 
   @@unique([businessId, scrapCode], map: "uq_scrap_tenant_code")
   @@map("scrap_orders")
@@ -1665,6 +1678,27 @@ model ScrapOrderImage {
 
   @@index([businessId, scrapOrderId], map: "idx_scrap_order_images_order")
   @@map("scrap_order_images")
+}
+
+/// One employee's independent count of the goods of a scrap order. The order keeps the
+/// creator's number in scrap_qty; the second counter writes here, so no counter sees another's.
+model ScrapOrderCount {
+  id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  orderId           String    @map("order_id") @db.Uuid
+  counterUserId     String    @map("counter_user_id") @db.Uuid
+  countedQty        Int       @map("counted_qty")
+  countedDamagedQty Int       @default(0) @map("counted_damaged_qty")
+  note              String?   @db.VarChar(500)
+  submittedAt       DateTime? @map("submitted_at") @db.Timestamptz(6)
+  createdAt         DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime? @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  order       ScrapOrder @relation("scrap_order_counts_order_id", fields: [orderId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  counterUser User       @relation("scrap_order_counts_counter_user_id", fields: [counterUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([orderId, counterUserId], map: "uq_scrap_order_counts_order_counter")
+  @@index([orderId], map: "idx_scrap_order_counts_order")
+  @@map("scrap_order_counts")
 }
 
 model Promotion {

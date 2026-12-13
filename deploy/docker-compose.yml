@@ -1,4 +1,15 @@
 services:
+  # One-shot job: brings the database up to the code of the image before the app starts.
+  # The deploy runs it first (docker compose run --rm migrate) and stops if it fails, so a
+  # missing column is caught before the new code serves a request.
+  migrate:
+    image: ${BACKEND_IMAGE:-ghcr.io/ai-business-copilot/abc-backend:dev}
+    container_name: abc-backend-migrate
+    profiles: ["tools"]
+    env_file:
+      - .env
+    command: npx prisma migrate deploy
+
   backend:
     image: ${BACKEND_IMAGE:-ghcr.io/ai-business-copilot/abc-backend:dev}
     container_name: abc-backend

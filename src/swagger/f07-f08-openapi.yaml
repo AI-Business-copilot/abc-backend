@@ -2080,10 +2080,28 @@ paths:
     patch:
       tags: [F08 Scrap Management]
       summary: Approve scrap order
-      description: "Permission: inventory.scrap.approve. Owner only."
+      description: "Permission: inventory.scrap.approve. Owner only. Approval needs a second counter who has accepted the task and sent a number; the owner never approves an order counted by one person. When the two numbers differ, the owner picks which one is written off (countSource) and the stock is written off with that number."
       parameters:
         - $ref: '#/components/parameters/businessIdHeader'
         - $ref: '#/components/parameters/scrapOrderId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reviewedImageIds]
+              properties:
+                reviewedImageIds:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+                  description: The evidence photos the owner looked at. Every photo of the order must be checked before it is approved.
+                countSource:
+                  type: string
+                  enum: [CREATOR, SECOND_COUNTER]
+                  description: Whose number is written off when the two counters disagree. Omitted when they agree.
       responses:
         '200':
           description: Scrap order approved
@@ -2099,6 +2117,123 @@ paths:
       responses:
         '200':
           description: Scrap order rejected
+
+  /inventory/scrap-orders/{id}/count:
+    patch:
+      tags: [F08 Scrap Management]
+      summary: Record the second counter's count
+      description: "Permission: inventory.scrap.create. Multipart/form-data upload. Only the second counter assigned to the order may send their own number, and only while it is PENDING. The number stays blind: it lands in scrap_order_counts, one row per counter, and neither counter sees the other's number. The creator's number stays on the order itself."
+      parameters:
+        - $ref: '#/components/parameters/businessIdHeader'
+        - $ref: '#/components/parameters/scrapOrderId'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [countedQty]
+              properties:
+                countedQty:
+                  type: integer
+                  minimum: 0
+                  description: What the counter actually found on the shelf.
+                countedDamagedQty:
+                  type: integer
+                  minimum: 0
+                  default: 0
+                  description: How much of it is broken.
+                note:
+                  type: string
+                  maxLength: 500
+                images:
+                  type: array
+                  items:
+                    type: string
+                    format: binary
+                  description: Evidence photos, one to ten real JPEG, PNG or WebP images.
+      responses:
+        '200':
+          description: Count recorded
+        '403':
+          description: The caller is not the order's second counter
+        '409':
+          description: The order is not waiting for a count
+
+  /inventory/scrap-orders/{id}/second-counter:
+    patch:
+      tags: [F08 Scrap Management]
+      summary: Assign the second counter
+      description: "Permission: inventory.scrap.assign. Staff holding the permission may assign like the Owner. The assignee must be an active staff member, different from the caller and from the creator, and the task waits for them to accept."
+      parameters:
+        - $ref: '#/components/parameters/businessIdHeader'
+        - $ref: '#/components/parameters/scrapOrderId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [secondCounterUserId]
+              properties:
+                secondCounterUserId:
+                  type: string
+                  format: uuid
+                  description: The staff member who counts the order a second time.
+      responses:
+        '200':
+          description: Second counter assigned, waiting for them to accept
+        '400':
+          description: The assignee is missing, is the caller, or is the creator
+        '409':
+          description: The order is not open for a second count
+
+  /inventory/scrap-orders/{id}/second-counter/respond:
+    patch:
+      tags: [F08 Scrap Management]
+      summary: Accept or decline the second count
+      description: "Permission: inventory.scrap.create. Only the assigned second counter may answer, and only once. Accepting opens the order for their count; declining clears them from the order and keeps the reason for the Owner."
+      parameters:
+        - $ref: '#/components/parameters/businessIdHeader'
+        - $ref: '#/components/parameters/scrapOrderId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action:
+                  type: string
+                  enum: [accept, decline]
+                note:
+                  type: string
+                  maxLength: 500
+                  description: Why the counter declined. Required for decline.
+      responses:
+        '200':
+          description: Answer recorded
+        '403':
+          description: The caller is not the assigned second counter
+        '409':
+          description: The task was already answered or the order is closed
+
+  /inventory/scrap-orders/{id}/second-counter/volunteer:
+    post:
+      tags: [F08 Scrap Management]
+      summary: Volunteer to be the second counter
+      description: "Permission: inventory.scrap.create. An active staff member who is not the creator takes an open second count themselves; the task is accepted at once. Refused when someone else already holds it."
+      parameters:
+        - $ref: '#/components/parameters/businessIdHeader'
+        - $ref: '#/components/parameters/scrapOrderId'
+      responses:
+        '200':
+          description: Second count taken
+        '400':
+          description: The creator cannot count their own order
+        '409':
+          description: Someone else is already the second counter, or the order is closed
 
   /inventory/scrap-orders/{id}/cancel:
     patch:
@@ -2126,7 +2261,7 @@ paths:
     patch:
       tags: [F08 Scrap Management]
       summary: Record the disposal dossier of a scrap order
-      description: "Permission: inventory.scrap.create. Staff or owner, while the order is PENDING. Records the parts of the disposal dossier the tax file asks for (Nghị định 320/2025/NĐ-CP Điều 9 khoản 2 điểm i7, Thông tư 20/2026/TT-BTC khoản 9 Điều 3 điểm g, Thông tư 173/2013/TT-BTC Điều 4)."
+      description: "Permission: inventory.scrap.create. Staff or owner, while the order is PENDING. Records the disposal dossier: the cause, the disposal date, method and location, and the council witnesses (Nghị định 320/2025/NĐ-CP, Thông tư 20/2026/TT-BTC)."
       parameters:
         - $ref: '#/components/parameters/businessIdHeader'
         - $ref: '#/components/parameters/scrapOrderId'
@@ -2144,9 +2279,6 @@ paths:
                   type: string
                   maxLength: 500
                   description: What exactly happened to the goods. Required for DAMAGED and QUALITY_FAIL.
-                compensatedAmount:
-                  type: number
-                  description: The amount recovered from an insurer or a third party. Only the loss that was not compensated may be deducted.
                 disposalDate:
                   type: string
                   format: date-time
@@ -2161,11 +2293,6 @@ paths:
                   type: string
                   maxLength: 500
                   description: The council members, separated by commas. At least two are needed.
-                provisionAmount:
-                  type: number
-                  minimum: 0
-                  default: 0
-                  description: The provision already set aside for this loss. The whole amount is subtracted from the deductible loss.
       responses:
         '200':
           description: Dossier recorded
@@ -2201,7 +2328,7 @@ paths:
     get:
       tags: [F08 Scrap Management]
       summary: Get the disposal dossier report
-      description: "Permission: inventory.lot.read. Only for an approved order. Returns the six steps of the disposal procedure, the bảng kê xuất nhập tồn and the tax amounts (tổng giá trị tổn thất, số đã bồi thường, phần trích lập dự phòng, số tổn thất được trừ, mã số thuế doanh nghiệp), so the frontend can print it as a PDF."
+      description: "Permission: inventory.lot.read. Only for an approved order. Returns the six steps of the disposal procedure and the bảng kê xuất nhập tồn, so the frontend can print it as a PDF."
       parameters:
         - $ref: '#/components/parameters/businessIdHeader'
         - $ref: '#/components/parameters/scrapOrderId'

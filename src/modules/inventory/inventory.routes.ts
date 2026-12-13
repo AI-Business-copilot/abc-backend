@@ -157,6 +157,10 @@ router.get("/scrap-orders", requirePermission("inventory.lot.read"), controller.
 router.get("/scrap-orders/:id", requirePermission("inventory.lot.read"), controller.getScrapOrder.bind(controller));
 router.patch("/scrap-orders/:id", requirePermission("inventory.scrap.create"), controller.updateScrapOrder.bind(controller));
 router.delete("/scrap-orders/:id", requirePermission("inventory.scrap.create"), controller.deleteScrapOrder.bind(controller));
+router.patch("/scrap-orders/:id/count", requirePermission("inventory.scrap.create"), requireMultipart, uploadImages, controller.recordScrapCount.bind(controller));
+router.patch("/scrap-orders/:id/second-counter/respond", requirePermission("inventory.scrap.create"), controller.respondScrapSecondCounter.bind(controller));
+router.post("/scrap-orders/:id/second-counter/volunteer", requirePermission("inventory.scrap.create"), controller.volunteerScrapSecondCounter.bind(controller));
+router.patch("/scrap-orders/:id/second-counter", requirePermission("inventory.scrap.assign"), controller.assignScrapSecondCounter.bind(controller));
 router.patch("/scrap-orders/:id/approve", requirePermission("inventory.scrap.approve"), controller.approveScrapOrder.bind(controller));
 router.patch("/scrap-orders/:id/reject", requirePermission("inventory.scrap.approve"), controller.rejectScrapOrder.bind(controller));
 router.patch("/scrap-orders/:id/cancel", requirePermission("inventory.scrap.approve"), controller.cancelScrapOrder.bind(controller));
