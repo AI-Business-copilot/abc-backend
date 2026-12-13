@@ -7,7 +7,7 @@ import { actor, atomic } from "./purchases-transaction";
 
 export async function recordSupplierPayment(tx: Prisma.TransactionClient, businessId: string, userId: string, receiptId: string, amount: Prisma.Decimal, requestedShiftId?: unknown) {
   if (amount.eq(0)) return;
-  money(amount.toFixed(2), "payment transaction amount");
+  money(amount.toFixed(2), "payment transaction amount", 14);
   const shiftId = requestedShiftId === undefined ? undefined : uuid(requestedShiftId, "shiftId");
   const shift = await tx.cashShift.findFirst({ where: { id: shiftId, businessId, userId, status: "OPEN" }, orderBy: [{ openedAt: "desc" }, { id: "desc" }] });
   if (!shift) throw new HttpError(409, "Open a cash shift for this user before recording a supplier payment.");

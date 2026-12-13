@@ -29,6 +29,6 @@ export async function supplierInBusiness(tx: Prisma.TransactionClient, businessI
 export async function changeDebt(tx: Prisma.TransactionClient, businessId: string, supplierId: string, delta: Prisma.Decimal) {
   const supplier = await supplierInBusiness(tx, businessId, supplierId);
   const debtAmount = new Prisma.Decimal(supplier.debtAmount ?? 0).plus(delta);
-  if (debtAmount.abs().gte("10000000000")) throw new HttpError(400, "Supplier debt exceeds database precision.");
+  if (debtAmount.abs().gte("1000000000000")) throw new HttpError(400, "Supplier debt exceeds database precision.");
   await tx.supplier.update({ where: { id: supplier.id }, data: { debtAmount } });
 }

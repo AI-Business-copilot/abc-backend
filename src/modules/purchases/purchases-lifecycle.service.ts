@@ -109,7 +109,7 @@ export class PurchasesLifecycleService {
         if (typeof expected !== "string" || !/^-?\d+(\.\d{1,2})?$/.test(expected)) throw new HttpError(400, "expectedDebtAmount must match the preview storedDebtAmount.");
         money(expected.replace(/^-/, ""), "expectedDebtAmount");
         if (!storedDebt.eq(expected)) throw new HttpError(409, "Supplier debt changed since preview. Preview again.");
-        if (calculatedDebt.abs().gte("10000000000")) throw new HttpError(400, "Calculated debt exceeds database precision.");
+        if (calculatedDebt.abs().gte("1000000000000")) throw new HttpError(400, "Calculated debt exceeds database precision.");
         await tx.supplier.update({ where: { id }, data: { debtAmount: calculatedDebt } });
       }
       return {
