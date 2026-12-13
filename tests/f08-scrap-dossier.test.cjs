@@ -305,6 +305,13 @@ test("the dossier report carries the six steps and the bảng kê", async () => 
   // The loss value and the tax code stay in the report for the printed dossier.
   assert.equal(report.tax_fields.totalLossValue, 30);
   assert.equal(report.tax_fields.businessTaxCode, "0301234567");
+
+  // F10: someone who may not read finance gets the same dossier without any money.
+  const masked = await service.generateDossierReport(BUSINESS, ORDER, false);
+  assert.equal(masked.step2_inspection.quantity, 3);
+  assert.equal("totalLossValue" in masked.tax_fields || "deductibleLoss" in masked.tax_fields, false);
+  assert.equal(masked.tax_fields.businessTaxCode, "0301234567");
+  assert.equal(masked.step6_archive_bangke.bangKeXuatNhapTon.some((entry) => "totalValue" in entry), false);
 });
 
 test("the dossier report is only written for an approved order", async () => {

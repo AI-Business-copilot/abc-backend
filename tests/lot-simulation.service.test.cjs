@@ -11,17 +11,18 @@ let receiptLine;
 let lotTracking;
 let policies = [];
 let returned = [];
+// quantityOnHand is the usable bucket; the 2 broken units sit apart in damagedQuantity.
 // Today is 2026-12-04; the lot expires in 20 days, so with the default 30-day handling mark it is already past it.
 const item = () => ({
   id: lotItemId, variantId: "v-1", expirationDate: new Date("2026-12-24T00:00:00Z"), status: "HEALTHY", quarantineQty: null, lot: { lotNumber: "L1" },
-  inventoryBalances: [{ quantityOnHand: 32, damagedQuantity: 2 }],
+  inventoryBalances: [{ quantityOnHand: 30, damagedQuantity: 2 }],
   variant: { sku: "KEM-1", basePrice: new Prisma.Decimal(100), costPrice: new Prisma.Decimal(60), template: { name: "Kem dưỡng", hasLotTracking: lotTracking } },
 });
 const db = {
   $queryRaw: async () => [{ today: "2026-12-04" }],
   productLotItem: {
     findFirst: async () => item(),
-    findMany: async () => [{ id: lotItemId, expirationDate: new Date("2026-12-24T00:00:00Z"), lot: { lotNumber: "L1" }, inventoryBalances: [{ quantityOnHand: 32, damagedQuantity: 2 }] }],
+    findMany: async () => [{ id: lotItemId, expirationDate: new Date("2026-12-24T00:00:00Z"), lot: { lotNumber: "L1" }, inventoryBalances: [{ quantityOnHand: 30, damagedQuantity: 2 }] }],
   },
   aiInsightSettings: { findUnique: async () => null },
   skuExpiryThreshold: { findMany: async () => [] },

@@ -10,6 +10,8 @@ import { alertHides } from "./alert-hides";
 import { createPlan, deletePlan, saveInsightSettings, settingsScreen, updatePlan } from "./settings-store";
 import { replenishmentService } from "../ai-forecast/replenishment.service";
 import { forecastHistory } from "../ai-forecast/forecast-history.service";
+import { latestForecastFactors } from "../ai-forecast/forecast-factors.service";
+import { latestMethodComparison } from "../ai-forecast/forecast-methods";
 import { inventoryOutlook } from "./inventory-outlook.service";
 import { deleteSkuThreshold, listSkuThresholds, saveSkuThreshold, searchSkuVariants, skuThresholdOf } from "./sku-expiry-thresholds";
 
@@ -123,6 +125,14 @@ router.post("/replenishment/orders", requirePermission("ai_insights.manage"), re
     );
 });
 
+
+router.get("/forecast-factors", requirePermission("analytics.read"), async (_req, res) => {
+  res.json(await latestForecastFactors(businessId(res.locals)));
+});
+
+router.get("/forecast-methods", requirePermission("analytics.read"), async (_req, res) => {
+  res.json(await latestMethodComparison(businessId(res.locals)));
+});
 
 router.get("/forecasts/:variantId", requirePermission("analytics.read"), async (req, res) => {
   res.json(await replenishmentService.forecastDetail(businessId(res.locals), String(req.params.variantId)));

@@ -437,7 +437,7 @@ test("preview writes nothing and confirm creates template, variant, stock and un
   assert.equal(state.templates.length, 0);
   assert.equal(state.variants.length, 0);
 
-  const result = await confirmProductImport(businessId, input, preview.mapping, preview.unitMapping, preview.digest);
+  const result = await confirmProductImport(businessId, input, preview.mapping, preview.unitMapping, preview.digest, { finance: true });
   assert.equal(result.templatesCreated, 1);
   assert.equal(result.variantsCreated, 1);
   assert.equal(result.unitsCreated, 1);
@@ -465,11 +465,24 @@ test("preview writes nothing and confirm creates template, variant, stock and un
   assert.equal(row.salePrice.toFixed(2), "1400000.00");
 });
 
+test("an import by someone who may not read finance leaves the cost price alone", async () => {
+  const input = await workbookFile([productRow()]);
+  const preview = await previewProductImport(businessId, input);
+  await confirmProductImport(businessId, input, preview.mapping, preview.unitMapping, preview.digest, { finance: false });
+  assert.equal(state.variants[0].costPrice.toFixed(2), "0.00", "a new SKU starts without a cost price");
+  assert.equal(state.variants[0].basePrice.toFixed(2), "65000.00");
+
+  state.variants[0].costPrice = new Prisma.Decimal("30000"); // set by the owner later
+  const again = await previewProductImport(businessId, input);
+  await confirmProductImport(businessId, input, again.mapping, again.unitMapping, again.digest, { finance: false });
+  assert.equal(state.variants[0].costPrice.toFixed(2), "30000.00", "an update keeps the stored cost price");
+});
+
 test("generates template code when the file leaves it blank", async () => {
   const input = await workbookFile([productRow({ "Mã sản phẩm": "" })]);
   const preview = await previewProductImport(businessId, input);
   assert.equal(preview.valid, true, JSON.stringify(preview.items));
-  const result = await confirmProductImport(businessId, input, preview.mapping, preview.unitMapping, preview.digest);
+  const result = await confirmProductImport(businessId, input, preview.mapping, preview.unitMapping, preview.digest, { finance: true });
   assert.equal(result.templatesCreated, 1);
   assert.match(state.templates[0].code, /^TMP-\d{4}-\d{4}$/);
 });
@@ -514,7 +527,7 @@ test("existing SKU updates prices and unit instead of duplicating", async () => 
   assert.equal(preview.items[0].action, "update");
   assert.equal(preview.summary.newTemplates, 0);
 
-  const result = await confirmProductImport(businessId, input, preview.mapping, preview.unitMapping, preview.digest);
+  const result = await confirmProductImport(businessId, input, preview.mapping, preview.unitMapping, preview.digest, { finance: true });
   assert.equal(result.templatesCreated, 0);
   assert.equal(result.variantsUpdated, 1);
   assert.equal(result.unitsUpdated, 1);
@@ -554,7 +567,7 @@ test("barcode conflicts, stale digest and invalid files block confirmation", asy
   assert.equal(preview.valid, false);
   assert.match(preview.items[0].error, /đã được dùng/);
   await assert.rejects(
-    confirmProductImport(businessId, conflict, preview.mapping, preview.unitMapping, preview.digest),
+    confirmProductImport(businessId, conflict, preview.mapping, preview.unitMapping, preview.digest, { finance: true }),
     (error) => error.statusCode === 400,
   );
 
@@ -563,7 +576,7 @@ test("barcode conflicts, stale digest and invalid files block confirmation", asy
   assert.equal(good.valid, true);
   const changed = await workbookFile([productRow({ "Giá bán": 70000 })]);
   await assert.rejects(
-    confirmProductImport(businessId, changed, good.mapping, good.unitMapping, good.digest),
+    confirmProductImport(businessId, changed, good.mapping, good.unitMapping, good.digest, { finance: true }),
     (error) => error.statusCode === 409,
   );
 
@@ -571,7 +584,7 @@ test("barcode conflicts, stale digest and invalid files block confirmation", asy
   const badPreview = await previewProductImport(businessId, duplicate);
   assert.equal(badPreview.valid, false);
   await assert.rejects(
-    confirmProductImport(businessId, duplicate, badPreview.mapping, badPreview.unitMapping, badPreview.digest),
+    confirmProductImport(businessId, duplicate, badPreview.mapping, badPreview.unitMapping, badPreview.digest, { finance: true }),
     (error) => error.statusCode === 400,
   );
 });

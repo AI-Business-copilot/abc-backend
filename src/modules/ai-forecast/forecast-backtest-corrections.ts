@@ -1,0 +1,39 @@
+import { addDays } from "../ai-insights/snapshot/build-snapshot";
+import type { ForecastAdjustments } from "./forecast";
+import { computeCorrection, type AccuracyWindow } from "./forecast-accuracy";
+import { adjustmentsOf } from "./forecast-factors";
+import { factorsAsOf, type FactorEvidence } from "./forecast-factors.service";
+
+/** Past weeks the service scores each forecast on (its `backtest_windows`), each ending a week before the next. */
+export const BACKTEST_WINDOWS = 4;
+const WEEK_DAYS = 7;
+
+/** The corrections a product would have been sent with on a past day; the service applies them to that week's forecast. */
+export interface PastCorrection {
+  as_of: string;
+  calibration_scale?: number;
+  adjustments?: ForecastAdjustments;
+}
+
+/**
+ * For each past week the service scores, the level correction and the weekday, promotion and event factors as they stood
+ * then: learned only from weeks that had ended by that day. So the forecast as served is scored on weeks its corrections
+ * never saw, the same weeks the model alone and the simple methods are scored on.
+ */
+export function pastCorrections(
+  asOf: string, evidence: FactorEvidence, windows: ReadonlyMap<string, readonly AccuracyWindow[]>, variantIds: readonly string[],
+): Map<string, PastCorrection[]> {
+  const result = new Map<string, PastCorrection[]>(variantIds.map((id) => [id, []]));
+  for (let step = 1; step <= BACKTEST_WINDOWS; step++) {
+    const cut = addDays(asOf, -WEEK_DAYS * step);
+    const adjustments = adjustmentsOf(factorsAsOf(evidence, cut), variantIds);
+    for (const id of variantIds) {
+      const known = (windows.get(id) ?? []).filter((window) => addDays(window.asOf, WEEK_DAYS) <= cut);
+      const scale = computeCorrection(known).scale;
+      const factors = adjustments.get(id);
+      if (scale === 1 && !factors) continue;
+      result.get(id)!.push({ as_of: cut, ...(scale !== 1 ? { calibration_scale: scale } : {}), ...(factors ? { adjustments: factors } : {}) });
+    }
+  }
+  return result;
+}

@@ -730,22 +730,28 @@ test("the Owner hands an expired lot over to an employee", async () => {
   assert.equal(removed.scrapAssignedAt, null);
 });
 
-test("a lot that still has shelf life is handed over too", async () => {
+test("a lot that still has shelf life can be handed over too, since the owner may want it off the shelf", async () => {
   // The Owner may want a healthy lot taken off the shelf, so the expiry date does not block
   // handing it over. Only a lot with nothing left has nothing to scrap.
   state.lotItem = { ...state.lotItem, expirationDate: new Date("2027-01-01T00:00:00Z") };
 
-  await scrapTaskService.assignScrapTask(BUSINESS, ownerActor, { lotItemId: LOT_ITEM, assignedToUserId: STAFF });
-  const data = call("lotItemUpdate")[1].data;
-  assert.equal(data.scrapAssignedToUserId, STAFF);
+  const task = await scrapTaskService.assignScrapTask(BUSINESS, ownerActor, { lotItemId: LOT_ITEM, assignedToUserId: STAFF });
+  assert.equal(call("lotItemUpdate")[1].data.scrapAssignedToUserId, STAFF);
+  assert.equal(task.assignedToUserId, STAFF);
+});
 
-  // A lot with no stock left is refused: there is nothing to scrap.
-  state.lotItem = { ...state.lotItem, expirationDate: new Date("2027-01-01T00:00:00Z") };
+test("a lot with nothing left, sellable or broken, is not handed over", async () => {
   state.balance = { id: "balance-1", quantityOnHand: 0, damagedQuantity: 0 };
   await rejects(
     () => scrapTaskService.assignScrapTask(BUSINESS, ownerActor, { lotItemId: LOT_ITEM, assignedToUserId: STAFF }),
     409,
   );
+  assert.equal(calls.some(([key]) => key === "lotItemUpdate"), false, "no task is written");
+
+  // Broken units alone are still something to scrap.
+  state.balance = { id: "balance-1", quantityOnHand: 0, damagedQuantity: 2 };
+  await scrapTaskService.assignScrapTask(BUSINESS, ownerActor, { lotItemId: LOT_ITEM, assignedToUserId: STAFF });
+  assert.equal(call("lotItemUpdate")[1].data.scrapAssignedToUserId, STAFF);
 });
 
 test("a lot that already has an order waiting for review is not handed over", async () => {
