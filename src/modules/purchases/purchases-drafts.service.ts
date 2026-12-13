@@ -6,6 +6,10 @@ import { uuid } from "./purchases.query";
 import { assertUsableLot, purchasesWriteService } from "./purchases-write.service";
 import { orderFingerprint } from "./purchases-fingerprint";
 import { lineTerms, returnTermsJson, supplierPolicies } from "./return-terms";
+import { actor, isPurchaseOwner } from "./purchases-transaction";
+import { assertReceiptPayment } from "./purchase-payment-policy";
+import { cleanFailedReceiptPhotos, saveReceiptPhotos } from "./receipt-photos";
+import { parsePhotoManifest } from "./receipt-photo-manifest";
 
 function secret() {
   const key = process.env.PURCHASE_DRAFT_SECRET;
@@ -56,11 +60,16 @@ export class PurchasesDraftsService {
     const body = object(value);
     const input = receiptInput(body);
     const order = await loadOrder(businessId, id);
+    assertReceiptPayment(order, input.totalAmount, input.paidAmount);
+    const userId = await actor(prisma, authUserId);
+    const owner = await isPurchaseOwner(prisma, businessId, userId);
+    if (!owner && input.paidAmount.gt(0)) throw new HttpError(403, "Chỉ chủ cửa hàng được xác nhận khoản chi NCC. Nhân viên nhận hàng với số trả ngay bằng 0.");
     const variants = await prisma.productVariant.findMany({ where: { businessId, id: { in: order.purchaseOrderItems.map((item) => item.variantId) } }, include: { template: { select: { hasLotTracking: true } } } });
     const counts = new Map<string, number>();
     for (const line of input.items) {
       const poItem = order.purchaseOrderItems.find((item) => item.id === line.poItemId);
       if (!poItem) throw new HttpError(400, "Receipt line does not belong to this purchase order.");
+      if (!owner && (!line.actualCost.eq(poItem.unitPrice) || (line.purchasePrice != null && !line.purchasePrice.mul(poItem.unitsPerPurchase ?? 1).eq((poItem.purchasePrice ?? poItem.unitPrice).mul(line.unitsPerPurchase ?? 1))))) throw new HttpError(403, "Giá thực nhận khác đơn đã duyệt; cần chủ cửa hàng đối chiếu và nhận đợt này.");
       const count = (counts.get(poItem.id) ?? 0) + line.receivedQty;
       if (count + poItem.receivedQty > poItem.orderedQty) throw new HttpError(400, "Received quantity exceeds remaining ordered quantity.");
       counts.set(poItem.id, count);
@@ -79,6 +88,8 @@ export class PurchasesDraftsService {
     const orderedOf = (line: { poItemId: string }) => order.purchaseOrderItems.find((item) => item.id === line.poItemId)!.orderedQty;
     const receipt = {
       receiptCode: input.receiptCode, paidAmount: input.paidAmount.toFixed(2),
+      receivedAt: input.receivedAt.toISOString(), deliveryReference: input.deliveryReference, deliveryNote: input.deliveryNote,
+      ...(input.photoManifest.length ? { photoManifest: input.photoManifest } : {}),
       ...(body.shiftId === undefined ? {} : { shiftId: uuid(body.shiftId, "shiftId") }),
       items: input.items.map(({ returnTerms, ...item }) => ({
         ...item, actualCost: item.actualCost.toFixed(2), purchasePrice: item.purchasePrice?.toFixed(2) ?? null, manufacturingDate: item.manufacturingDate?.toISOString().slice(0, 10), expirationDate: item.expirationDate?.toISOString().slice(0, 10),
@@ -90,11 +101,17 @@ export class PurchasesDraftsService {
     return { status: "DRAFT", persisted: false, draftToken: token, expiresAt: new Date(expiresAt).toISOString(), receipt, totalAmount: input.totalAmount.toFixed(2), debtAmount: input.totalAmount.minus(input.paidAmount).toFixed(2) };
   }
 
-  async confirm(businessId: string, authUserId: string, orderId: string, value: unknown) {
+  async confirm(businessId: string, authUserId: string, orderId: string, value: unknown, files: Express.Multer.File[] = []) {
     const id = uuid(orderId, "orderId");
     const draft = verifyDraft(object(value).draftToken, businessId, authUserId, id);
+    const photos = await saveReceiptPhotos(businessId, id, parsePhotoManifest(draft.receipt.photoManifest), files);
     // Compare the preview inside the same serializable transaction that receives stock.
-    return purchasesWriteService.receiveOrder(businessId, authUserId, id, draft.receipt, draft.orderFingerprint);
+    try {
+      return await purchasesWriteService.receiveOrder(businessId, authUserId, id, draft.receipt, draft.orderFingerprint, photos);
+    } catch (error) {
+      await cleanFailedReceiptPhotos(businessId, String(draft.receipt.receiptCode), photos);
+      throw error;
+    }
   }
 }
 

@@ -1,10 +1,10 @@
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import { HttpError } from "../../shared/http/http-error";
 
-export type NotificationScope = { businessId: string; userId: string; permissions: string[] };
+export type NotificationScope = { businessId: string; userId: string; permissions: string[]; checkBankSetup?: boolean };
 export type Notification = {
   id: string;
-  type: "LOT_EXPIRY" | "SCRAP_PENDING" | "AUDIT_ASSIGNED" | "SCRAP_ASSIGNED";
+  type: "LOT_EXPIRY" | "SCRAP_PENDING" | "AUDIT_ASSIGNED" | "SCRAP_ASSIGNED" | "BANK_SETUP_REQUIRED" | "PAYMENT_RECONCILIATION";
   title: string;
   message: string;
   href: string;
@@ -46,6 +46,23 @@ export async function activeNotifications(scope: NotificationScope, now = new Da
     }) : [],
   ]);
   const notifications: Notification[] = [];
+  if (scope.checkBankSetup) {
+    // Persisted OWNER membership, independent of assignable permissions or client role headers.
+    const owner = await prisma.businessMembership.findFirst({
+      where: { businessId, userId, status: "ACTIVE", business: { status: "ACTIVE" }, role: { code: "OWNER" } }, select: { id: true },
+    });
+    if (owner) {
+      const settings = await prisma.businessPaymentSettings.findUnique({ where: { businessId } });
+      if ((!settings?.bankBin || !settings?.payosConnectionId) && settings?.setupRequestedAt) notifications.push({
+        id: `bank-setup:${businessId}:${settings.setupRequestedAt.toISOString()}`,
+        type: "BANK_SETUP_REQUIRED", title: settings?.bankBin ? "Cần kết nối thanh toán tự động" : "Cần thêm ngân hàng nhận tiền",
+        message: "Thu ngân cần thanh toán chuyển khoản. Vui lòng thiết lập ngân hàng và kết nối PayOS riêng của cửa hàng để tự xác nhận tiền vào.",
+        href: "/app/business/payments", occurredAt: settings.setupRequestedAt.toISOString(),
+      });
+      const payments = await prisma.order.findMany({ where: { businessId, status: "DRAFT", paymentAttentionAt: { not: null } }, select: { id: true, orderCode: true, paymentAttentionAt: true } });
+      for (const order of payments) notifications.push({ id: `payment-reconcile:${order.id}`, type: "PAYMENT_RECONCILIATION", title: "Đã nhận tiền, đơn cần xử lý", message: `${order.orderCode}: tiền đã được xác minh nhưng chưa hoàn tất đơn. Kiểm tra ca bán, tồn kho và khuyến mãi; không yêu cầu khách chuyển lại.`, href: `/sales/${order.id}`, occurredAt: order.paymentAttentionAt!.toISOString() });
+    }
+  }
   for (const lot of lots) {
     const days = Math.round((lot.expirationDate.getTime() - today.getTime()) / 86400000);
     const stage = days < 0 ? "expired" : days <= 7 ? "unusable" : "warning";

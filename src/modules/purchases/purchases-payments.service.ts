@@ -5,7 +5,7 @@ import { money, object } from "./purchases.input";
 import { uuid } from "./purchases.query";
 import { actor, atomic } from "./purchases-transaction";
 
-export async function recordSupplierPayment(tx: Prisma.TransactionClient, businessId: string, userId: string, receiptId: string, amount: Prisma.Decimal, requestedShiftId?: unknown) {
+export async function recordSupplierPayment(tx: Prisma.TransactionClient, businessId: string, userId: string, receiptId: string, amount: Prisma.Decimal, requestedShiftId?: unknown, evidence?: { paymentRequestId?: string; paidAt: Date; paymentMethod: "CASH"; paymentReference?: string | null }) {
   if (amount.eq(0)) return;
   money(amount.toFixed(2), "payment transaction amount", 14);
   const shiftId = requestedShiftId === undefined ? undefined : uuid(requestedShiftId, "shiftId");
@@ -24,6 +24,7 @@ export async function recordSupplierPayment(tx: Prisma.TransactionClient, busine
   await tx.cashTransaction.create({ data: {
     businessId, shiftId: shift.id, transactionType: "OUT", category: "SUPPLIER_PAYMENT",
     amount, refDocType: "PURCHASE_RECEIPT", refDocId: receiptId, createdBy: userId,
+    ...(evidence ?? { paidAt: new Date(), paymentMethod: "CASH" }),
   } });
 }
 
@@ -48,7 +49,7 @@ export class PurchasesPaymentsService {
   async history(businessId: string, receiptId: string) {
     const id = uuid(receiptId, "receiptId");
     return prisma.$transaction(async (tx) => {
-      const receipt = await tx.purchaseReceipt.findFirst({ where: { id, businessId } });
+      const receipt = await tx.purchaseReceipt.findFirst({ where: { id, businessId }, select: { paidAmount: true } });
       if (!receipt) throw new HttpError(404, "Purchase receipt not found.");
       const items = await tx.cashTransaction.findMany({
         where: { businessId, refDocType: "PURCHASE_RECEIPT", refDocId: id, category: "SUPPLIER_PAYMENT", transactionType: "OUT" },

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 /**
  * Builds the demo shop: the base data, then every day of the history played through the app's own services, as if the
  * owner had used the shop each day: open the till, receive goods, sell, handle near-expiry lots, pay suppliers and
@@ -30,6 +31,8 @@ import { LotService } from "../../src/modules/inventory/services/lot.service";
 import { ScrapService } from "../../src/modules/inventory/services/scrap.service";
 import { promotionsService } from "../../src/modules/promotions/promotions.service";
 import { purchasesWriteService } from "../../src/modules/purchases/purchases-write.service";
+import { orderFingerprint } from "../../src/modules/purchases/purchases-fingerprint";
+import { purchasesLifecycleService } from "../../src/modules/purchases/purchases-lifecycle.service";
 import { salesService } from "../../src/modules/sales/sales.service";
 import { vendorReturnsService } from "../../src/modules/vendor-returns/vendor-returns.service";
 import { AUDIT_CATEGORY, PRODUCTS, markDays, productByCode, supplierByKey, type ProductSpec, type SupplierKey } from "./catalog";
@@ -273,9 +276,14 @@ class DemoShop {
     const created = await retry(`đặt ${code}`, () => purchasesWriteService.createOrder(this.businessId, this.base.owner.authUserId, {
       poCode: code, supplierId: this.base.suppliers.get(supplier), orderDate: this.iso(day), expectedDeliveryDate: this.iso(expectedDay),
       items: lines.map((line, index) => ({ variantId: line.variant.id, orderedQty: line.qty, unitPrice: costs[index] })),
-    }, status), () => prisma.purchaseOrder.findFirst({ where: { businessId: this.businessId, poCode: code }, include: { purchaseOrderItems: true } }));
+    }, "DRAFT"), () => prisma.purchaseOrder.findFirst({ where: { businessId: this.businessId, poCode: code }, include: { purchaseOrderItems: true } }));
     this.stats.purchaseOrders += 1;
     if (status === "DRAFT") return;
+    await purchasesLifecycleService.confirmDraft(this.businessId, this.base.owner.authUserId, created.id, {
+      expectedOrderFingerprint: orderFingerprint(created), paymentPolicy: "INSTALLMENTS", maxPayments: 1000,
+      supplierReference: `DEMO-NCC-${code}: synthetic supplier confirmation`,
+      paymentTerms: "Demo: pay received goods in installments from the cash shift",
+    });
     const itemOf = new Map(created.purchaseOrderItems.map((item) => [item.variantId, item.id]));
     this.pending.push({
       id: created.id, code, supplier, expectedDay, receive,
@@ -287,7 +295,7 @@ class DemoShop {
     for (const order of this.pending.filter((item) => item.receive && item.expectedDay === day)) {
       const code = order.code.replace(/^PO/, "PN");
       await retry(`nhận ${order.code}`, () => purchasesWriteService.receiveOrder(this.businessId, this.base.owner.authUserId, order.id, {
-        receiptCode: code, paidAmount: 0,
+        receiptCode: code, deliveryReference: `DEMO-GIAO-${code}`, paidAmount: 0,
         items: order.lines.map((line) => {
           const lot = line.lot ?? this.lotFor(line.variant.product, day);
           return { poItemId: line.poItemId, receivedQty: line.qty, actualCost: line.cost, ...(lot ? { lotNumber: lot.number, expirationDate: lot.expiry, manufacturingDate: lot.manufactured } : {}) };
@@ -401,7 +409,8 @@ class DemoShop {
     if (!total) return;
     await retry("nạp vốn", () => cashShifts.recordTransaction(this.businessId, this.base.owner.id, this.shiftId!, { transactionType: "IN", category: "OTHER_IN", amount: total.toFixed(2), notes: "Chủ cửa hàng nạp vốn thanh toán hàng nhập đầu kỳ" }));
     for (const receipt of receipts) {
-      await retry("trả NCC", () => purchasesWriteService.updatePayment(this.businessId, this.base.owner.authUserId, receipt.id, { paidAmount: Number(receipt.totalAmount).toFixed(2) }));
+      const paymentInput = { paidAmount: Number(receipt.totalAmount).toFixed(2), expectedPaidAmount: receipt.paidAmount.toFixed(2), paymentRequestId: randomUUID(), paidAt: new Date().toISOString(), paymentMethod: "CASH" };
+      await retry("trả NCC", () => purchasesWriteService.updatePayment(this.businessId, this.base.owner.authUserId, receipt.id, paymentInput));
     }
   }
 
@@ -503,7 +512,8 @@ class DemoShop {
       // A small remainder is paid off in full; only a partial payment has to be worth making.
       const pay = owed <= budget ? owed : Math.floor(budget / 1000) * 1000;
       if (pay <= 0 || (pay < owed && pay < 100_000)) break;
-      await retry("trả NCC", () => purchasesWriteService.updatePayment(this.businessId, this.base.owner.authUserId, receipt.id, { paidAmount: (Number(receipt.paidAmount) + pay).toFixed(2) }));
+      const paymentInput = { paidAmount: (Number(receipt.paidAmount) + pay).toFixed(2), expectedPaidAmount: receipt.paidAmount.toFixed(2), paymentRequestId: randomUUID(), paidAt: new Date().toISOString(), paymentMethod: "CASH" };
+      await retry("trả NCC", () => purchasesWriteService.updatePayment(this.businessId, this.base.owner.authUserId, receipt.id, paymentInput));
       budget -= pay;
     }
   }

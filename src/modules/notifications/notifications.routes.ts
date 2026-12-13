@@ -7,7 +7,7 @@ import { listNotifications, markNotificationsRead, NotificationScope } from "./n
 const router = Router();
 router.use(requireSupabaseIdentity, requireBusinessScope);
 const scope = (locals: Record<string, any>): NotificationScope => ({
-  businessId: String(locals.businessId), userId: String(locals.userId), permissions: locals.permissionCodes ?? [],
+  businessId: String(locals.businessId), userId: String(locals.userId), permissions: locals.permissionCodes ?? [], checkBankSetup: true,
 });
 router.get("/", async (req, res) => {
   const page = req.query.page === undefined ? 1 : Number(req.query.page);
