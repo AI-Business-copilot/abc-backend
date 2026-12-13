@@ -3,7 +3,7 @@ import { Router } from "express";
 import { requireBusinessScope } from "../../shared/auth/business-scope.middleware";
 import { requireAnyPermission, requirePermission } from "../../shared/auth/require-permission.middleware";
 import { requireSupabaseIdentity } from "../../shared/auth/supabase-auth.middleware";
-import { requireMultipart, uploadImages, uploadImagesIfMultipart, uploadLotDocuments } from "../../shared/http/upload.middleware";
+import { requireMultipart, uploadExcelWorkbook, uploadImages, uploadImagesIfMultipart, uploadLotDocuments } from "../../shared/http/upload.middleware";
 import { InventoryController } from "./inventory.controller";
 
 const router = Router();
@@ -16,6 +16,13 @@ router.get("/opening-sheets", requirePermission("inventory.read"), controller.li
 router.get("/opening-sheets/next-code", requirePermission("inventory.read"), controller.nextCode.bind(controller));
 router.get("/opening-sheets/:id", requirePermission("inventory.read"), controller.getSheet.bind(controller));
 router.post("/opening-sheets", requirePermission("inventory.receive"), controller.createSheet.bind(controller));
+// Nhap Excel chi tao phieu nhap (tru khi client gui apply=true) de nguoi dung xem lai.
+router.post(
+  "/opening-sheets/import",
+  requirePermission("inventory.receive"),
+  uploadExcelWorkbook,
+  controller.importSheet.bind(controller),
+);
 router.patch("/opening-sheets/:id", requirePermission("inventory.receive"), controller.updateSheet.bind(controller));
 router.put("/opening-sheets/:id", requirePermission("inventory.receive"), controller.updateSheet.bind(controller));
 router.post("/opening-sheets/:id/apply", requirePermission("inventory.receive"), controller.applySheet.bind(controller));

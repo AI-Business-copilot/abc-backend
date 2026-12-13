@@ -1,6 +1,7 @@
 import type { Request, Response } from "express";
 
 import { canReadFinance } from "../../shared/finance/finance-access";
+import { HttpError } from "../../shared/http/http-error";
 import { inventoryService, auditService } from "./inventory.service";
 import { LotService } from "./services/lot.service";
 import { ScrapService } from "./services/scrap.service";
@@ -10,6 +11,7 @@ import { AuditImageService } from "./services/audit-image.service";
 import { LotStatusService } from "./services/lot-status.service";
 import { shelfService } from "./services/shelf.service";
 import { openingStockDocumentService } from "./services/opening-stock-document.service";
+import { importOpeningStockWorkbook } from "./services/opening-stock-import.service";
 
 const fail = (res: Response, err: any) => {
   console.error(err);
@@ -126,6 +128,26 @@ export class InventoryController {
       const result = await inventoryService.createSheet(businessId, authUserId(req), req.body ?? {}, canReadFinance(res.locals));
       return res.status(201).json(result);
     } catch (err: any) {
+      return fail(res, err);
+    }
+  }
+
+  async importSheet(req: Request, res: Response) {
+    try {
+      const businessId = String(res.locals.businessId || "");
+      if (!req.file) throw new HttpError(400, "Chọn file Excel .xlsx để nhập tồn đầu kỳ.");
+      const apply = req.body?.apply === true || req.body?.apply === "true" || req.body?.apply === "1";
+      const note = typeof req.body?.note === "string" ? req.body.note : undefined;
+      const result = await importOpeningStockWorkbook({
+        businessId,
+        authUserId: authUserId(req),
+        file: req.file,
+        apply,
+        note,
+        finance: canReadFinance(res.locals),
+      });
+      return res.status(201).json(result);
+    } catch (err: unknown) {
       return fail(res, err);
     }
   }

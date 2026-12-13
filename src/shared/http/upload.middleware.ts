@@ -57,6 +57,32 @@ export function requireMultipart(req: Request, _res: Response, next: NextFunctio
   next();
 }
 
+// File Excel nạp tồn: một file .xlsx, tối đa 5 MB.
+const WORKBOOK_MAX_BYTES = 5 * 1024 * 1024;
+const workbookUploader = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: WORKBOOK_MAX_BYTES, files: 1, fields: 5, fieldSize: 2_000 },
+});
+
+/** Parses one multipart `file` field into req.file for Excel imports. */
+export function uploadExcelWorkbook(req: Request, res: Response, next: NextFunction): void {
+  if (!req.is("multipart/form-data")) {
+    next(new HttpError(415, "Gửi file Excel dưới dạng multipart/form-data với trường 'file'."));
+    return;
+  }
+  workbookUploader.single("file")(req, res, (error: unknown) => {
+    if (error) {
+      next(
+        error instanceof multer.MulterError
+          ? new HttpError(400, "Chọn một file Excel .xlsx tối đa 5 MB.")
+          : error,
+      );
+      return;
+    }
+    next();
+  });
+}
+
 /**
  * Parses the multipart body only when the request actually is multipart.
  *
