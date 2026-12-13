@@ -12,11 +12,19 @@ import { purchasesDraftsService } from "./purchases-drafts.service";
 import { supplierProductsService } from "./supplier-products.service";
 import supplierImportRoutes from "./supplier-import.routes";
 import { lookupSupplierTax } from "./supplier-tax.service";
+import { requirePurchasePolicySchema } from "./purchase-policy-schema";
+import { listReceiptPhotos, uploadReceiptPhotos } from "./receipt-photos";
 
 const router = Router();
 router.use(requireSupabaseIdentity, requireBusinessScope, requirePermission("inventory.read"));
 // These responses contain purchase costs, payments and supplier debt.
 router.use(requirePermission("finance.read"));
+router.use(async (req, _res, next) => {
+  try {
+    if (!["GET", "HEAD", "OPTIONS"].includes(req.method)) await requirePurchasePolicySchema();
+    next();
+  } catch (error) { next(error); }
+});
 router.use(supplierImportRoutes);
 router.get("/suppliers/tax-lookup", requirePermission("inventory.receive"), async (req, res) => {
   res.json(await lookupSupplierTax(req.query.taxCode));
@@ -33,6 +41,9 @@ router.get("/receipts", async (req: Request, res: Response) => {
 });
 router.get("/receipts/:id", async (req: Request, res: Response) => {
   res.json(await purchasesService.getReceipt(String(res.locals.businessId), String(req.params.id)));
+});
+router.get("/receipts/:id/photos", async (req, res) => {
+  res.json(await listReceiptPhotos(String(res.locals.businessId), String(req.params.id)));
 });
 router.get("/suppliers", async (req: Request, res: Response) => {
   res.json(await purchasesService.listSuppliers(String(res.locals.businessId), req.query));
@@ -73,13 +84,13 @@ router.patch("/orders/:id", requirePermission("inventory.receive"), async (req: 
   res.json(await purchasesLifecycleService.updateOrder(String(res.locals.businessId), req.identity!.id, String(req.params.id), req.body));
 });
 router.post("/orders/:id/confirm", requirePermission("inventory.receive"), async (req: Request, res: Response) => {
-  res.json(await purchasesLifecycleService.confirmDraft(String(res.locals.businessId), req.identity!.id, String(req.params.id)));
+  res.json(await purchasesLifecycleService.confirmDraft(String(res.locals.businessId), req.identity!.id, String(req.params.id), req.body));
 });
 router.post("/orders/:id/cancel", requirePermission("inventory.receive"), async (req: Request, res: Response) => {
-  res.json(await purchasesLifecycleService.finishOrder(String(res.locals.businessId), req.identity!.id, String(req.params.id), "cancel"));
+  res.json(await purchasesLifecycleService.finishOrder(String(res.locals.businessId), req.identity!.id, String(req.params.id), "cancel", req.body));
 });
 router.post("/orders/:id/close", requirePermission("inventory.receive"), async (req: Request, res: Response) => {
-  res.json(await purchasesLifecycleService.finishOrder(String(res.locals.businessId), req.identity!.id, String(req.params.id), "close"));
+  res.json(await purchasesLifecycleService.finishOrder(String(res.locals.businessId), req.identity!.id, String(req.params.id), "close", req.body));
 });
 router.get("/suppliers/:id/debt-reconciliation", async (req: Request, res: Response) => {
   res.json(await purchasesLifecycleService.reconcileDebt(String(res.locals.businessId), req.identity!.id, String(req.params.id)));
@@ -105,8 +116,11 @@ router.get("/receipts/:id/payments", async (req: Request, res: Response) => {
 router.post("/orders/:id/receipt-drafts", requirePermission("inventory.receive"), async (req: Request, res: Response) => {
   res.status(201).json(await purchasesDraftsService.preview(String(res.locals.businessId), req.identity!.id, String(req.params.id), req.body));
 });
-router.post("/orders/:id/receipt-drafts/confirm", requirePermission("inventory.receive"), async (req: Request, res: Response) => {
-  res.status(201).json(await purchasesDraftsService.confirm(String(res.locals.businessId), req.identity!.id, String(req.params.id), req.body));
+router.post("/orders/:id/receipt-drafts/confirm", requirePermission("inventory.receive"), (req, res, next) => {
+  if (req.is("multipart/form-data")) uploadReceiptPhotos(req, res, next);
+  else next();
+}, async (req: Request, res: Response) => {
+  res.status(201).json(await purchasesDraftsService.confirm(String(res.locals.businessId), req.identity!.id, String(req.params.id), req.body, req.files as Express.Multer.File[] | undefined));
 });
 
 export default router;

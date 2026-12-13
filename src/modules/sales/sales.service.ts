@@ -1,4 +1,6 @@
 import { Prisma } from "@prisma/client";
+import { randomInt, timingSafeEqual } from "node:crypto";
+import { assertPayosAmount, assertPayosRecipient, assertPayosUnpaid, payosClient, payosConfigured } from "./payos.client";
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import { HttpError } from "../../shared/http/http-error";
 import { date, money, object, quantity, requiredText } from "../purchases/purchases.input";
@@ -8,6 +10,9 @@ import { promotionsService } from "../promotions/promotions.service";
 import type { PromotionCartLine } from "../promotions/promotion-calculator";
 import type { LotSegment } from "../promotions/lot-promotion";
 import { loadLotHandling } from "../inventory/services/lot-handling";
+import { decryptPaymentCredentials, encryptPaymentCredentials, environmentPayosCredentials, orderPayosCredentials } from "../businesses/payment-credentials";
+import { payosSignature } from "./payos.client";
+import { requireBankOwner } from "../businesses/bank-settings.service";
 
 const include = { orderItems: { include: { lotItem: { include: { lot: true } }, variant: { select: { sku: true, template: { select: { id: true, name: true, categoryId: true } } } } } }, orderPayments: true, customer: true, cashier: { select: { id: true, fullName: true, email: true } } } as const;
 const listInclude = {
@@ -124,6 +129,181 @@ async function previewSegments(tx: Prisma.TransactionClient, businessId: string,
 }
 
 export class SalesService {
+  async bankTransferStatus(businessId: string, authUserId: string, value: string, create = false) {
+    const id = uuid(value, "orderId");
+    const state = await atomic(async tx => {
+      const userId = await actor(tx, authUserId);
+      const order = await tx.order.findFirst({ where: { id, businessId } });
+      if (!order) throw new HttpError(404, "Order not found.");
+      if (order.cashierId !== userId) throw new HttpError(403, "Only the order cashier can collect payment.");
+      if (order.status === "COMPLETED") return { completed: true, configured: true, reason: null, ownerNotified: false, payment: null, status: "PAID" };
+      if (order.status !== "DRAFT") throw new HttpError(409, "Only a draft can be paid.");
+      if (order.payosOrderCode) return null;
+      // Never replace a previously displayed manual QR: the customer may already have paid it.
+      if (order.bankTransferQr) return { completed: false, configured: false, reason: "LEGACY_QR", ownerNotified: false, payment: null, status: null };
+      if (create) await openShift(tx, businessId, userId, order.shiftId);
+      const settings = await tx.businessPaymentSettings.findUnique({ where: { businessId } });
+      const canUseServerConnection = settings?.bankBin && settings.accountNumber && environmentPayosCredentials(settings.bankBin, settings.accountNumber);
+      if (!settings?.bankBin || !settings.accountNumber || (!settings.payosConnectionId && !canUseServerConnection)) {
+        if (create && !settings?.setupRequestedAt) {
+          const setupRequestedAt = new Date();
+          await tx.businessPaymentSettings.createMany({ data: [{ businessId, setupRequestedAt }], skipDuplicates: true });
+          await tx.businessPaymentSettings.updateMany({ where: { businessId, setupRequestedAt: null }, data: { setupRequestedAt } });
+        }
+        return { completed: false, configured: false, reason: settings?.bankBin ? "CONNECTION_REQUIRED" : "BANK_MISSING", ownerNotified: create || Boolean(settings?.setupRequestedAt), payment: null, status: null };
+      }
+      return create ? null : { completed: false, configured: true, reason: null, ownerNotified: false, payment: null, status: null };
+    });
+    if (state) return state;
+    const result = create ? await this.createPayos(businessId, authUserId, id) : await this.payosStatus(businessId, authUserId, id);
+    const payment = result.payment as Record<string, any> | null;
+    return { completed: false, configured: result.configured, reason: null, ownerNotified: false, status: result.status, payment: payment ? {
+      qrCode: String(payment.qrCode || ""), amount: String(payment.amount), amountPaid: Number(payment.amountPaid || 0), amountRemaining: Number(payment.amountRemaining), reference: String(payment.description || `DH${String(payment.orderCode).slice(-7)}`),
+      checkoutUrl: typeof payment.checkoutUrl === "string" && payment.checkoutUrl.startsWith("https://pay.payos.vn/") ? payment.checkoutUrl : undefined,
+    } : null };
+  }
+
+  async checkAutomaticTransfer(businessId: string, authUserId: string, value: string) {
+    const id = uuid(value, "orderId");
+    const state = await this.bankTransferStatus(businessId, authUserId, id);
+    if (state.completed || state.status !== "PAID") return state;
+    const verified = await this.payosStatus(businessId, authUserId, id);
+    if (!verified.payment || !Number.isSafeInteger(verified.payment.amountPaid) || verified.payment.amountPaid < verified.payment.amount || verified.payment.amountRemaining !== 0) throw new HttpError(409, "Chưa xác minh nhận đủ tiền; hệ thống sẽ kiểm tra lại.");
+    try {
+      await this.confirmPayos(businessId, authUserId, id);
+      return { ...state, completed: true };
+    } catch (error) {
+      // Reconcile a concurrent successful poll/webhook without collecting or writing twice.
+      const order = await prisma.order.findFirst({ where: { id, businessId }, include: { orderPayments: true } });
+      if (order?.status === "COMPLETED" && order.orderPayments.some(p => p.paymentReference === `PAYOS:${order.payosOrderCode}`)) return { ...state, completed: true };
+      if (error instanceof HttpError && error.statusCode === 409) {
+        await prisma.order.updateMany({ where: { id, businessId, status: "DRAFT", paymentAttentionAt: null }, data: { paymentAttentionAt: new Date() } });
+        return { ...state, completed: false, reconciliationRequired: true };
+      }
+      throw error;
+    }
+  }
+
+  async payosWebhook(businessId: string, connectionId: string, input: unknown) {
+    uuid(businessId, "businessId"); uuid(connectionId, "connectionId");
+    const body = object(input), data = object(body.data);
+    const connection = await prisma.businessPaymentConnection.findFirst({ where: { id: connectionId, businessId } });
+    if (!connection) throw new HttpError(404, "Payment connection not found.");
+    const credentials = decryptPaymentCredentials(businessId, connection.encryptedCredentials);
+    const signature = body.signature;
+    const expected = payosSignature(data, credentials.checksumKey);
+    if (typeof signature !== "string" || !/^[a-f0-9]{64}$/i.test(signature) || !timingSafeEqual(Buffer.from(signature, "hex"), Buffer.from(expected, "hex"))) throw new HttpError(401, "Invalid payment signature.");
+    if (data.code !== "00" || data.currency !== "VND" || !Number.isSafeInteger(data.orderCode)) return { received: true };
+    const order = await prisma.order.findFirst({ where: { businessId, payosConnectionId: connectionId, payosOrderCode: String(data.orderCode) }, include: { cashier: { select: { authUserId: true } } } });
+    // PayOS sends a signed test notification when registering a webhook.
+    if (!order || order.status === "COMPLETED") return { received: true };
+    await this.checkAutomaticTransfer(businessId, order.cashier.authUserId, order.id);
+    return { received: true };
+  }
+
+  async confirmBankTransfer(businessId: string, authUserId: string, value: string, input: unknown) {
+    const body = object(input);
+    if (body.confirmed !== true) throw new HttpError(400, "Cần kiểm tra tiền thực nhận trước khi xác nhận.");
+    const id = uuid(value, "orderId");
+    const userId = await actor(prisma, authUserId);
+    const order = await prisma.order.findFirst({ where: { id, businessId }, include: { orderPayments: true } });
+    if (!order) throw new HttpError(404, "Không tìm thấy đơn hàng.");
+    if (order.cashierId !== userId) throw new HttpError(403, "Chỉ thu ngân của đơn được thu tiền.");
+    if (!order.bankTransferQr || !order.bankTransferReference || order.payosOrderCode) throw new HttpError(409, "Tạo mã QR ngân hàng của cửa hàng trước khi xác nhận.");
+    if (order.status === "COMPLETED" && order.orderPayments.some(p => p.paymentReference === `BANK:${order.bankTransferReference}`)) return { completed: true };
+    await this.complete(businessId, authUserId, id, { confirmed: true, paymentMethod: "BANK_TRANSFER", amount: order.totalNetAmount.toFixed(2) });
+    return { completed: true };
+  }
+
+  async payosStatus(businessId: string, authUserId: string, value: string) {
+    const id = uuid(value, "orderId");
+    const userId = await actor(prisma, authUserId);
+    const order = await prisma.order.findFirst({ where: { id, businessId } });
+    if (!order) throw new HttpError(404, "Order not found.");
+    if (order.cashierId !== userId) throw new HttpError(403, "Only the order cashier can check this payment.");
+    const credentials = await orderPayosCredentials(prisma, businessId, order);
+    const configured = Boolean(credentials) || payosConfigured();
+    if (!order.payosOrderCode) return { configured, payment: null, status: null };
+    const data = await payosClient.get(order.payosOrderCode, credentials);
+    assertPayosAmount(data, order.payosOrderCode, order.totalNetAmount);
+    const stored = order.payosPayment as Record<string, unknown> | null;
+    assertPayosRecipient({ ...stored, ...data }, credentials);
+    return { configured, status: data.status, payment: {
+      ...stored, orderCode: data.orderCode, amount: data.amount, amountPaid: data.amountPaid, amountRemaining: data.amountRemaining,
+      checkoutUrl: stored?.checkoutUrl || `https://pay.payos.vn/web/${encodeURIComponent(data.id)}`,
+    } };
+  }
+
+  async createPayos(businessId: string, authUserId: string, value: string) {
+    const id = uuid(value, "orderId");
+    // Bind each new request to an immutable store connection before contacting the provider.
+    await atomic(async tx => {
+      const userId = await actor(tx, authUserId);
+      const order = await tx.order.findFirst({ where: { id, businessId } });
+      if (!order) throw new HttpError(404, "Order not found.");
+      if (order.cashierId !== userId) throw new HttpError(403, "Only the order cashier can collect payment.");
+      if (order.status !== "DRAFT") throw new HttpError(409, "Only a draft can be paid.");
+      if (!order.payosOrderCode) {
+        if (order.bankTransferQr) throw new HttpError(409, "Legacy QR requires reconciliation before creating another payment.");
+        const settings = await tx.businessPaymentSettings.findUnique({ where: { businessId } });
+        let connectionId = settings?.payosConnectionId;
+        if (!connectionId && settings?.bankBin && settings.accountNumber) {
+          const credentials = environmentPayosCredentials(settings.bankBin, settings.accountNumber);
+          if (credentials) {
+            const connection = await tx.businessPaymentConnection.create({ data: { businessId, encryptedCredentials: encryptPaymentCredentials(businessId, credentials) } });
+            connectionId = connection.id;
+          }
+        }
+        if (!connectionId) throw new HttpError(503, "Store automatic payment connection required.");
+        await tx.order.update({ where: { id }, data: { payosConnectionId: connectionId, payosOrderCode: String(randomInt(1_000_000_000, 281_474_976_710_655)) } });
+      }
+      if (!order.payosConnectionId && order.payosOrderCode && !payosConfigured()) throw new HttpError(503, "Legacy PayOS connection is not configured.");
+      await openShift(tx, businessId, userId, order.shiftId);
+      if (!order.totalNetAmount.gt(0) || !order.totalNetAmount.isInteger()) throw new HttpError(400, "PayOS yêu cầu số tiền nguyên dương theo VND.");
+    });
+    // A verified provider response must survive a DB commit retry: HTTP creation is not rolled back.
+    let createdPayment: Record<string, any> | null = null;
+    await atomic(async tx => {
+      const userId = await actor(tx, authUserId);
+      const order = await tx.order.findFirst({ where: { id, businessId } });
+      if (!order || order.status !== "DRAFT") throw new HttpError(409, "Order is no longer a draft.");
+      await openShift(tx, businessId, userId, order.shiftId);
+      const code = order.payosOrderCode!;
+      const credentials = await orderPayosCredentials(tx, businessId, order);
+      // Reuse a provider request after refresh, repeated clicks or an ambiguous network failure.
+      let data;
+      if (order.payosPayment) data = await payosClient.get(code, credentials);
+      else if (createdPayment && String(createdPayment.orderCode) === code) data = createdPayment;
+      else {
+        try { data = await payosClient.create(code, Number(order.totalNetAmount), id, "sale", credentials); }
+        catch (error) {
+          if (error instanceof HttpError && error.statusCode === 503) throw error;
+          data = await payosClient.get(code, credentials);
+        }
+      }
+      assertPayosAmount(data, code, order.totalNetAmount);
+      assertPayosRecipient({ ...(order.payosPayment as Record<string, unknown> | null), ...data }, credentials);
+      if (data.checkoutUrl) createdPayment = data;
+      if (data.checkoutUrl && !order.payosPayment) await tx.order.update({ where: { id }, data: { payosPayment: data as Prisma.InputJsonValue } });
+      if (credentials?.expectedRecipient && order.payosConnectionId) {
+        await tx.businessPaymentSettings.updateMany({ where: { businessId, payosConnectionId: null, bankBin: credentials.expectedRecipient.bankBin, accountNumber: credentials.expectedRecipient.accountNumber }, data: { payosConnectionId: order.payosConnectionId, setupRequestedAt: null } });
+      }
+    });
+    return this.payosStatus(businessId, authUserId, id);
+  }
+
+  async confirmPayos(businessId: string, authUserId: string, value: string) {
+    const id = uuid(value, "orderId");
+    const userId = await actor(prisma, authUserId);
+    const order = await prisma.order.findFirst({ where: { id, businessId }, include: { orderPayments: true } });
+    if (!order) throw new HttpError(404, "Order not found.");
+    if (order.cashierId !== userId) throw new HttpError(403, "Only the order cashier can collect payment.");
+    if (!order.payosOrderCode) throw new HttpError(409, "Tạo yêu cầu thanh toán PayOS trước.");
+    if (order.status === "COMPLETED" && order.orderPayments.some(p => p.paymentReference === `PAYOS:${order.payosOrderCode}`)) return { completed: true };
+    await this.complete(businessId, authUserId, id, { confirmed: true, paymentMethod: "BANK_TRANSFER", amount: order.totalNetAmount.toFixed(2) });
+    return { completed: true };
+  }
+
   async previewPromotion(businessId: string, value: unknown) {
     const body = object(value);
     if (!Array.isArray(body.items) || !body.items.length || body.items.length > 500) throw new HttpError(400, "items must contain 1-500 lines.");
@@ -490,7 +670,7 @@ export class SalesService {
     const paymentMethod = body.paymentMethod;
     const amount = money(body.amount, "amount");
     if (amount.lt(0)) throw new HttpError(400, "Payment cannot be negative.");
-    const paymentReference = body.paymentReference === undefined ? undefined : requiredText(body.paymentReference, "paymentReference", 100);
+    const suppliedReference = body.paymentReference === undefined ? undefined : requiredText(body.paymentReference, "paymentReference", 100);
     // Tender and change belong to the receipt; cash income remains the order total.
     const cashReceived = body.cashReceived === undefined ? null : money(body.cashReceived, "cashReceived");
     if (cashReceived !== null && paymentMethod !== "CASH") throw new HttpError(400, "Tiền khách đưa chỉ áp dụng cho thanh toán tiền mặt.");
@@ -503,6 +683,20 @@ export class SalesService {
       await openShift(tx, businessId, userId, order.shiftId);
       if (order.cashierId !== userId) throw new HttpError(403, "Only the order cashier can complete this draft.");
       if (!amount.eq(order.totalNetAmount)) throw new HttpError(400, "Payment must equal the order total.");
+      let paymentReference = suppliedReference;
+      if (completedPaymentMethod === "BANK_TRANSFER" && order.payosOrderCode) {
+        const data = await payosClient.get(order.payosOrderCode, await orderPayosCredentials(tx, businessId, order));
+        assertPayosAmount(data, order.payosOrderCode, order.totalNetAmount);
+        assertPayosRecipient({ ...(order.payosPayment as Record<string, unknown> | null), ...data }, await orderPayosCredentials(tx, businessId, order));
+        if (data.status !== "PAID" || !Number.isSafeInteger(data.amountPaid) || data.amountPaid < Number(amount) || data.amountRemaining !== 0) throw new HttpError(409, "PayOS chưa xác nhận nhận đủ tiền. Kiểm tra lại sau khi khách chuyển khoản.");
+        paymentReference = `PAYOS:${order.payosOrderCode}`;
+      } else if (completedPaymentMethod === "BANK_TRANSFER") {
+        if (!order.bankTransferQr || !order.bankTransferReference) throw new HttpError(409, "Tạo mã QR từ tài khoản ngân hàng của cửa hàng trước khi xác nhận đã nhận tiền.");
+        await requireBankOwner(tx, businessId, authUserId);
+        paymentReference = `BANK:${order.bankTransferReference}`;
+      } else if (order.payosOrderCode) {
+        await assertPayosUnpaid(order.payosOrderCode, false, await orderPayosCredentials(tx, businessId, order));
+      }
       if (cashReceived !== null && completedPaymentMethod !== "CASH") throw new HttpError(400, "Đơn được giảm toàn bộ không cần ghi nhận tiền khách đưa.");
       if (cashReceived !== null && cashReceived.lt(amount)) throw new HttpError(400, "Tiền khách đưa chưa đủ thanh toán đơn hàng.");
       const changeAmount = cashReceived === null ? null : cashReceived.minus(amount);
@@ -583,6 +777,10 @@ export class SalesService {
       if (order.status === "DRAFT") {
         if (order.cashierId !== userId) throw new HttpError(403, "Only the cashier can cancel this draft.");
         if (order.orderPayments.length) throw new HttpError(409, "Only an unpaid draft can be cancelled.");
+        if (order.payosOrderCode) {
+          await openShift(tx, businessId, userId, order.shiftId);
+          await assertPayosUnpaid(order.payosOrderCode, true, await orderPayosCredentials(tx, businessId, order));
+        }
         return tx.order.update({ where: { id }, data: { status: "CANCELLED" }, include });
       }
       if (order.status === "CANCELLED") return order;

@@ -2,7 +2,8 @@ import { Prisma } from "@prisma/client";
 import { HttpError } from "../../shared/http/http-error";
 import { money, object, quantity, purchaseLine, purchaseAmount, samePurchaseUnits } from "./purchases.input";
 import { uuid } from "./purchases.query";
-import { actor, atomic, changeDebt } from "./purchases-transaction";
+import { ownerActor, atomic, changeDebt } from "./purchases-transaction";
+import { assertCorrectedDebt } from "./purchase-payment-policy";
 
 export class PurchasesCorrectionService {
   async correctReceipt(businessId: string, authUserId: string, receiptId: string, value: unknown) {
@@ -20,7 +21,7 @@ export class PurchasesCorrectionService {
     });
     if (new Set(items.map((item) => item.id)).size !== items.length) throw new HttpError(400, "Duplicate receipt line correction.");
     return atomic(async (tx) => {
-      const createdBy = await actor(tx, authUserId);
+      const createdBy = await ownerActor(tx, businessId, authUserId);
       const receipt = await tx.purchaseReceipt.findFirst({ where: { id, businessId }, include: { purchaseReceiptItems: true } });
       if (!receipt) throw new HttpError(404, "Purchase receipt not found.");
       if (receipt.status !== "RECEIVED" || !receipt.poId) throw new HttpError(409, "Only received PO receipts can be corrected.");
@@ -48,6 +49,7 @@ export class PurchasesCorrectionService {
       }
       money(totalAmount.toFixed(2), "totalAmount", 14);
       if (totalAmount.lt(receipt.paidAmount)) throw new HttpError(409, "Corrected total is below money already paid. Resolve payment/refund first.");
+      assertCorrectedDebt(order, receipt.paymentCount, totalAmount, receipt.paidAmount);
       for (const [poItemId, delta] of poDelta) {
         const item = order.purchaseOrderItems.find((row) => row.id === poItemId);
         if (!item || item.receivedQty + delta < 0 || item.receivedQty + delta > item.orderedQty) throw new HttpError(400, "Corrected quantity exceeds ordered quantity.");
@@ -89,7 +91,7 @@ export class PurchasesCorrectionService {
       for (const [poItemId, delta] of poDelta) await tx.purchaseOrderItem.update({ where: { id: poItemId }, data: { receivedQty: { increment: delta } } });
       const completed = order.purchaseOrderItems.every((item) => item.receivedQty + (poDelta.get(item.id) ?? 0) === item.orderedQty);
       const hasReceived = order.purchaseOrderItems.some((item) => item.receivedQty + (poDelta.get(item.id) ?? 0) > 0);
-      const status = completed ? "COMPLETED" : order.status === "CLOSED_SHORT" ? "CLOSED_SHORT" : hasReceived ? "PARTIALLY_RECEIVED" : "ORDERED";
+      const status = order.status === "CLOSED_SHORT" ? "CLOSED_SHORT" : completed ? "COMPLETED" : hasReceived ? "PARTIALLY_RECEIVED" : "ORDERED";
       await tx.purchaseOrder.update({ where: { id: order.id }, data: { status } });
       await changeDebt(tx, businessId, receipt.supplierId, totalAmount.minus(receipt.totalAmount));
       const result = await tx.purchaseReceipt.update({ where: { id }, data: { totalAmount }, include: { purchaseReceiptItems: true } });

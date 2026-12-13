@@ -153,7 +153,7 @@ test("v2 requests carry the plan, realised discounts, closed days and the true a
   assert.ok(request.url.endsWith("/v2/forecasts:predict"));
   const sent = request.body.variants[0];
   assert.equal(sent.age_days, 400);
-  assert.equal(sent.category, "Đồ uống");
+  assert.equal(sent.category, null, "a shop category the model never saw is sent as unknown");
   assert.equal(sent.history.length, 60);
   assert.equal(sent.history.at(-1).date, "2026-01-31");
   assert.equal(sent.history.at(-1).discount, 0.1);
@@ -163,6 +163,113 @@ test("v2 requests carry the plan, realised discounts, closed days and the true a
   assert.equal(sent.plan.find((day) => day.date === "2026-02-10").store_open, false);
   assert.deepEqual(request.body.calibration, { scale: 1.1 });
   assert.equal(result.variants[0].forecast.details.selectionReason, "MODEL");
+  assert.equal(result.variants[0].forecast.details.plannedDiscounts.length, 28);
+  assert.equal(result.variants[0].forecast.details.plannedDiscounts[4], 0.2);
+  assert.equal(result.variants[0].forecast.details.modelCategory.source, "UNKNOWN");
+});
+
+test("a recognised product is sent in the model's own product group", async (t) => {
+  const saved = Object.fromEntries(["FORECAST_RESEARCH_URL", "FORECAST_RESEARCH_TOKEN", "FORECAST_SERVICE_API"].map((key) => [key, process.env[key]]));
+  process.env.FORECAST_RESEARCH_URL = "http://127.0.0.1:8001";
+  process.env.FORECAST_RESEARCH_TOKEN = "token";
+  delete process.env.FORECAST_SERVICE_API;
+  t.after(() => { for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value; });
+  let request;
+  t.mock.method(global, "fetch", async (url, init) => {
+    request = JSON.parse(init.body);
+    const payload = envelope([okResult("a")]);
+    payload.request_id = request.request_id;
+    payload.as_of = request.as_of;
+    return new Response(JSON.stringify(payload), { status: 200 });
+  });
+  const variant = {
+    variantId: "a", name: "Áo thun cổ tròn - Trắng / L", category: "Áo", categoryPath: ["Áo", "Thời trang"], ageDays: 400,
+    grossDailySales: Array(60).fill(2), forecastStockoutDays: Array(60).fill(false), historyDiscount: Array(60).fill(0),
+    productTemplateId: "t", categoryId: null, basePrice: 1000,
+  };
+  const result = await attachForecasts({ asOf: "2026-01-31", today: "2026-02-01", variants: [variant] },
+    { forecast: { minSeriesDays: 28, closedRanges: [] } }, { promotions: contextOf() });
+  assert.equal(request.variants[0].category, "ao_thun");
+  assert.deepEqual(result.variants[0].forecast.details.modelCategory, { category: "ao_thun", sector: "fashion", source: "PRODUCT_NAME" });
+});
+
+test("the factors the service applied are kept; a service that does not report them applied none", () => {
+  const applied = Array(28).fill(1).map((value, index) => (index < 3 ? 1.3 : value));
+  const result = parseForecastResponseV2(envelope([okResult("v", { factor_multipliers: applied })]), "r", "2026-01-31", lengths).get("v");
+  assert.deepEqual(result.details.factorMultipliers, applied);
+  assert.equal(parseForecastResponseV2(envelope([okResult()]), "r", "2026-01-31", lengths).get("v").details.factorMultipliers, undefined);
+  for (const bad of [Array(27).fill(1), [3, ...Array(27).fill(1)], [-1, ...Array(27).fill(1)]]) {
+    assert.throws(() => parseForecastResponseV2(envelope([okResult("v", { factor_multipliers: bad })]), "r", "2026-01-31", lengths), /không hợp lệ/);
+  }
+});
+
+test("a product's factors are sent with it and kept beside its forecast", async (t) => {
+  const saved = Object.fromEntries(["FORECAST_RESEARCH_URL", "FORECAST_RESEARCH_TOKEN", "FORECAST_SERVICE_API"].map((key) => [key, process.env[key]]));
+  process.env.FORECAST_RESEARCH_URL = "http://127.0.0.1:8001";
+  process.env.FORECAST_RESEARCH_TOKEN = "token";
+  delete process.env.FORECAST_SERVICE_API;
+  t.after(() => { for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value; });
+  let request;
+  t.mock.method(global, "fetch", async (url, init) => {
+    request = JSON.parse(init.body);
+    const payload = envelope([okResult("a"), okResult("b")]);
+    payload.request_id = request.request_id;
+    payload.as_of = request.as_of;
+    return new Response(JSON.stringify(payload), { status: 200 });
+  });
+  const variant = (variantId) => ({
+    variantId, category: null, ageDays: 400, grossDailySales: Array(60).fill(2), forecastStockoutDays: Array(60).fill(false),
+    historyDiscount: Array(60).fill(0), productTemplateId: "t", categoryId: null, basePrice: 1000,
+  });
+  const adjustments = new Map([["a", { promotion: 1.4, events: { gift: { buildup: 1.6 } } }]]);
+  const result = await attachForecasts({ asOf: "2026-01-31", today: "2026-02-01", variants: [variant("a"), variant("b")] },
+    { forecast: { minSeriesDays: 28, closedRanges: [] } }, { promotions: contextOf(), adjustments });
+  assert.deepEqual(request.variants[0].adjustments, { promotion: 1.4, events: { gift: { buildup: 1.6 } } });
+  assert.equal("adjustments" in request.variants[1], false);
+  assert.deepEqual(result.variants[0].forecast.details.adjustments, { promotion: 1.4, events: { gift: { buildup: 1.6 } } });
+  assert.equal(result.variants[1].forecast.details.adjustments, undefined);
+});
+
+test("the past weeks' corrections are sent, and dropped once when an older service refuses them", async (t) => {
+  const saved = Object.fromEntries(["FORECAST_RESEARCH_URL", "FORECAST_RESEARCH_TOKEN", "FORECAST_SERVICE_API"].map((key) => [key, process.env[key]]));
+  process.env.FORECAST_RESEARCH_URL = "http://127.0.0.1:8001";
+  process.env.FORECAST_RESEARCH_TOKEN = "token";
+  delete process.env.FORECAST_SERVICE_API;
+  t.after(() => { for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value; });
+  const variant = (variantId) => ({
+    variantId, category: null, ageDays: 400, grossDailySales: Array(60).fill(2), forecastStockoutDays: Array(60).fill(false),
+    historyDiscount: Array(60).fill(0), productTemplateId: "t", categoryId: null, basePrice: 1000,
+  });
+  const past = new Map([["a", [{ as_of: "2026-01-24", calibration_scale: 1.2 }]], ["b", []]]);
+  const serve = (refuse) => {
+    const requests = [];
+    t.mock.method(global, "fetch", async (url, init) => {
+      const request = JSON.parse(init.body);
+      requests.push(request);
+      if (refuse && request.variants.some((item) => "backtest_corrections" in item)) return new Response("{}", { status: 422 });
+      const payload = envelope([okResult("a"), okResult("b")]);
+      payload.request_id = request.request_id;
+      payload.as_of = request.as_of;
+      return new Response(JSON.stringify(payload), { status: 200 });
+    });
+    return requests;
+  };
+  const run = () => attachForecasts({ asOf: "2026-01-31", today: "2026-02-01", variants: [variant("a"), variant("b")] },
+    { forecast: { minSeriesDays: 28, closedRanges: [] } }, { promotions: contextOf(), backtestCorrections: past });
+
+  const accepted = serve(false);
+  await run();
+  assert.equal(accepted.length, 1);
+  assert.deepEqual(accepted[0].variants.map((item) => item.backtest_corrections), [[{ as_of: "2026-01-24", calibration_scale: 1.2 }], []]);
+
+  const warn = t.mock.method(console, "warn", () => {});
+  const refused = serve(true);
+  const result = await run();
+  assert.equal(refused.length, 2);
+  assert.ok(refused[1].variants.every((item) => !("backtest_corrections" in item)));
+  assert.equal(refused[1].request_id, refused[0].request_id);
+  assert.equal(result.variants[0].forecast.status, "OK");
+  assert.equal(warn.mock.callCount(), 1);
 });
 
 test("a product's own correction is sent with it and kept beside its forecast", async (t) => {
@@ -215,4 +322,105 @@ test("price response is accepted only when it is consistent", () => {
   bad(priceAnswer([[0, 10], [0.1, 12]], { selection_reason: "NOPE" }));
   assert.deepEqual(parsePriceResponse({ request_id: "r", as_of: "2026-01-31", api_version: "v2", days: 7, status: "UNAVAILABLE", reason: "SHORT_HISTORY" }, "r", "2026-01-31", 7),
     { status: "UNAVAILABLE", reason: "SHORT_HISTORY" });
+});
+
+test("reads the weekday reference line and the simple methods' backtest; older services may leave both out", () => {
+  const reference = { method: "WEEKDAY_MEAN", daily: Array(28).fill(0.5), totals: { d7: 3.5, d14: 7, d28: 14 } };
+  const backtest = {
+    count: 4, actual: 30, model: { mae: 1, wape: 0.3, bias: 0 }, mean_28: { mae: 1.2, wape: 0.4, bias: 0.1 },
+    weekday: { mae: 1.1, wape: 0.35, bias: -0.05 }, ses: { mae: 1.3, wape: 0.5, bias: 0.02 }, croston: null,
+  };
+  const result = parseForecastResponseV2(envelope([okResult("v", { reference, backtest })]), "r", "2026-01-31", lengths).get("v");
+  assert.deepEqual(result.details.reference, reference);
+  assert.equal(result.details.backtest.actual, 30);
+  assert.deepEqual(result.details.backtest.simple, { weekday: { mae: 1.1, wape: 0.35, bias: -0.05 }, ses: { mae: 1.3, wape: 0.5, bias: 0.02 }, croston: null });
+  const old = parseForecastResponseV2(envelope([okResult()]), "r", "2026-01-31", lengths).get("v");
+  assert.equal(old.details.reference, undefined);
+  assert.equal(old.details.backtest.simple, undefined);
+  // Too few plain days: the service sends null and the forecast simply has no reference.
+  const thin = parseForecastResponseV2(envelope([okResult("v", { reference: null })]), "r", "2026-01-31", lengths).get("v");
+  assert.equal(thin.details.reference, undefined);
+  const bad = (change) => assert.throws(() => parseForecastResponseV2(envelope([okResult("v", change)]), "r", "2026-01-31", lengths), /không hợp lệ/);
+  bad({ reference: { ...reference, method: "MEAN_28" } });
+  bad({ reference: { ...reference, totals: { d7: 4, d14: 7, d28: 14 } } });
+  bad({ reference: { ...reference, daily: Array(27).fill(0.5) } });
+  bad({ backtest: { ...backtest, actual: -1 } });
+});
+
+test("the shop's comparison pools every method over the same products, weighted by what they sold", () => {
+  const { compareMethods } = require("../src/modules/ai-forecast/forecast-methods");
+  const score = (wape, bias = 0) => ({ mae: 1, wape, bias });
+  const product = (actual, model, weekday, count = 4) => ({
+    count, actual, model: score(model, 0.1), mean28: score(0.5), simple: { weekday: score(weekday, -0.1), ses: score(0.6), croston: score(0.55) },
+  });
+  const result = compareMethods([
+    product(100, 0.2, 0.4),   // AI clearly closer
+    product(50, 0.42, 0.4),   // within 5 points: equal
+    product(10, 0.9, 0.5),    // AI further off
+    product(80, 0.1, 0.1, 1), // one week only: left out
+    { count: 4, actual: 40, model: score(0.3), mean28: score(0.4) }, // older service, no simple methods: left out
+    null,
+  ]);
+  assert.equal(result.products, 3);
+  assert.equal(result.weeks, 12);
+  assert.equal(result.units, 160);
+  assert.deepEqual(result.versusReference, { better: 1, equal: 1, worse: 1 });
+  assert.deepEqual(result.methods.map((entry) => entry.method), ["MODEL", "WEEKDAY_MEAN", "MEAN_28", "CROSTON_SBA", "SES"]);
+  const model = result.methods.find((entry) => entry.method === "MODEL");
+  assert.equal(model.wape, Math.round(((0.2 * 100 + 0.42 * 50 + 0.9 * 10) / 160) * 10_000) / 10_000);
+  assert.equal(model.bias, 0.1);
+  assert.deepEqual(compareMethods([]), { products: 0, weeks: 0, units: 0, methods: [], versusReference: { better: 0, equal: 0, worse: 0 } });
+});
+
+test("the served forecast is compared when every product has it, and then decides the product-by-product count", () => {
+  const { compareMethods } = require("../src/modules/ai-forecast/forecast-methods");
+  const score = (wape, bias = 0) => ({ mae: 1, wape, bias });
+  const product = (actual, model, served) => ({
+    count: 4, actual, model: score(model), mean28: score(0.5), simple: { weekday: score(0.4), ses: score(0.6), croston: score(0.55) },
+    ...(served === undefined ? {} : { served: score(served, 0.02) }),
+  });
+  // The model alone is no better than the weekday line, but with the shop's corrections it is.
+  const both = compareMethods([product(100, 0.4, 0.25), product(50, 0.42, 0.3)]);
+  assert.equal(both.methods[0].method, "SERVED");
+  assert.equal(both.methods[0].wape, Math.round(((0.25 * 100 + 0.3 * 50) / 150) * 10_000) / 10_000);
+  assert.deepEqual(both.versusReference, { better: 2, equal: 0, worse: 0 });
+  // One product without it: the row is left out and the model alone is counted, so every row rests on the same products.
+  const mixed = compareMethods([product(100, 0.4, 0.25), product(50, 0.42)]);
+  assert.ok(!mixed.methods.some((entry) => entry.method === "SERVED"));
+  assert.deepEqual(mixed.versusReference, { better: 0, equal: 2, worse: 0 });
+});
+
+test("parses the served forecast's backtest score", () => {
+  const backtest = { count: 4, actual: 30, model: { mae: 1, wape: 0.3, bias: 0 }, mean_28: { mae: 1.2, wape: 0.4, bias: 0.1 }, served: { mae: 0.9, wape: 0.25, bias: 0.02 } };
+  const result = parseForecastResponseV2(envelope([okResult("v", { backtest })]), "r", "2026-01-31", lengths).get("v");
+  assert.deepEqual(result.details.backtest.served, { mae: 0.9, wape: 0.25, bias: 0.02 });
+  assert.equal(parseForecastResponseV2(envelope([okResult()]), "r", "2026-01-31", lengths).get("v").details.backtest.served, undefined);
+});
+
+test("parses each scored week, newest first, one per counted week", () => {
+  const week = (asOf, extra = {}) => ({ as_of: asOf, actual: 14, model: 12, mean_28: 15, weekday: 13, ses: 16, croston: 11, ...extra });
+  const base = { count: 2, actual: 28, model: { mae: 1, wape: 0.3, bias: 0 }, mean_28: { mae: 1.2, wape: 0.4, bias: 0.1 } };
+  const parse = (weeks) => parseForecastResponseV2(envelope([okResult("v", { backtest: { ...base, weeks } })]), "r", "2026-01-31", lengths).get("v").details.backtest.weeks;
+  assert.deepEqual(parse([week("2026-01-24", { served: 13.5 }), week("2026-01-17")]), [
+    { asOf: "2026-01-24", actual: 14, model: 12, mean28: 15, weekday: 13, ses: 16, croston: 11, served: 13.5 },
+    { asOf: "2026-01-17", actual: 14, model: 12, mean28: 15, weekday: 13, ses: 16, croston: 11 },
+  ]);
+  const bad = (weeks) => assert.throws(() => parse(weeks), /không hợp lệ/);
+  bad([week("2026-01-24")]);                          // fewer weeks than counted
+  bad([week("2026-01-17"), week("2026-01-24")]);      // oldest first
+  bad([week("2026-01-24"), week("24/01", {})]);       // not a date
+  bad([week("2026-01-24", { model: -1 }), week("2026-01-17")]);
+});
+
+test("each past week is sent with the corrections of its own time, never learned from that week", () => {
+  const { pastCorrections } = require("../src/modules/ai-forecast/forecast-backtest-corrections");
+  // Every past week sold half again what the model said; a week counts once it has ended by the cut day.
+  const windows = new Map([["v", ["2026-02-21", "2026-02-14", "2026-02-07", "2026-01-31"].map((asOf) => ({ asOf, actual: 15, predicted: 10, rawPredicted: 10 }))]]);
+  const evidence = { measuredAt: "2026-02-28", days: [], behaviour: undefined };
+  const result = pastCorrections("2026-03-01", evidence, windows, ["v", "w"]).get("v");
+  // Cut 22/02 knows the weeks of 14/02, 07/02 and 31/01; 15/02 knows two; 08/02 only one, too few; 01/02 none.
+  assert.deepEqual(result.map((entry) => entry.as_of), ["2026-02-22", "2026-02-15"]);
+  assert.ok(result.every((entry) => entry.calibration_scale > 1 && entry.adjustments === undefined));
+  assert.ok(result[0].calibration_scale > result[1].calibration_scale); // more agreeing weeks, closer to 1.5
+  assert.deepEqual(pastCorrections("2026-03-01", evidence, windows, ["v", "w"]).get("w"), []);
 });

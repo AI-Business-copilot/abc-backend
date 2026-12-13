@@ -132,30 +132,12 @@ function readForecast(value: Prisma.JsonValue) {
   return { predictions, nextDayForecast, model: value.model, modelVersion: value.modelVersion, calibrationScale: applied };
 }
 
-export async function forecastHistory(businessId: string, variantId: string) {
-  return forecastHistoryAsOf(businessId, variantId, await businessToday());
-}
-
-/** The history as it reads on `today`; the nightly analysis and the demo replay read it for the day they run on. */
-export async function forecastHistoryAsOf(businessId: string, variantId: string, today: string) {
-  return prisma.$transaction((tx) => forecastHistoryInTransaction(tx, businessId, variantId, today),
-    { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 30_000 });
-}
-
-export async function forecastHistoryInTransaction(tx: Prisma.TransactionClient, businessId: string, variantId: string, today: string) {
+/**
+ * What a product sold each day from the day after `earliest` (at most two years back) up to yesterday, which days ended out of
+ * stock, and when each day's first sale was made: what past forecasts are compared with.
+ */
+export async function dailyRecordOf(tx: Prisma.TransactionClient, businessId: string, variantId: string, today: string, earliest: string) {
     const completeThrough = addDays(today, -1);
-    // Only the nightly run is the shop's official forecast of a day; forecasts made by hand are left out of the comparison.
-    const histories = await tx.$queryRaw<Array<{ id: string; runId: string; asOf: Date; issuedAt: Date; finishedAt: Date | null; result: Prisma.JsonValue }>>`
-      SELECT h."id", h."run_id" AS "runId", h."as_of" AS "asOf", h."issued_at" AS "issuedAt",
-             r."finished_at" AS "finishedAt", h."result"
-      FROM "ai_forecast_history" h
-      JOIN "ai_insight_runs" r ON r."id" = h."run_id" AND r."business_id" = h."business_id" AND r."status" = 'SUCCEEDED'
-        AND r."trigger_type" = 'SCHEDULED'
-      WHERE h."business_id" = ${businessId}::uuid AND h."variant_id" = ${variantId}::uuid
-      ORDER BY h."issued_at" DESC LIMIT 20
-    `;
-    if (!histories.length) return { items: [] };
-    const earliest = histories.map((row) => row.asOf.toISOString().slice(0, 10)).sort()[0];
     const firstDay = [addDays(earliest, 1), addDays(today, -MAX_HISTORY_DAYS)].sort()[1];
     const [totalsRows, stockRows, changes, salesRows] = await Promise.all([
       tx.$queryRaw<Array<{ total: number; count: number; firstDay: string | null; invalid: number }>>`
@@ -202,6 +184,34 @@ export async function forecastHistoryInTransaction(tx: Prisma.TransactionClient,
     const totals = totalsRows[0];
     const firstLedgerIndex = totals.firstDay ? Math.max(0, daysBetween(firstDay, totals.firstDay)) : 0;
     const flags = verifiedStockoutDays(stockRows[0].quantity, dailyChanges, ledgerSales, sales, totals.total, totals.invalid ? 0 : totals.count, firstLedgerIndex);
+    return { firstDay, completeThrough, sales, stockout: flags, firstSale };
+}
+
+export async function forecastHistory(businessId: string, variantId: string) {
+  return forecastHistoryAsOf(businessId, variantId, await businessToday());
+}
+
+/** The history as it reads on `today`; the nightly analysis and the demo replay read it for the day they run on. */
+export async function forecastHistoryAsOf(businessId: string, variantId: string, today: string) {
+  return prisma.$transaction((tx) => forecastHistoryInTransaction(tx, businessId, variantId, today),
+    { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 30_000 });
+}
+
+export async function forecastHistoryInTransaction(tx: Prisma.TransactionClient, businessId: string, variantId: string, today: string) {
+    const completeThrough = addDays(today, -1);
+    // Only the nightly run is the shop's official forecast of a day; forecasts made by hand are left out of the comparison.
+    const histories = await tx.$queryRaw<Array<{ id: string; runId: string; asOf: Date; issuedAt: Date; finishedAt: Date | null; result: Prisma.JsonValue }>>`
+      SELECT h."id", h."run_id" AS "runId", h."as_of" AS "asOf", h."issued_at" AS "issuedAt",
+             r."finished_at" AS "finishedAt", h."result"
+      FROM "ai_forecast_history" h
+      JOIN "ai_insight_runs" r ON r."id" = h."run_id" AND r."business_id" = h."business_id" AND r."status" = 'SUCCEEDED'
+        AND r."trigger_type" = 'SCHEDULED'
+      WHERE h."business_id" = ${businessId}::uuid AND h."variant_id" = ${variantId}::uuid
+      ORDER BY h."issued_at" DESC LIMIT 20
+    `;
+    if (!histories.length) return { items: [] };
+    const earliest = histories.map((row) => row.asOf.toISOString().slice(0, 10)).sort()[0];
+    const { firstDay, sales, stockout: flags, firstSale } = await dailyRecordOf(tx, businessId, variantId, today, earliest);
     return {
       items: histories.map((history) => {
         const asOf = history.asOf.toISOString().slice(0, 10);

@@ -7,6 +7,11 @@ const supplierId = "22222222-2222-4222-8222-222222222222";
 const variantId = "33333333-3333-4333-8333-333333333333";
 let supplier; let variant; let rows; let calls; let databaseError; let catalog;
 const db = {
+  $queryRaw: async () => [
+    { table_name: "suppliers", column_name: "payment_policy" }, { table_name: "suppliers", column_name: "max_payments" },
+    { table_name: "purchase_orders", column_name: "payment_policy" }, { table_name: "purchase_orders", column_name: "max_payments" },
+    { table_name: "purchase_receipts", column_name: "payment_count" },
+  ],
   supplier: { findFirst: async (args) => { calls.push(["supplier", args]); return supplier; } },
   productVariant: {
     findFirst: async (args) => { calls.push(["variant", args]); return variant; },

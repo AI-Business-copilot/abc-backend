@@ -68,11 +68,15 @@ test('lot events happen when the lot rules allow them', () => {
 
 test('special lots are sized to sell down to their leftover by the mark, in order multiples', () => {
   const lot = scenario.SPECIAL_LOTS.find((item) => item.tag === 'SRM1');
-  const qty = scenario.specialLotQty(lot, -100);
+  // A story told on 1 September: the lot sells from June to mid-July, with no event or promotion to lift it, only the
+  // busier weekends: what customers are drawn from, two standard deviations more, and what should be left.
+  const qty = scenario.specialLotQty(lot, -100, '2026-09-01');
+  const sold = scenario.expectedUnits(product('MP-SRM'), -90, -48, '2026-09-01', scenario.doubleDay(-100, '2026-09-01'));
+  assert.ok(Math.abs(sold - 2.4 * 42 * (2 * 1.3 + 0.85 + 4) / 7) < 1, String(sold));
   assert.equal(qty % product('MP-SRM').orderMultiple, 0);
-  assert.ok(qty >= 2.4 * 42 + 20 && qty <= 2.4 * 42 * 1.02 + 20 + 6, String(qty));
+  assert.ok(qty >= sold + 2 * Math.sqrt(sold) + 20 && qty < sold + 2 * Math.sqrt(sold) + 20 + 6, String(qty));
   const opening = scenario.SPECIAL_LOTS.find((item) => item.tag === 'TN1');
-  assert.ok(scenario.specialLotQty(opening, -100) > scenario.specialLotQty(opening, -80));
+  assert.ok(scenario.specialLotQty(opening, -100, '2026-09-01') > scenario.specialLotQty(opening, -80, '2026-09-01'));
 });
 
 test('the same seed plays the same day; another seed plays another', () => {
@@ -96,13 +100,15 @@ test('a day of orders: baskets of 1-3 different SKUs, in opening hours, in time 
 });
 
 test('demand follows the story: launch, trends, promotions and weekends', () => {
-  const weekday = '2026-11-25'; // Wednesday
+  const weekday = '2026-11-04'; // Wednesday, no event near
   assert.equal(scenario.demandOn(product('MP-DAUGOI'), -19, weekday, null), 0);
   assert.ok(scenario.demandOn(product('MP-DAUGOI'), -10, weekday, null) > 0);
   assert.ok(scenario.demandOn(product('TT-HOODIE'), 0, weekday, null) > 3 * scenario.demandOn(product('TT-HOODIE'), -50, weekday, null));
   assert.equal(scenario.demandOn(product('TT-SNEAKER'), -10, weekday, null), product('TT-SNEAKER').demand / 2);
   assert.ok(scenario.demandOn(product('TT-NON'), -5, weekday, null) > product('TT-NON').demand);
-  assert.ok(scenario.demandOn(product('MP-SERUM'), -10, '2026-11-28', null) > scenario.demandOn(product('MP-SERUM'), -10, weekday, null));
+  assert.ok(scenario.demandOn(product('MP-SERUM'), -10, '2026-11-07', null) > scenario.demandOn(product('MP-SERUM'), -10, weekday, null));
+  // Earlier promotions lift by their own amount.
+  assert.equal(scenario.demandOn(product('TT-JEAN'), -45, weekday, null), product('TT-JEAN').demand * 1.6);
   assert.equal(scenario.demandOn(product('TT-KHOACGIO'), -10, weekday, null), 0);
 });
 
@@ -135,11 +141,51 @@ test('cost changes apply from their day on', () => {
 });
 
 test('days added later keep a weekly analysis and a Thursday return', () => {
-  assert.ok(scenario.analysisOn(-7) && scenario.analysisOn(0) && scenario.analysisOn(7));
-  assert.ok(!scenario.analysisOn(-8) && !scenario.analysisOn(3));
+  assert.ok(scenario.analysisOn(-7, -200) && scenario.analysisOn(0, -200) && scenario.analysisOn(7, -200));
+  assert.ok(!scenario.analysisOn(-8, -200) && !scenario.analysisOn(3, -200));
+  // Weekly from the day there are five weeks of history.
+  assert.ok(scenario.analysisOn(-161, -200) && !scenario.analysisOn(-168, -200));
   assert.ok(scenario.customerReturnOn(true, '2026-12-07'));
   assert.ok(scenario.customerReturnOn(false, '2026-12-10')); // Thursday
   assert.ok(!scenario.customerReturnOn(false, '2026-12-08'));
   assert.equal(scenario.daysBetween('2026-12-07', '2026-12-09'), 2);
   assert.equal(scenario.daysBetween('2026-12-30', '2027-01-02'), 3);
+});
+
+test('events lift each group on the calendar windows the forecast model and the factors use', () => {
+  const lipstick = product('MP-SONKEM'), cream = product('MP-KDA'), cleanser = product('MP-SRM'), shirt = product('TT-AOTHUN'), socks = product('TT-VO');
+  // Build-up of 20/10 (five days before): make-up more than doubles, skin care rises, cleansers and clothes do not move.
+  assert.equal(scenario.eventLift(lipstick, '2026-10-17'), 2.3);
+  assert.equal(scenario.eventLift(cream, '2026-10-17'), 1.4);
+  assert.equal(scenario.eventLift(cleanser, '2026-10-17'), 1);
+  assert.equal(scenario.eventLift(shirt, '2026-10-17'), 1);
+  // After it every group slows down, make-up most.
+  assert.equal(scenario.eventLift(cleanser, '2026-10-21'), 0.85);
+  assert.equal(scenario.eventLift(lipstick, '2026-10-21'), 0.75);
+  // Around 11/11 and through the Black Friday days clothes jump and fall back after; accessories do not move.
+  assert.equal(scenario.eventLift(shirt, '2026-11-10'), 1.8);
+  assert.equal(scenario.eventLift(shirt, '2026-11-29'), 1.8);
+  assert.equal(scenario.eventLift(shirt, '2026-11-12'), 0.7);
+  assert.equal(scenario.eventLift(socks, '2026-11-10'), 1);
+  // 7/7 is not a shopping day the model knows; an ordinary day lifts nothing.
+  assert.equal(scenario.eventLift(shirt, '2026-07-06'), 1);
+  assert.equal(scenario.eventLift(lipstick, '2026-11-04'), 1);
+});
+
+test('promotions run one after another on rotating products, never on an event day, and lift by the group', () => {
+  const today = '2026-12-10';
+  const waves = scenario.promotionsFor(today).filter((promotion) => promotion.key.startsWith('WAVE'));
+  assert.ok(waves.length >= 6, String(waves.length));
+  for (const wave of waves) {
+    for (let day = wave.from; day <= wave.to; day++) assert.deepEqual(scenario.phasesOn(scenario.addDays(today, day)), [], `${wave.key} ${day}`);
+    assert.ok(wave.to <= -7);
+  }
+  for (let index = 1; index < waves.length; index++) assert.ok(waves[index].from > waves[index - 1].to);
+  // Each product of the rotation runs at least two promotions in the history.
+  for (const code of ['MP-SONKEM', 'TT-AOTHUN', 'MP-SERUM', 'TT-VO']) assert.ok(waves.filter((wave) => wave.products.includes(code)).length >= 2, code);
+  const day = waves[0].from, iso = scenario.addDays(today, day);
+  // The same weekday a week earlier, an ordinary day.
+  const plain = (code) => scenario.demandOn(product(code), day - 7, scenario.addDays(today, day - 7), null);
+  assert.ok(Math.abs(scenario.demandOn(product('MP-SONKEM'), day, iso, null) / plain('MP-SONKEM') - 2) < 1e-9);
+  assert.ok(Math.abs(scenario.demandOn(product('MP-SRM'), day, iso, null) / plain('MP-SRM') - 1) < 1e-9);
 });

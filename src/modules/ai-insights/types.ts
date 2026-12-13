@@ -89,6 +89,8 @@ export interface VariantSnapshot {
   sku: string;
   name: string;
   category: string | null;
+  /** The product's category and the categories above it, nearest first; used to tell the forecast model what kind of product it is. */
+  categoryPath?: string[];
   costPrice: number;
   leadTimeDays: number;
   safetyStockQty: number;

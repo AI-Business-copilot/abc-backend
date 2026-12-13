@@ -1,12 +1,17 @@
 import type { ErrorRequestHandler } from "express";
 import { Prisma } from "@prisma/client";
 import multer from "multer";
+import { isTransactionConflict } from "../infrastructure/database/transaction-conflict";
 
 import { HttpError } from "./http-error";
 
 export const errorHandler: ErrorRequestHandler = (error, req, res, _next) => {
   if (error instanceof HttpError) {
     res.status(error.statusCode).json({ error: error.message });
+    return;
+  }
+  if (isTransactionConflict(error)) {
+    res.status(409).json({ error: "Dữ liệu đang được cập nhật đồng thời. Vui lòng thử lại." });
     return;
   }
 
@@ -24,6 +29,10 @@ export const errorHandler: ErrorRequestHandler = (error, req, res, _next) => {
   }
 
   if (error instanceof Prisma.PrismaClientKnownRequestError) {
+    if (error.code === "P2022") {
+      res.status(503).json({ error: "CSDL chưa đồng bộ với phiên bản ứng dụng. Cần hoàn tất cập nhật dữ liệu trước khi thực hiện thao tác này." });
+      return;
+    }
     if (error.code === "P2002") {
       res.status(409).json({ error: "A record with these details already exists." });
       return;

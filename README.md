@@ -1,5 +1,7 @@
 # Backend setup
 
+Chuyển khoản theo cửa hàng: xem [tự xác nhận tiền, kết nối PayOS riêng và in bill](docs/AUTOMATIC-STORE-PAYMENTS.md). Các [QR thủ công cũ](docs/STORE-BANK-PAYMENTS.md) và [PayOS cấu hình cũ](docs/PAYOS.md) được giữ để đối soát.
+
 ## Chạy unit test
 
 Chạy trong thư mục `abc-backend`, sau khi đã cài dependencies:

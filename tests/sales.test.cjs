@@ -8,8 +8,9 @@ const vid = '22222222-2222-4222-8222-222222222222';
 const oid = '33333333-3333-4333-8333-333333333333';
 const uid = '44444444-4444-4444-8444-444444444444';
 const sid = '55555555-5555-4555-8555-555555555555';
-let state, failLedger, conflicts, attempts, seen;
+let state, failLedger, conflicts, commitConflicts, attempts, seen;
 const tx = {
+  businessMembership: { findFirst: async () => ({ id: 'owner' }) },
   user: { findUnique: async () => ({ id: uid, status: "ACTIVE" }) },
   cashShift: { findFirst: async ({ where }) => { seen.push(['shift', where]); return state.shift && (!where.id || where.id === state.shift.id) && where.businessId === bid && where.userId === uid ? state.shift : null; } },
   $queryRaw: async () => [{ id: sid }],
@@ -28,7 +29,9 @@ const tx = {
   inventoryBalance: {
     findMany: async ({ where }) => { seen.push(['stock', where]); return state.balances.filter(b => where.lotItemId === null ? b.lotItemId === null : b.lotItem && b.lotItem.expirationDate >= where.lotItem.is.expirationDate.gte); },
     update: async ({ where, data }) => Object.assign(state.balances.find(b => b.id === where.id), data),
+    findFirst: async ({ where }) => state.balances.find(b => where.businessId === bid && b.lotItemId === where.lotItemId) ?? null,
   },
+  customerReturn: { count: async ({ where }) => where.businessId === bid && where.originalOrderId === oid ? state.openReturns ?? 0 : 0 },
   order: {
     create: async ({ data }) => { const { orderItems, ...rest } = data; return state.order = { id: oid, discountAmount: D(0), ...rest, promotionSnapshot: rest.promotionSnapshot === Prisma.DbNull ? null : rest.promotionSnapshot, orderItems: orderItems.create.map((item, i) => ({ id: `line${i}`, lotItemId: null, discountAmount: D(0), variant: { sku: state.variant.sku, template: { id: state.variant.template.id, name: "Product", categoryId: state.variant.template.categoryId } }, ...item })), orderPayments: [] }; },
     findFirst: async ({ where }) => { seen.push(['order', where]); return where.businessId === bid && where.id === oid && state.order ? { ...state.order, orderItems: [...state.order.orderItems], orderPayments: [...state.order.orderPayments] } : null; },
@@ -60,6 +63,7 @@ const tx = {
   promotionRedemption: {
     count: async ({ where }) => state.redemptions.filter(redemption => redemption.businessId === where.businessId && redemption.promotionId === where.promotionId).length,
     create: async ({ data }) => { state.redemptions.push(data); return data; },
+    deleteMany: async ({ where }) => { state.redemptions = state.redemptions.filter(redemption => redemption.orderId !== where.orderId); },
   },
   orderPayment: { create: async ({ data }) => { state.order.orderPayments.push(data); } },
   cashTransaction: { create: async ({ data }) => { state.cashTransactions.push(data); return data; } },
@@ -80,7 +84,7 @@ require.cache[dbPath] = { id: dbPath, filename: dbPath, loaded: true, exports: {
   // Copy mutable state so a failed transaction restores the fixture.
   const original = state;
   state = { ...state, variant: { ...state.variant }, balances: state.balances.map(b => ({ ...b })), ledger: [...state.ledger], cashTransactions: [...state.cashTransactions], redemptions: [...state.redemptions], order: state.order ? { ...state.order, orderItems: [...state.order.orderItems], orderPayments: [...state.order.orderPayments] } : null };
-  try { return await work(tx); } catch (e) { state = original; throw e; }
+  try { const result = await work(tx); if (commitConflicts-- > 0) throw Object.assign(new Error('TransactionWriteConflict'), { name: 'DriverAdapterError', cause: { originalCode: '40001', kind: 'TransactionWriteConflict' } }); return result; } catch (e) { state = original; throw e; }
 } } } };
 const { SalesService } = require('../src/modules/sales/sales.service.ts');
 const service = new SalesService();
@@ -88,7 +92,7 @@ const draft = (extra = {}) => service.create(bid, 'auth', { orderCode: 'POS-1', 
 const pay = (extra = {}, business = bid) => service.complete(business, 'auth', oid, { confirmed: true, paymentMethod: 'CASH', amount: '150', ...extra });
 const status = code => e => e.statusCode === code;
 beforeEach(() => {
-  failLedger = false; conflicts = 0; attempts = 0; seen = [];
+  failLedger = false; conflicts = 0; commitConflicts = 0; attempts = 0; seen = [];
   state = { shift: { id: sid }, customer: null, variant: { id: vid, sku: 'SKU', isActive: true, isLockedForAudit: false, basePrice: D(50), costPrice: D(20), template: { id: '66666666-6666-4666-8666-666666666666', name: 'Product', categoryId: null, hasLotTracking: false } }, balances: [{ id: 'balance', lotItemId: null, quantityOnHand: 10, damagedQuantity: 2, lotItem: null }], ledger: [], cashTransactions: [], promotions: [], categories: [], redemptions: [], order: null };
 });
 
@@ -179,10 +183,13 @@ test('invalid or insufficient cash tender cannot complete an order or change cas
 
 test('bank and older clients without cash tender retain unknown tender and change', async () => {
   await draft();
+  state.order.bankTransferQr = 'store-qr';
+  state.order.bankTransferReference = 'DH123';
   const result = await pay({ paymentMethod: 'BANK_TRANSFER' });
   assert.equal(result.orderPayments[0].cashReceived, null);
   assert.equal(result.orderPayments[0].changeAmount, null);
   assert.equal(state.cashTransactions.length, 0);
+  assert.equal(result.orderPayments[0].paymentReference, 'BANK:DH123');
 });
 
 test('cash payments from older clients do not invent a customer tender', async () => {
@@ -190,6 +197,18 @@ test('cash payments from older clients do not invent a customer tender', async (
   const result = await pay();
   assert.equal(result.orderPayments[0].cashReceived, null);
   assert.equal(result.orderPayments[0].changeAmount, null);
+});
+
+test('bank payments require stored store QR; confirmation commits once without cash income', async () => {
+  await draft();
+  await assert.rejects(pay({ paymentMethod: 'BANK_TRANSFER', paymentReference: 'FORGED' }), status(409));
+  assert.equal(state.order.status, 'DRAFT'); assert.equal(state.balances[0].quantityOnHand, 10);
+  state.order.bankTransferQr = 'store-qr'; state.order.bankTransferReference = 'DH123';
+  await service.confirmBankTransfer(bid, 'auth', oid, { confirmed: true });
+  await service.confirmBankTransfer(bid, 'auth', oid, { confirmed: true });
+  assert.equal(state.order.status, 'COMPLETED'); assert.equal(state.balances[0].quantityOnHand, 7);
+  assert.equal(state.order.orderPayments.length, 1); assert.equal(state.cashTransactions.length, 0);
+  assert.equal(state.order.orderPayments[0].paymentReference, 'BANK:DH123');
 });
 test('automatic promotion is snapshotted on the draft and redeemed only when payment commits', async () => {
   const promo = {
@@ -265,9 +284,12 @@ test('a fully discounted order is completed without recording false cash income'
 test('FEFO skips expired and damaged stock, splits lots, and reallocates at payment', async () => {
   state.variant.template.hasLotTracking = true;
   const lot = (id, expires, qty, damaged = 0) => ({ id, lotItemId: id, lotItem: { expirationDate: new Date(expires) }, quantityOnHand: qty, damagedQuantity: damaged });
-  state.balances = [lot('late', '2099-12-01', 5), lot('expired', '2000-01-01', 99), lot('early', '2099-01-01', 3, 1)];
+  // quantityOnHand is the sellable bucket; the broken units sit apart in damagedQuantity.
+  state.balances = [lot('late', '2099-12-01', 5), lot('expired', '2000-01-01', 99), lot('early', '2099-01-01', 2, 1)];
   await draft();
-  state.balances[2].quantityOnHand = 2;
+  state.balances[2].quantityOnHand = 1;
+  state.order.bankTransferQr = 'store-qr';
+  state.order.bankTransferReference = 'DH123';
   const result = await pay({ paymentMethod: 'BANK_TRANSFER', paymentReference: 'BANK-1' });
   assert.deepEqual(result.orderItems.map(l => [l.lotItemId, l.quantity]), [['early', 1], ['late', 2]]);
   assert.equal(state.balances[1].quantityOnHand, 99);
@@ -277,8 +299,8 @@ test('FEFO skips expired and damaged stock, splits lots, and reallocates at paym
 const lotStock = () => {
   state.variant.template.hasLotTracking = true;
   const lot = (id, expires, qty, damaged = 0) => ({ id, lotItemId: id, lotItem: { expirationDate: new Date(expires) }, quantityOnHand: qty, damagedQuantity: damaged });
-  // 3 units at 50: 2 sellable ones come from the lot that expires first, then 1 from the later lot.
-  state.balances = [lot('late', '2099-12-01', 5), lot('early', '2099-01-01', 3, 1)];
+  // 3 units at 50: 2 sellable ones come from the lot that expires first (its broken unit sits apart), then 1 from the later lot.
+  state.balances = [lot('late', '2099-12-01', 5), lot('early', '2099-01-01', 2, 1)];
 };
 const lotPromo = (overrides = {}) => ({
   id: '99999999-9999-4999-8999-999999999999', businessId: bid, name: 'Giảm lô', discountType: 'PERCENTAGE', discountValue: D(30), scope: 'LOT',
@@ -335,7 +357,7 @@ test('payment is refused when a lot promotion was edited, or the sale now comes 
 
   lotStock(); state.promotions = [lotPromo()]; state.redemptions = [];
   await draft();
-  state.balances.find(b => b.id === 'early').quantityOnHand = 1; // its last sellable unit is gone: the whole sale now comes from the later lot
+  state.balances.find(b => b.id === 'early').quantityOnHand = 0; // its last sellable unit is gone: the whole sale now comes from the later lot
   await assert.rejects(pay({ amount: '120' }), status(409));
   assert.equal(state.order.status, 'DRAFT'); assert.equal(state.order.orderPayments.length, 0);
 });
@@ -351,10 +373,10 @@ test('the price preview shows the lot discount, and still prices a cart the stoc
 });
 
 test('stock changed after draft blocks payment and rolls back draft lines', async () => {
-  await draft(); state.balances[0].quantityOnHand = 4;
+  await draft(); state.balances[0].quantityOnHand = 2; // fewer sellable units than the 3 on the draft
   await assert.rejects(pay(), status(409));
   assert.equal(state.order.status, 'DRAFT'); assert.equal(state.order.orderItems.length, 1); assert.equal(state.order.orderPayments.length, 0);
-  assert.equal(state.balances[0].quantityOnHand, 4); assert.equal(state.ledger.length, 0);
+  assert.equal(state.balances[0].quantityOnHand, 2); assert.equal(state.ledger.length, 0);
 });
 test('late write failure rolls back stock, lines, ledger, payment and order', async () => {
   await draft(); failLedger = true;
@@ -378,16 +400,32 @@ test('payment validates confirmation, exact total, method, scope, cashier and or
   assert.equal(state.ledger.length, 0); assert.equal(state.order.status, 'DRAFT');
 });
 test('cancel is repeatable and does not alter stock; completed orders cannot be cancelled', async () => {
-  await draft(); await service.cancel(bid, 'auth', oid); await service.cancel(bid, 'auth', oid);
+  await draft(); await service.cancel(bid, 'auth', oid, { finance: false }); await service.cancel(bid, 'auth', oid, { finance: false });
   assert.equal(state.order.status, 'CANCELLED'); assert.equal(state.balances[0].quantityOnHand, 10); await assert.rejects(pay(), status(409));
 });
 test('serializable retry commits once and reports persistent conflicts as 409', async () => {
   await draft(); conflicts = 2; attempts = 0; await pay(); assert.equal(attempts, 3); assert.equal(state.ledger.length, 1);
   conflicts = 3; attempts = 0; await assert.rejects(pay(), status(409)); assert.equal(attempts, 3); assert.equal(state.ledger.length, 1);
 });
-test('completed order cannot be cancelled, and failed cancellation leaves payment and stock intact', async () => {
-  await draft(); await pay(); await assert.rejects(service.cancel(bid, 'auth', oid), status(409));
+test('a completed order with a customer return cannot be cancelled, and the failed cancellation leaves payment and stock intact', async () => {
+  await draft(); await pay(); state.openReturns = 1;
+  await assert.rejects(service.cancel(bid, 'auth', oid, { finance: true }), status(409));
   assert.equal(state.order.status, 'COMPLETED'); assert.equal(state.order.orderPayments.length, 1); assert.equal(state.balances[0].quantityOnHand, 7);
+  assert.equal(state.cashTransactions.filter(cash => cash.category === 'ORDER_CANCEL_REFUND').length, 0);
+});
+test('the owner cancels a completed order: the units go back on the shelf, the ledger records it and the cash is paid back', async () => {
+  await draft(); await pay(); state.ledger = [];
+  const result = await service.cancel(bid, 'auth', oid, { finance: true });
+  assert.equal(result.status, 'CANCELLED');
+  assert.equal(state.balances[0].quantityOnHand, 10); assert.equal(state.balances[0].damagedQuantity, 2);
+  assert.deepEqual(state.ledger.map(row => [row.transactionType, row.quantityChanged, row.balanceAfter, row.referenceDocType]), [['STOCK_ADJUSTMENT_IN', 3, 10, 'ORDER_CANCEL']]);
+  const refund = state.cashTransactions.filter(cash => cash.category === 'ORDER_CANCEL_REFUND');
+  assert.deepEqual(refund.map(cash => [cash.transactionType, cash.amount.toString(), cash.shiftId]), [['OUT', '150', sid]]);
+});
+test('only the owner may cancel a completed order; staff can still cancel an unpaid draft', async () => {
+  await draft(); await pay();
+  await assert.rejects(service.cancel(bid, 'auth', oid, { finance: false }), status(403));
+  assert.equal(state.order.status, 'COMPLETED'); assert.equal(state.balances[0].quantityOnHand, 7);
 });
 test('customer is optional, scoped, validated, and can be attached to a draft', async () => {
   await assert.rejects(service.createCustomer(bid, { name: '', phone: '123' }), status(400));
@@ -439,4 +477,17 @@ test('FEFO skips a lot that reached its near-expiry handling mark, and says so w
   state.order = null;
   state.balances = [lot('today', 0), lot('mark', 20)];
   await assert.rejects(draft(), e => e.statusCode === 409 && /L-mark \(mốc .*\) đã đến mốc xử lý cận date/.test(e.message));
+});
+
+test('order creation retries adapter commit failure and leaves exactly one draft without collecting or reserving stock', async () => {
+  commitConflicts = 1;
+  const order = await draft();
+  assert.equal(attempts, 2); assert.equal(order.id, oid); assert.equal(state.order.status, 'DRAFT');
+  assert.equal(state.balances[0].quantityOnHand, 10); assert.equal(state.order.orderPayments.length, 0); assert.equal(state.ledger.length, 0);
+});
+
+test('payment commit failure rolls back all writes before retrying, so money and stock commit once', async () => {
+  await draft(); commitConflicts = 1; attempts = 0; await pay();
+  assert.equal(attempts, 2); assert.equal(state.order.status, 'COMPLETED');
+  assert.equal(state.balances[0].quantityOnHand, 7); assert.equal(state.order.orderPayments.length, 1); assert.equal(state.ledger.length, 1); assert.equal(state.cashTransactions.length, 1);
 });

@@ -4,6 +4,8 @@
  * services. The same seed gives the same story.
  */
 import { PRODUCTS, productByCode, variantsOf, type ProductSpec } from "./catalog";
+import { calendarEvents } from "../../src/modules/ai-forecast/forecast-calendar";
+import { EVENT_SPECS } from "../../src/modules/ai-forecast/forecast-factors";
 
 // ---------------------------------------------------------------------------------------------------------------
 // Dates (ISO days in the shop's time zone, Asia/Ho_Chi_Minh = UTC+7).
@@ -60,16 +62,115 @@ export const seedOf = (text: string) => [...text].reduce((hash, char) => Math.im
 // ---------------------------------------------------------------------------------------------------------------
 // The story.
 
-/** Days the weekly analysis runs on, as the shop's scheduled job would have. */
-export const ANALYSIS_DAYS = [-35, -28, -21, -14, -7, 0];
+/** Days of history the first weekly analysis needs: a forecast wants four clean weeks behind it. */
+export const ANALYSIS_LEAD_DAYS = 35;
 
 /** Products that only reach the shelf later. */
 export const LAUNCHES: Record<string, number> = { "MP-DAUGOI": -18 };
 
-export const PROMOTIONS = [
-  { key: "NON", name: "Giảm 30% nón lưỡi trai", product: "TT-NON", percent: 30, from: -20, to: 10 },
-  { key: "XITKHOANG", name: "Xả hàng xịt khoáng 45%", product: "MP-XITKHOANG", percent: 45, from: -14, to: 7 },
+/** A shop plans its promotions ahead: each one is created this many days before it starts, so the nightly forecasts know it. */
+export const PROMOTION_NOTICE_DAYS = 7;
+
+/**
+ * How the customers of each product group react, so the forecast factors have something to learn on every level: make-up
+ * that doubles before gift days (one lipstick sells enough to show it on its own), skin care that rises less (each product
+ * alone is too thin to tell, its group is not), cleansers and sun care that do not move before them (every group slows
+ * down a little after them), clothes that jump before the
+ * shopping days and slow down after, accessories that do not. `gift` and `shopping_day` give the lift during the build-up
+ * and after the event, `promotion` the lift while a 20% promotion runs. The windows are the calendar's own (the forecast
+ * model's), so what the shop does and what the factors measure line up.
+ */
+export interface GroupReaction { gift: [number, number]; shopping_day: [number, number]; school: [number, number]; tet: [number, number]; promotion: number }
+const FLAT: [number, number] = [1, 1];
+/** After a gift day every group sells less for a few days: what was bought ahead is not bought again. */
+const GIFT_AFTER = 0.85;
+export const REACTIONS: Record<string, GroupReaction> = {
+  "Trang điểm": { gift: [2.3, 0.75], shopping_day: [1.1, 1], school: FLAT, tet: [1.5, 0.8], promotion: 2 },
+  "Dưỡng da": { gift: [1.4, GIFT_AFTER], shopping_day: [1.1, 1], school: FLAT, tet: [1.3, 0.85], promotion: 1.45 },
+  "Làm sạch": { gift: [1, GIFT_AFTER], shopping_day: [1.1, 1], school: FLAT, tet: [1.2, 0.9], promotion: 1 },
+  "Chống nắng & xịt khoáng": { gift: [1, GIFT_AFTER], shopping_day: [1.1, 1], school: FLAT, tet: [1.1, 0.9], promotion: 1.4 },
+  "Chăm sóc tóc": { gift: [1, GIFT_AFTER], shopping_day: [1.1, 1], school: FLAT, tet: [1.3, 0.9], promotion: 1.3 },
+  "Áo": { gift: [1, GIFT_AFTER], shopping_day: [1.8, 0.7], school: [1.3, 0.9], tet: [1.6, 0.7], promotion: 2 },
+  "Quần": { gift: [1, GIFT_AFTER], shopping_day: [1.35, 0.9], school: [1.3, 0.9], tet: [1.5, 0.7], promotion: 1.6 },
+  "Giày dép": { gift: [1, GIFT_AFTER], shopping_day: [1.35, 0.9], school: [1.4, 0.9], tet: [1.5, 0.7], promotion: 1.6 },
+  "Phụ kiện": { gift: [1, GIFT_AFTER], shopping_day: FLAT, school: [1.6, 0.9], tet: [1.2, 0.9], promotion: 1 },
+};
+export const reactionOf = (product: ProductSpec) => REACTIONS[product.category] ?? { gift: FLAT, shopping_day: FLAT, school: FLAT, tet: FLAT, promotion: 1.3 };
+
+type EventPhaseOn = { group: "gift" | "shopping_day" | "school" | "tet"; phase: 0 | 1 };
+const phaseCache = new Map<string, EventPhaseOn[]>();
+/** The calendar events whose build-up (0) or after days (1) the day falls in, with the windows the forecast factors use. */
+export function phasesOn(iso: string) {
+  const cached = phaseCache.get(iso);
+  if (cached) return cached;
+  const found: EventPhaseOn[] = [];
+  for (const event of calendarEvents(addDays(iso, -30), addDays(iso, 30))) {
+    const spec = EVENT_SPECS[event.id];
+    if (!spec) continue;
+    const offset = daysBetween(event.date, iso);
+    if (offset >= -spec.pre && offset < spec.during) found.push({ group: spec.group, phase: 0 });
+    else if (offset >= spec.during && offset < spec.during + spec.post) found.push({ group: spec.group, phase: 1 });
+  }
+  phaseCache.set(iso, found);
+  return found;
+}
+
+/** How much more (or less) a product sells on a day because of the calendar's events. */
+export function eventLift(product: ProductSpec, iso: string) {
+  const reaction = reactionOf(product);
+  return phasesOn(iso).reduce((lift, { group, phase }) => lift * reaction[group][phase], 1);
+}
+
+export interface StoryPromotion {
+  key: string; name: string; products: string[]; percent: number; from: number; to: number;
+  /** How much more the products sell while it runs; by default their group's reaction. */
+  lift?: number;
+}
+
+/** The promotions that tell their own story: a sale still running today and a clearance of near-expiry mist. */
+const STORY_PROMOTIONS: StoryPromotion[] = [
+  { key: "NON", name: "Giảm 30% nón lưỡi trai", products: ["TT-NON"], percent: 30, from: -20, to: 10, lift: 1.7 },
+  { key: "XITKHOANG", name: "Xả hàng xịt khoáng 45%", products: ["MP-XITKHOANG"], percent: 45, from: -14, to: 7, lift: 1.7 },
 ];
+
+/**
+ * Six-day 20% promotions one after another from the start of the history, each on the next set of products in turn, so
+ * each product runs several and the forecast check learns how each group answers a promotion. A promotion takes the first
+ * free days: none of them may touch an event or a story promotion, so a promotion and an event never share a day.
+ */
+const WAVES = [
+  ["MP-SONKEM", "TT-AOTHUN", "MP-SRM", "MP-TONER"], ["MP-SERUM", "TT-JEAN", "TT-VO", "TT-BALO", "MP-KCN"],
+  ["MP-SONKEM", "TT-AOTHUN", "MP-TAYTRANG", "MP-MATNA"], ["MP-SERUM", "TT-JEAN", "TT-VO", "TT-BALO", "MP-SRM"],
+];
+const WAVE_START = -161, WAVE_GAP = 5, WAVE_DAYS = 5, WAVE_PERCENT = 20, WAVE_LAST_END = -7;
+
+const promotionCache = new Map<string, StoryPromotion[]>();
+/** Every promotion of the story told up to `today` (day 0). */
+export function promotionsFor(today: string): StoryPromotion[] {
+  const cached = promotionCache.get(today);
+  if (cached) return cached;
+  // A day next to an event or a story promotion is kept free too, so the ordinary days around a promotion stay ordinary.
+  const taken = (day: number) => phasesOn(addDays(today, day)).length > 0
+    || STORY_PROMOTIONS.some((promotion) => day >= promotion.from - 2 && day <= promotion.to + 2);
+  const result = [...STORY_PROMOTIONS];
+  let from = WAVE_START;
+  for (let number = 0; ; number++) {
+    while (from + WAVE_DAYS - 1 <= WAVE_LAST_END && Array.from({ length: WAVE_DAYS }, (_, offset) => from + offset).some(taken)) from += 1;
+    if (from + WAVE_DAYS - 1 > WAVE_LAST_END) break;
+    result.push({
+      key: `WAVE${number + 1}`, name: `Ưu đãi đợt ${number + 1}: giảm ${WAVE_PERCENT}%`, products: WAVES[number % WAVES.length],
+      percent: WAVE_PERCENT, from, to: from + WAVE_DAYS - 1,
+    });
+    from += WAVE_DAYS + WAVE_GAP;
+  }
+  promotionCache.set(today, result);
+  return result;
+}
+
+/** The promotion running on a product that day, if any. */
+export function promotionOn(product: ProductSpec, day: number, today: string) {
+  return promotionsFor(today).find((promotion) => promotion.products.includes(product.code) && day >= promotion.from && day <= promotion.to) ?? null;
+}
 
 /** A store-wide sale on the last "double day" (11/11, 12/12 ...) of the history, as shops in Vietnam run them. */
 export function doubleDay(firstDay: number, today: string) {
@@ -176,29 +277,32 @@ export function demandOn(product: ProductSpec, day: number, iso: string, storeSa
   }
   if (product.code === "TT-HOODIE" && day >= -40) mean = 1 + ((day + 40) / 40) * 2.2;
   if (product.code === "TT-SNEAKER" && day >= -30) mean *= 0.5;
-  for (const promotion of PROMOTIONS) if (promotion.product === product.code && day >= promotion.from && day <= promotion.to) mean *= 1.7;
+  const promotion = promotionOn(product, day, addDays(iso, -day));
+  if (promotion) mean *= promotion.lift ?? reactionOf(product).promotion;
+  mean *= eventLift(product, iso);
   const dow = weekday(iso);
   mean *= dow === 0 || dow === 6 ? 1.3 : dow === 1 ? 0.85 : 1;
   if (storeSale !== null && day === storeSale) mean *= 1.8;
   return mean * scale;
 }
 
-/** Units of the lot's product expected over [from, to) days, used to size the special lots. */
-export function expectedUnits(product: ProductSpec, from: number, to: number) {
+/** Units of the lot's product expected over [from, to) days, used to size the special lots: the same demand customers are drawn from. */
+export function expectedUnits(product: ProductSpec, from: number, to: number, today: string, storeSale: number | null) {
   let total = 0;
-  for (let day = from; day < to; day += 1) total += product.demand * scale * (LAUNCHES[product.code] !== undefined && day < LAUNCHES[product.code] ? 0 : 1);
+  for (let day = from; day < to; day += 1) total += demandOn(product, day, addDays(today, day), storeSale);
   return total;
 }
 
 export const roundUp = (value: number, multiple: number) => Math.max(multiple, Math.ceil(value / multiple) * multiple);
 
 /** The size of a special lot: what sells before its mark plus what should be left. */
-export function specialLotQty(lot: SpecialLot, firstDay: number) {
+export function specialLotQty(lot: SpecialLot, firstDay: number, today: string) {
   const product = productByCode.get(lot.product)!;
   const arrives = lot.day === "OPENING" ? firstDay : lot.day;
-  // The lot is sold first (it expires first) from the day it arrives until it is pulled off the shelf.
-  const sold = expectedUnits(product, arrives, lot.leftDay) * 1.02;
-  return roundUp(sold + lot.leftover, product.orderMultiple);
+  // The lot is sold first (it expires first) from the day it arrives until it is pulled off the shelf. Customers are a
+  // random draw, so two standard deviations more are kept: the lot must not run out before its mark.
+  const sold = expectedUnits(product, arrives, lot.leftDay, today, doubleDay(firstDay, today));
+  return roundUp(sold + 2 * Math.sqrt(sold) + lot.leftover, product.orderMultiple);
 }
 
 export interface PlannedOrder { minute: number; lines: Array<{ key: string; qty: number }> }
@@ -272,7 +376,7 @@ export const payrollDue = (iso: string) => dayOfMonth(iso) === 5;
 /** About one customer return a week (Thursdays), and one this morning. */
 export const customerReturnOn = (isToday: boolean, iso: string) => isToday || weekday(iso) === 4;
 
-/** The weekly analysis: the story's runs, then every seventh day for days added later. */
-export const analysisOn = (day: number) => ANALYSIS_DAYS.includes(day) || (day > 0 && day % 7 === 0);
+/** The weekly analysis, as the shop's scheduled job would have run it: every seventh day back from today, once there is history. */
+export const analysisOn = (day: number, firstDay: number) => day % 7 === 0 && day >= firstDay + ANALYSIS_LEAD_DAYS;
 
 export const daysBetween = (from: string, to: string) => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);

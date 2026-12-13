@@ -9,7 +9,6 @@ import {
   DISPOSAL_METHODS,
   MIN_DISPOSAL_WITNESSES,
   SCRAP_CAUSE_CODES,
-  TAX_LEGISLATION,
   scrapCauseCodeLabel,
   disposalMethodText,
   type AnyDisposalMethod,
@@ -71,10 +70,46 @@ const orderInclude = {
     },
   },  business: { select: { industryType: true } },
   createdByUser: userSelect,
+  secondCounterUser: userSelect,
   approvedByUser: userSelect,
   rejectedByUser: userSelect,
   cancelledByUser: userSelect,
+  counts: { include: { counterUser: userSelect }, orderBy: { createdAt: "asc" as const } },
 } satisfies Prisma.ScrapOrderInclude;
+
+type ScrapCountAgreement = "SINGLE" | "NOT_STARTED" | "PENDING" | "AGREED" | "CONFLICT";
+
+function resolveScrapCountAgreement(order: {
+  secondCounterUserId: string | null;
+  scrapQty: number;
+  counts: { countedQty: number; submittedAt: Date | null }[];
+}): ScrapCountAgreement {
+  if (!order.secondCounterUserId) return "SINGLE";
+  const sent = order.counts.filter((c) => c.submittedAt);
+  if (sent.length === 0) return "NOT_STARTED";
+  const second = sent[sent.length - 1];
+  return second.countedQty === order.scrapQty ? "AGREED" : "CONFLICT";
+}
+
+function shapeScrapCounts<T extends { secondCounterUserId: string | null; scrapQty: number; counts?: any[] }>(order: T, viewerUserId?: string | null, viewerIsOwner = false) {
+  const counts = order.counts ?? [];
+  const agreement = resolveScrapCountAgreement({ secondCounterUserId: order.secondCounterUserId, scrapQty: order.scrapQty, counts });
+  const visible = viewerIsOwner ? counts : viewerUserId ? counts.filter((c: any) => c.counterUserId === viewerUserId) : [];
+  return { ...order, counts: visible, countAgreement: agreement };
+}
+
+async function assertActiveStaff(db: Prisma.TransactionClient | typeof prisma, businessId: string, userIds: string[]) {
+  const unique = [...new Set(userIds.filter(Boolean))];
+  if (unique.length === 0) return;
+  const members = await db.businessMembership.findMany({
+    where: { businessId, userId: { in: unique }, status: "ACTIVE", role: { code: { not: "OWNER" } } },
+    select: { userId: true },
+  });
+  const valid = new Set(members.map((m) => m.userId));
+  if (unique.some((id) => !valid.has(id))) {
+    throw new HttpError(400, "Người được giao phải là nhân viên (STAFF) đang hoạt động của cửa hàng.");
+  }
+}
 
 const lotStatusService = new LotStatusService();
 const imageService = new ScrapImageService();
@@ -162,24 +197,6 @@ function parseWitnessNames(value: unknown): string[] {
     throw new HttpError(400, "witnessNames must be 500 characters or fewer.");
   }
   return names;
-}
-
-/** The amount recovered from an insurer or a third party. It cannot be negative. */
-function parseCompensatedAmount(value: unknown): Prisma.Decimal {
-  const amount = new Prisma.Decimal(String(value ?? 0));
-  if (amount.isNegative() || !amount.isFinite()) {
-    throw new HttpError(400, "compensatedAmount must be zero or more.");
-  }
-  return amount;
-}
-
-/** The provision already set aside for the loss. It cannot be negative. */
-function parseProvisionAmount(value: unknown): Prisma.Decimal {
-  const amount = new Prisma.Decimal(String(value ?? 0));
-  if (amount.isNegative() || !amount.isFinite()) {
-    throw new HttpError(400, "provisionAmount must be zero or more.");
-  }
-  return amount;
 }
 
 /** A day that has already passed. The dossier cannot claim a disposal that did not happen yet. */
@@ -648,6 +665,7 @@ export class ScrapService {
       take?: number;
     },
     finance = false,
+    viewer?: ScrapActor | null,
   ) {
     const take = filters?.take || 20;
     const skip = filters?.skip || 0;
@@ -677,22 +695,21 @@ export class ScrapService {
     ]);
 
     return {
-      orders: orders.map((order) => {
-        const formatted = formatScrapOrder(order) as Record<string, unknown>;
+      orders: orders.map((rawOrder) => {
+        const order = shapeScrapCounts(rawOrder as any, viewer?.userId, viewer?.role === "OWNER");
+        const formatted = formatScrapOrder(order) as unknown as Record<string, unknown>;
         if (finance) return formatted;
         // F10: gia von va gia tri ton that chi Owner duoc xem.
         const masked = { ...formatted };
         delete masked.unitCost;
         delete masked.totalLossValue;
-        delete masked.compensatedAmount;
-        delete masked.provisionAmount;
         return masked;
       }),
       total,
     };
   }
   /** One order with its non-deleted photos as 5-minute signed links, so the Owner can review it. */
-  async getScrapOrder(businessId: string, scrapOrderId: string, finance = false) {
+  async getScrapOrder(businessId: string, scrapOrderId: string, finance = false, viewer?: ScrapActor | null) {
     assertUuid(scrapOrderId, "Scrap order");
     const order = await prisma.scrapOrder.findFirst({
       where: { id: scrapOrderId, businessId },
@@ -702,15 +719,133 @@ export class ScrapService {
       throw new HttpError(404, "Scrap order not found");
     }
     const images: ScrapImageDto[] = await imageService.listImagesForOrder(businessId, scrapOrderId);
-    const formatted = formatScrapOrder({ ...order, images }) as Record<string, unknown>;
+    const shaped = shapeScrapCounts(order as any, viewer?.userId, viewer?.role === "OWNER");
+    const formatted = formatScrapOrder({ ...shaped, images }) as unknown as Record<string, unknown>;
     if (finance) return formatted;
     // F10: gia von va gia tri ton that chi Owner duoc xem.
     const masked = { ...formatted };
     delete masked.unitCost;
     delete masked.totalLossValue;
-    delete masked.compensatedAmount;
-    delete masked.provisionAmount;
     return masked;
+  }
+
+
+  async recordScrapCount(businessId: string, actor: ScrapActor, scrapOrderId: string, body: { countedQty?: unknown; note?: unknown }, files?: { buffer: Buffer }[]) {
+    assertStaff(actor); assertUuid(scrapOrderId, "Scrap order");
+    // F08 counts only the units to be scrapped (expired or defective); there is no
+    // separate damaged split like F07. The column stays for schema compatibility.
+    const countedQty = Number(body.countedQty);
+    const countedDamagedQty = 0;
+    if (!Number.isInteger(countedQty) || countedQty < 0) throw new HttpError(400, "Số lượng đếm phải là số nguyên ≥ 0.");
+    const note = typeof body.note === "string" ? body.note.trim().slice(0, 500) : null;
+    // Both counters must have photo evidence: the creator's photos are required at
+    // creation, and the second counter's photos are required with every count.
+    const images = imageService.prepareImages(files);
+    const storedImages = images.map((image) => ({
+      ...image,
+      storagePath: `${businessId}/scrap-orders/${scrapOrderId}/counts/${randomUUID()}.${image.extension}`,
+    }));
+    const uploadedPaths: string[] = [];
+    try {
+      for (const image of storedImages) {
+        await uploadObject(image.storagePath, image.buffer, image.mimeType);
+        uploadedPaths.push(image.storagePath);
+      }
+      return await prisma.$transaction(async (tx) => {
+      const locked = await lockScrapOrder(tx, businessId, scrapOrderId);
+      if (locked.status !== "PENDING") throw new HttpError(409, `Phiếu hủy đang ${scrapStatusLabel(locked.status)} không thể đếm lại.`);
+      if (locked.second_counter_user_id !== actor.userId) throw new HttpError(403, "Chỉ người kiểm kê thứ hai được gửi số đếm cho phiếu này.");
+      if (locked.second_counter_status !== "ACCEPTED") throw new HttpError(409, "Người kiểm kê thứ hai chưa nhận việc nên chưa đếm được.");
+      const order = await tx.scrapOrder.findFirstOrThrow({ where: { id: scrapOrderId, businessId }, select: { scrapScope: true, variantId: true, lotItemId: true } });
+      {
+        const { balance } = await this.availableFor(tx, businessId, order.variantId, order.lotItemId);
+        // The second counter counts only the goods this order covers, so the count may
+        // never exceed what physically exists for that scope: the held units for
+        // SELLABLE_UNITS (already off the shelf), and damaged + sellable + held for the
+        // other scopes (the order's own units taken off the shelf sit in held).
+        const pool = order.scrapScope === "SELLABLE_UNITS"
+          ? balance.heldQuantity
+          : balance.damagedQuantity + balance.quantityOnHand + balance.heldQuantity;
+        if (countedQty + countedDamagedQty > pool) throw new HttpError(409, `Số đếm vượt quá số lượng hàng hiện có của phiếu hủy (${pool}).`);
+      }
+      await tx.scrapOrderCount.upsert({
+        where: { orderId_counterUserId: { orderId: scrapOrderId, counterUserId: actor.userId } },
+        create: { orderId: scrapOrderId, counterUserId: actor.userId, countedQty, countedDamagedQty, note, submittedAt: new Date() },
+        update: { countedQty, countedDamagedQty, note, submittedAt: new Date() },
+      });
+      await tx.scrapOrderImage.createMany({
+        data: storedImages.map((image) => ({
+          businessId,
+          scrapOrderId,
+          storagePath: image.storagePath,
+          mimeType: image.mimeType,
+          sizeBytes: image.buffer.length,
+          uploadedBy: actor.userId,
+          documentType: "PHOTO",
+          note: note ? `Ảnh đếm thứ hai: ${note}` : "Ảnh đếm thứ hai",
+        })),
+      });
+      const updated = await tx.scrapOrder.findFirstOrThrow({ where: { id: scrapOrderId, businessId }, include: orderInclude });
+      return shapeScrapCounts(updated as any, actor.userId, false);
+      });
+    } catch (error) {
+      await deleteObjects(uploadedPaths);
+      throw error;
+    }
+  }
+
+  async respondScrapSecondCounter(businessId: string, actor: ScrapActor, scrapOrderId: string, body: { action?: unknown; note?: unknown }) {
+    assertStaff(actor); assertUuid(scrapOrderId, "Scrap order");
+    const action = String(body.action ?? "");
+    if (action !== "accept" && action !== "decline") throw new HttpError(400, "action must be accept or decline.");
+    const note = typeof body.note === "string" ? body.note.trim() : "";
+    if (action === "decline" && (!note || note.length > 500)) throw new HttpError(400, "Vui lòng nhập lý do từ chối (tối đa 500 ký tự).");
+    return prisma.$transaction(async (tx) => {
+      const locked = await lockScrapOrder(tx, businessId, scrapOrderId);
+      if (locked.status !== "PENDING") throw new HttpError(409, `Phiếu hủy đang ${scrapStatusLabel(locked.status)} không thể phản hồi.`);
+      if (locked.second_counter_user_id !== actor.userId) throw new HttpError(403, "Chỉ người kiểm kê thứ hai được giao mới phản hồi được.");
+      if (locked.second_counter_status !== "PENDING") throw new HttpError(409, "Việc đếm thứ hai đã được phản hồi rồi.");
+      if (action === "accept") {
+        const updated = await tx.scrapOrder.update({ where: { id: scrapOrderId }, data: { secondCounterStatus: "ACCEPTED", secondCounterNote: null }, include: orderInclude });
+        return shapeScrapCounts(updated as any, actor.userId, false);
+      }
+      await tx.scrapOrderCount.deleteMany({ where: { orderId: scrapOrderId, counterUserId: actor.userId } });
+      const updated = await tx.scrapOrder.update({ where: { id: scrapOrderId }, data: { secondCounterUserId: null, secondCounterStatus: "PENDING", secondCounterNote: note } as any, include: orderInclude });
+      return shapeScrapCounts(updated as any, actor.userId, false);
+    });
+  }
+
+  async volunteerScrapSecondCounter(businessId: string, actor: ScrapActor, scrapOrderId: string) {
+    assertStaff(actor); assertUuid(scrapOrderId, "Scrap order");
+    await assertActiveStaff(prisma, businessId, [actor.userId]);
+    return prisma.$transaction(async (tx) => {
+      const locked = await lockScrapOrder(tx, businessId, scrapOrderId);
+      if (locked.status !== "PENDING") throw new HttpError(409, `Phiếu hủy đang ${scrapStatusLabel(locked.status)} không thể nhận đếm.`);
+      if (locked.second_counter_user_id) throw new HttpError(409, "Phiếu này đã có người kiểm kê thứ hai.");
+      if (locked.created_by === actor.userId) throw new HttpError(400, "Người lập phiếu không thể tự nhận đếm thứ hai.");
+      const updated = await tx.scrapOrder.update({ where: { id: scrapOrderId }, data: { secondCounterUserId: actor.userId, secondCounterStatus: "ACCEPTED", secondCounterNote: null }, include: orderInclude });
+      return shapeScrapCounts(updated as any, actor.userId, false);
+    });
+  }
+
+  async assignScrapSecondCounter(businessId: string, actor: ScrapActor, scrapOrderId: string, body: { secondCounterUserId?: unknown }) {
+    // Gán người đếm thứ hai theo quyền inventory.scrap.assign ở route: staff được cấp
+    // quyền này gán được như Owner. Owner vẫn gán được qua permission của role OWNER.
+    if (actor.role !== "OWNER") assertStaff(actor);
+    assertUuid(scrapOrderId, "Scrap order");
+    const secondId = typeof body.secondCounterUserId === "string" ? body.secondCounterUserId.trim() : "";
+    if (!secondId) throw new HttpError(400, "Chưa chọn người kiểm kê thứ hai.");
+    assertUuid(secondId, "Second counter");
+    if (secondId === actor.userId) throw new HttpError(400, "Không thể tự gán chính mình làm người kiểm kê thứ hai. Hãy dùng nút Nhận đếm thứ hai nếu muốn tự nhận việc.");
+    await assertActiveStaff(prisma, businessId, [secondId]);
+    return prisma.$transaction(async (tx) => {
+      const locked = await lockScrapOrder(tx, businessId, scrapOrderId);
+      if (locked.status !== "PENDING") throw new HttpError(409, `Phiếu hủy đang ${scrapStatusLabel(locked.status)} không thể gán người đếm.`);
+      if (locked.created_by === secondId) throw new HttpError(400, "Người kiểm kê thứ hai phải khác người lập phiếu.");
+      await tx.scrapOrderCount.deleteMany({ where: { orderId: scrapOrderId } });
+      const updated = await tx.scrapOrder.update({ where: { id: scrapOrderId }, data: { secondCounterUserId: secondId, secondCounterStatus: "PENDING", secondCounterNote: null }, include: orderInclude });
+      return shapeScrapCounts(updated as any, actor.userId, actor.role === "OWNER");
+    });
   }
 
   /** Only the STAFF member who created the order, and only while it is PENDING. */
@@ -810,7 +945,7 @@ export class ScrapService {
     businessId: string,
     actor: ScrapActor,
     scrapOrderId: string,
-    body: { reviewedImageIds?: unknown },
+    body: { reviewedImageIds?: unknown; conflictResolved?: unknown; countSource?: unknown },
   ) {
     assertOwner(actor);
     assertUuid(scrapOrderId, "Scrap order");
@@ -819,6 +954,18 @@ export class ScrapService {
       throw new HttpError(400, "reviewedImageIds must be a list of the photo ids you reviewed.");
     }
     const reviewed = new Set(body.reviewedImageIds as string[]);
+    // Which employee's count becomes the written-off quantity when the two counters
+    // disagree. The legacy boolean is still accepted for one release and means CREATOR.
+    const rawCountSource = typeof body.countSource === "string" ? body.countSource.trim() : "";
+    if (rawCountSource && rawCountSource !== "CREATOR" && rawCountSource !== "SECOND_COUNTER") {
+      throw new HttpError(400, "countSource must be CREATOR or SECOND_COUNTER.");
+    }
+    const chosenCountSource: "CREATOR" | "SECOND_COUNTER" | null =
+      rawCountSource === "CREATOR" || rawCountSource === "SECOND_COUNTER"
+        ? rawCountSource
+        : body.conflictResolved === true
+          ? "CREATOR"
+          : null;
 
     const result = await prisma.$transaction(async (tx) => {
       const locked = await lockScrapOrder(tx, businessId, scrapOrderId);
@@ -840,6 +987,36 @@ export class ScrapService {
       }
 
       const order = await tx.scrapOrder.findFirstOrThrow({ where: { id: scrapOrderId, businessId } });
+      // A second, independent count is mandatory: the Owner never settles an order the staff
+      // filed alone, and the second counter must have accepted and sent their number.
+      if (!order.secondCounterUserId) {
+        throw new HttpError(409, "Phiếu chưa có người kiểm kê thứ hai. Hãy gán người đếm và chờ họ gửi số đếm trước khi duyệt.");
+      }
+      let effectiveQty = order.scrapQty;
+      let countSourceChosen: "CREATOR" | "SECOND_COUNTER" | null = "CREATOR";
+      if (order.secondCounterUserId) {
+        if (order.secondCounterStatus !== "ACCEPTED") throw new HttpError(409, "Người kiểm kê thứ hai chưa xác nhận. Hãy chờ họ nhận việc và gửi số đếm, hoặc gán người khác.");
+        const counts = await tx.scrapOrderCount.findMany({ where: { orderId: scrapOrderId }, select: { countedQty: true, countedDamagedQty: true, submittedAt: true } });
+        const agreement = resolveScrapCountAgreement({ secondCounterUserId: order.secondCounterUserId, scrapQty: order.scrapQty, counts });
+        if (agreement === "NOT_STARTED" || agreement === "PENDING") throw new HttpError(409, "Người kiểm kê thứ hai chưa xác nhận. Hãy chờ họ gửi số đếm rồi mới duyệt.");
+        if (agreement === "CONFLICT") {
+          if (!chosenCountSource) throw new HttpError(409, "Hai người đếm lệch số. Hãy chọn số của một trong hai người đếm hoặc từ chối phiếu.");
+          countSourceChosen = chosenCountSource;
+          if (chosenCountSource === "SECOND_COUNTER") {
+            const second = [...counts].reverse().find((c) => c.submittedAt);
+            if (!second) throw new HttpError(409, "Người kiểm kê thứ hai chưa gửi số đếm.");
+            effectiveQty = second.countedQty;
+          }
+        } else if (chosenCountSource === "SECOND_COUNTER") {
+          // AGREED: both counts are the same number, so either source writes off the same qty.
+          countSourceChosen = "SECOND_COUNTER";
+          const second = [...counts].reverse().find((c) => c.submittedAt);
+          if (second) effectiveQty = second.countedQty;
+        }
+      }
+      if (!Number.isInteger(effectiveQty) || effectiveQty <= 0) {
+        throw new HttpError(409, "Số lượng hủy không hợp lệ.");
+      }
       await assertVariantNotLockedForAudit(tx, businessId, order.variantId);
 
       // The target is always a lot item: a product with no lot never expires, so it has nothing
@@ -890,11 +1067,61 @@ export class ScrapService {
       // bucket instead: those units already left the sellable count when the order was raised.
       // The units that were already off the shelf when the order was raised: they left the sellable
       // count then, so this row only writes off what the order still holds in the buckets.
-      const heldPart = order.scrapScope === "DEFECTIVE_UNITS" ? Math.min(balance.heldQuantity, order.scrapQty) : 0;
+      const heldBefore = balance.heldQuantity ?? 0;
+      // When the Owner picks the smaller count, the held units above that count go back
+      // on the shelf instead of being written off.
+      const excessHeld =
+        order.scrapScope === "SELLABLE_UNITS"
+          ? Math.max(0, heldBefore - effectiveQty)
+          : order.scrapScope === "DEFECTIVE_UNITS"
+            ? Math.max(0, heldBefore - effectiveQty)
+            : 0;
+      if (countSourceChosen === "SECOND_COUNTER" && effectiveQty !== order.scrapQty) {
+        const pool =
+          order.scrapScope === "SELLABLE_UNITS"
+            ? heldBefore
+            : balance.damagedQuantity + balance.quantityOnHand + heldBefore;
+        if (effectiveQty > pool) {
+          throw new HttpError(409, `Số đếm vượt quá số lượng hàng hiện có của phiếu hủy (${pool}).`);
+        }
+      }
+      if (excessHeld > 0) {
+        const returned = await tx.inventoryBalance.updateMany({
+          where: { id: balance.id, heldQuantity: { gte: excessHeld } },
+          data: {
+            quantityOnHand: { increment: excessHeld },
+            heldQuantity: { decrement: excessHeld },
+            updatedAt: new Date(),
+          },
+        });
+        if (returned.count === 0) {
+          throw new HttpError(409, "There is not enough stock left to scrap this quantity.");
+        }
+        const afterReturn = await tx.inventoryBalance.aggregate({
+          where: { businessId, variantId: order.variantId },
+          _sum: { quantityOnHand: true },
+        });
+        await tx.inventoryLedger.create({
+          data: {
+            businessId,
+            variantId: order.variantId,
+            lotItemId: order.lotItemId,
+            transactionType: "STOCK_ADJUSTMENT_IN",
+            quantityChanged: excessHeld,
+            balanceAfter: afterReturn._sum.quantityOnHand ?? 0,
+            unitCost: order.unitCost,
+            totalCostValue: new Prisma.Decimal(order.unitCost).mul(excessHeld),
+            referenceDocType: "SCRAP_ORDER",
+            referenceDocId: scrapOrderId,
+            createdBy: actor.userId,
+          },
+        });
+      }
+      const heldPart = order.scrapScope === "DEFECTIVE_UNITS" ? Math.min(Math.max(0, heldBefore - excessHeld), effectiveQty) : 0;
       if (order.scrapScope === "SELLABLE_UNITS") {
         const reduced = await tx.inventoryBalance.updateMany({
-          where: { id: balance.id, heldQuantity: { gte: order.scrapQty } },
-          data: { heldQuantity: { decrement: order.scrapQty }, updatedAt: new Date() },
+          where: { id: balance.id, heldQuantity: { gte: effectiveQty } },
+          data: { heldQuantity: { decrement: effectiveQty }, updatedAt: new Date() },
         });
         if (reduced.count === 0) {
           throw new HttpError(409, "There is not enough stock left to scrap this quantity.");
@@ -904,7 +1131,7 @@ export class ScrapService {
         // are written off here. The rest of the order covers the units that were already broken,
         // and what is left of them (only for orders raised before the held bucket was used) comes
         // off the sellable stock.
-        const remaining = order.scrapQty - heldPart;
+        const remaining = effectiveQty - heldPart;
         const damagedPart = Math.min(balance.damagedQuantity, remaining);
         const sellablePart = remaining - damagedPart;
         if (heldPart > 0) {
@@ -935,8 +1162,8 @@ export class ScrapService {
           }
         }
       } else {
-        const damagedPart = Math.min(balance.damagedQuantity, order.scrapQty);
-        const sellablePart = order.scrapQty - damagedPart;
+        const damagedPart = Math.min(balance.damagedQuantity, effectiveQty);
+        const sellablePart = effectiveQty - damagedPart;
         if (damagedPart > 0) {
           const reduced = await tx.inventoryBalance.updateMany({
             where: { id: balance.id, damagedQuantity: { gte: damagedPart } },
@@ -962,7 +1189,7 @@ export class ScrapService {
         where: { businessId, variantId: order.variantId },
         _sum: { quantityOnHand: true },
       });
-      const totalCost = new Prisma.Decimal(order.unitCost).mul(order.scrapQty);
+      const totalCost = new Prisma.Decimal(order.unitCost).mul(effectiveQty);
       await tx.inventoryLedger.create({
         data: {
           businessId,
@@ -976,8 +1203,8 @@ export class ScrapService {
             order.scrapScope === "SELLABLE_UNITS"
               ? 0
               : order.scrapScope === "DEFECTIVE_UNITS"
-                ? -(order.scrapQty - heldPart)
-                : -order.scrapQty,
+                ? -(effectiveQty - heldPart)
+                : -effectiveQty,
           balanceAfter: variantTotal._sum.quantityOnHand ?? 0,
           unitCost: order.unitCost,
           totalCostValue: totalCost,
@@ -1006,8 +1233,8 @@ export class ScrapService {
         } else if (order.scrapScope === "DEFECTIVE_UNITS") {
           // Only the broken units went: the lot keeps its status, so the good units of the lot
           // stay sellable, and the quarantine counts lose the units that were scrapped.
-          const quarantineLeft = Math.max(0, (lotItem.quarantineQty ?? 0) - order.scrapQty);
-          const defectiveLeft = Math.max(0, (lotItem.quarantineDefectiveQty ?? 0) - order.scrapQty);
+          const quarantineLeft = Math.max(0, (lotItem.quarantineQty ?? 0) - effectiveQty);
+          const defectiveLeft = Math.max(0, (lotItem.quarantineDefectiveQty ?? 0) - effectiveQty);
               await tx.productLotItem.update({
                 where: { id: lotItem.id },
                 data: {
@@ -1016,10 +1243,10 @@ export class ScrapService {
                 },
               });
         } else {
-          const quarantineLeft = (lotItem.quarantineQty ?? order.scrapQty) - order.scrapQty;
+          const quarantineLeft = (lotItem.quarantineQty ?? effectiveQty) - effectiveQty;
           if (quarantineLeft > 0) {
             // A scrap order takes the defective units first: they are the ones that can only be destroyed.
-            const defectiveLeft = Math.min(quarantineLeft, Math.max(0, (lotItem.quarantineDefectiveQty ?? 0) - order.scrapQty));
+            const defectiveLeft = Math.min(quarantineLeft, Math.max(0, (lotItem.quarantineDefectiveQty ?? 0) - effectiveQty));
             await tx.productLotItem.update({ where: { id: lotItem.id }, data: { quarantineQty: quarantineLeft, quarantineDefectiveQty: defectiveLeft > 0 ? defectiveLeft : null } });
           } else {
             await tx.productLotItem.update({
@@ -1057,6 +1284,8 @@ export class ScrapService {
           status: "COMPLETED",
           approvedBy: actor.userId,
           approvedAt: new Date(),
+          approvedQty: effectiveQty,
+          countSourceChosen,
           // In this database total_loss_value is a plain column (not generated), so the loss is stored here.
           totalLossValue: totalCost,
           witnessNames: councilNames.join(", "),
@@ -1066,7 +1295,7 @@ export class ScrapService {
 
       return {
         scrapOrder: formatScrapOrder(completed),
-        inventoryReduced: order.scrapQty,
+        inventoryReduced: effectiveQty,
         lossAmount: Number(totalCost),
         lotScrapped,
         ledgerCreated: true,
@@ -1295,12 +1524,10 @@ export class ScrapService {
     data: {
       causeCode?: unknown;
       causeDetail?: unknown;
-      compensatedAmount?: unknown;
       disposalDate?: unknown;
       disposalMethod?: unknown;
       disposalLocation?: unknown;
       witnessNames?: unknown;
-      provisionAmount?: unknown;
     },
   ) {
     if (!actor.userId || !actor.role) {
@@ -1309,7 +1536,6 @@ export class ScrapService {
     assertUuid(scrapOrderId, "Scrap order");
 
     const update: Prisma.ScrapOrderUpdateInput = {};
-    let compensated: Prisma.Decimal | null = null;
 
     if (data.causeCode !== undefined && data.causeCode !== null && data.causeCode !== "") {
       const causeCode = parseCauseCode(data.causeCode);
@@ -1344,15 +1570,8 @@ export class ScrapService {
     if (data.witnessNames !== undefined && data.witnessNames !== null && data.witnessNames !== "") {
       update.witnessNames = parseWitnessNames(data.witnessNames).join(", ");
     }
-    if (data.compensatedAmount !== undefined && data.compensatedAmount !== null) {
-      compensated = parseCompensatedAmount(data.compensatedAmount);
-      update.compensatedAmount = compensated;
-    }
     if (data.disposalDate !== undefined && data.disposalDate !== null && data.disposalDate !== "") {
       update.disposalDate = parseDisposalDate(data.disposalDate);
-    }
-    if (data.provisionAmount !== undefined && data.provisionAmount !== null && data.provisionAmount !== "") {
-      update.provisionAmount = parseProvisionAmount(data.provisionAmount);
     }
 
     if (Object.keys(update).length === 0) {
@@ -1363,17 +1582,6 @@ export class ScrapService {
       const locked = await lockScrapOrder(tx, businessId, scrapOrderId);
       if (locked.status !== "PENDING") {
         throw new HttpError(409, `Phiếu hủy đang ${scrapStatusLabel(locked.status)} không thể được bổ sung hồ sơ.`);
-      }
-
-      // The recovered amount can never be larger than the loss it comes from.
-      const order = await tx.scrapOrder.findFirstOrThrow({
-        where: { id: scrapOrderId, businessId },
-        select: { scrapQty: true, unitCost: true },
-      });
-      const loss = new Prisma.Decimal(order.unitCost).mul(order.scrapQty);
-      const current = compensated ?? (await this.currentCompensatedAmount(tx, businessId, scrapOrderId));
-      if (current.gt(loss)) {
-        throw new HttpError(400, "compensatedAmount cannot be more than the loss it comes from.");
       }
 
       const updated = await tx.scrapOrder.update({ where: { id: scrapOrderId }, data: update, include: orderInclude });
@@ -1506,16 +1714,6 @@ export class ScrapService {
       .filter(Boolean);
 
     const totalLossValue = Number(order.totalLossValue ?? 0);
-    const compensatedAmount = Number(order.compensatedAmount ?? 0);
-    const provisionAmount = Number(order.provisionAmount ?? 0);
-
-    // Nghị định 320/2025/NĐ-CP Điều 9 khoản 2 điểm i7: the loss that was compensated cannot be
-    // deducted, and the provision that was already deducted before cannot be deducted again. The
-    // rule works with amounts, not with percentages, so nothing is scaled here.
-    const deductibleLoss = Math.max(
-      0,
-      totalLossValue - compensatedAmount - provisionAmount,
-    );
 
     return {
       scrapCode: order.scrapCode,
@@ -1572,25 +1770,8 @@ export class ScrapService {
       tax_fields: {
         businessTaxCode: order.business?.taxCode ?? null,
         // F10: so lieu ton tai chinh chi Owner duoc xem.
-        ...(finance
-          ? {
-              totalLossValue,
-              compensatedAmount,
-              provisionAmount,
-              deductibleLoss,
-            }
-          : {}),
-        taxLegislation: TAX_LEGISLATION,
+        ...(finance ? { totalLossValue } : {}),
       },
     };
-  }
-
-  private async currentCompensatedAmount(
-    db: Prisma.TransactionClient,
-    businessId: string,
-    scrapOrderId: string,
-  ): Promise<Prisma.Decimal> {
-    const order = await db.scrapOrder.findFirst({ where: { id: scrapOrderId, businessId }, select: { compensatedAmount: true } });
-    return order?.compensatedAmount ?? new Prisma.Decimal(0);
   }
 }
