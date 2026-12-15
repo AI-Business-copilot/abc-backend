@@ -91,11 +91,25 @@ function resolveScrapCountAgreement(order: {
   return second.countedQty === order.scrapQty ? "AGREED" : "CONFLICT";
 }
 
-function shapeScrapCounts<T extends { secondCounterUserId: string | null; scrapQty: number; counts?: any[] }>(order: T, viewerUserId?: string | null, viewerIsOwner = false) {
+/**
+ * Narrows one order to what the viewer may know about the two counts.
+ *
+ * Counting is blind: the second counter never learns the creator's number, and the agreement
+ * between the two counts is only for the Owner, since "Hai số khớp nhau" would give the other
+ * number away by comparison. Each counter sees only their own count; the Owner sees both.
+ */
+function shapeScrapCounts<T extends { createdBy: string; secondCounterUserId: string | null; scrapQty: number | null; counts?: any[] }>(order: T, viewerUserId?: string | null, viewerIsOwner = false) {
   const counts = order.counts ?? [];
-  const agreement = resolveScrapCountAgreement({ secondCounterUserId: order.secondCounterUserId, scrapQty: order.scrapQty, counts });
+  // The agreement is computed before the number is masked; only the Owner receives it.
+  const agreement = order.scrapQty === null ? null : resolveScrapCountAgreement({ secondCounterUserId: order.secondCounterUserId, scrapQty: order.scrapQty, counts });
   const visible = viewerIsOwner ? counts : viewerUserId ? counts.filter((c: any) => c.counterUserId === viewerUserId) : [];
-  return { ...order, counts: visible, countAgreement: agreement };
+  const viewerIsCreator = Boolean(viewerUserId && viewerUserId === order.createdBy);
+  return {
+    ...order,
+    scrapQty: viewerIsOwner || viewerIsCreator ? order.scrapQty : null,
+    counts: visible,
+    countAgreement: viewerIsOwner ? agreement : null,
+  };
 }
 
 async function assertActiveStaff(db: Prisma.TransactionClient | typeof prisma, businessId: string, userIds: string[]) {
@@ -706,7 +720,17 @@ export class ScrapService {
     }
     const images: ScrapImageDto[] = await imageService.listImagesForOrder(businessId, scrapOrderId);
     const shaped = shapeScrapCounts(order as any, viewer?.userId, viewer?.role === "OWNER");
-    const formatted = formatScrapOrder({ ...shaped, images }) as unknown as Record<string, unknown>;
+    // The most either counter may enter: everything the lot still holds, the units waiting in
+    // the order included (held + on shelf + broken), the same pool the count is checked against
+    // on the server. The counts themselves are blind: the second counter never receives the
+    // creator's number, and only the Owner sees whether they agree.
+    const balance = order.lotItemId
+      ? await prisma.inventoryBalance.findFirst({ where: { businessId, variantId: order.variantId, lotItemId: order.lotItemId } })
+      : null;
+    const maxCountable = balance
+      ? balance.heldQuantity + balance.quantityOnHand + balance.damagedQuantity
+      : null;
+    const formatted = formatScrapOrder({ ...shaped, images, maxCountable }) as unknown as Record<string, unknown>;
     if (finance) return formatted;
     // F10: gia von va gia tri ton that chi Owner duoc xem.
     const masked = { ...formatted };
@@ -749,16 +773,15 @@ export class ScrapService {
         select: { submittedAt: true },
       });
       if (existingCount?.submittedAt) throw new HttpError(409, "Bạn đã gửi số đếm rồi; không thể đếm lại hay gửi thêm ảnh. Liên hệ chủ cửa hàng nếu cần đếm lại.");
-      const order = await tx.scrapOrder.findFirstOrThrow({ where: { id: scrapOrderId, businessId }, select: { scrapScope: true, variantId: true, lotItemId: true } });
+      const order = await tx.scrapOrder.findFirstOrThrow({
+        where: { id: scrapOrderId, businessId },
+        select: { scrapScope: true, variantId: true, lotItemId: true },
+      });
       {
         const { balance } = await this.availableFor(tx, businessId, order.variantId, order.lotItemId);
-        // The second counter counts only the goods this order covers, so the count may
-        // never exceed what physically exists for that scope: the held units for
-        // SELLABLE_UNITS (already off the shelf), and damaged + sellable + held for the
-        // other scopes (the order's own units taken off the shelf sit in held).
-        const pool = order.scrapScope === "SELLABLE_UNITS"
-          ? balance.heldQuantity
-          : balance.damagedQuantity + balance.quantityOnHand + balance.heldQuantity;
+        // Both counters count the units the lot still holds: the ones waiting in the order
+        // (held), the ones on the shelf and the broken ones. The same pool caps the input.
+        const pool = balance.heldQuantity + balance.quantityOnHand + balance.damagedQuantity;
         if (countedQty + countedDamagedQty > pool) throw new HttpError(409, `Số đếm vượt quá số lượng hàng hiện có của phiếu hủy (${pool}).`);
       }
       await tx.scrapOrderCount.create({
@@ -978,10 +1001,7 @@ export class ScrapService {
             ? Math.max(0, heldBefore - effectiveQty)
             : 0;
       if (countSourceChosen === "SECOND_COUNTER" && effectiveQty !== order.scrapQty) {
-        const pool =
-          order.scrapScope === "SELLABLE_UNITS"
-            ? heldBefore
-            : balance.damagedQuantity + balance.quantityOnHand + heldBefore;
+        const pool = balance.damagedQuantity + balance.quantityOnHand + heldBefore;
         if (effectiveQty > pool) {
           throw new HttpError(409, `Số đếm vượt quá số lượng hàng hiện có của phiếu hủy (${pool}).`);
         }
@@ -1018,14 +1038,40 @@ export class ScrapService {
           },
         });
       }
-      const heldPart = order.scrapScope === "DEFECTIVE_UNITS" ? Math.min(Math.max(0, heldBefore - excessHeld), effectiveQty) : 0;
+      const heldPart = order.scrapScope === "SELLABLE_UNITS" || order.scrapScope === "DEFECTIVE_UNITS" ? Math.min(Math.max(0, heldBefore - excessHeld), effectiveQty) : 0;
       if (order.scrapScope === "SELLABLE_UNITS") {
-        const reduced = await tx.inventoryBalance.updateMany({
-          where: { id: balance.id, heldQuantity: { gte: effectiveQty } },
-          data: { heldQuantity: { decrement: effectiveQty }, updatedAt: new Date() },
-        });
-        if (reduced.count === 0) {
-          throw new HttpError(409, "There is not enough stock left to scrap this quantity.");
+        // The held units are written off first. When the chosen count is bigger than what the
+        // order holds (the second counter counted the units still on the shelf too), the rest
+        // comes off the shelf, the broken ones first, so the whole number is really written off.
+        const remaining = effectiveQty - heldPart;
+        const damagedPart = Math.min(balance.damagedQuantity, remaining);
+        const sellablePart = remaining - damagedPart;
+        if (heldPart > 0) {
+          const reduced = await tx.inventoryBalance.updateMany({
+            where: { id: balance.id, heldQuantity: { gte: heldPart } },
+            data: { heldQuantity: { decrement: heldPart }, updatedAt: new Date() },
+          });
+          if (reduced.count === 0) {
+            throw new HttpError(409, "There is not enough stock left to scrap this quantity.");
+          }
+        }
+        if (damagedPart > 0) {
+          const reduced = await tx.inventoryBalance.updateMany({
+            where: { id: balance.id, damagedQuantity: { gte: damagedPart } },
+            data: { damagedQuantity: { decrement: damagedPart }, updatedAt: new Date() },
+          });
+          if (reduced.count === 0) {
+            throw new HttpError(409, "There is not enough stock left to scrap this quantity.");
+          }
+        }
+        if (sellablePart > 0) {
+          const reduced = await tx.inventoryBalance.updateMany({
+            where: { id: balance.id, quantityOnHand: { gte: sellablePart } },
+            data: { quantityOnHand: { decrement: sellablePart }, updatedAt: new Date() },
+          });
+          if (reduced.count === 0) {
+            throw new HttpError(409, "There is not enough stock left to scrap this quantity.");
+          }
         }
       } else if (order.scrapScope === "DEFECTIVE_UNITS") {
         // The order may have taken good units off the shelf: those wait in the held bucket and

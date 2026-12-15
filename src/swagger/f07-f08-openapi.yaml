@@ -623,6 +623,14 @@ components:
             What the order covers: the whole expired lot, the faulty units of a sellable lot
             (the units that are already broken and the ones the order takes off the shelf), or the
             good units of a sellable lot that are too old to keep.
+        maxCountable:
+          type: integer
+          nullable: true
+          description: >
+            The most either counter may enter: everything the lot still holds, the held units
+            included. It is the same pool the count is checked against on the server. The counts
+            themselves are blind: the second counter never receives the creator's number, and only
+            the Owner sees whether the two agree.
 
     Pagination:
       type: object

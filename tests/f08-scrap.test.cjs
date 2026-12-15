@@ -919,3 +919,39 @@ test("a smaller chosen count returns the excess held units to the shelf", async 
   assert.equal(result.inventoryReduced, 3);
   assert.equal(call("orderUpdate")[1].data.totalLossValue.toFixed(2), "30.00");
 });
+
+test("the second counter counts blind: they never receive the creator's number or the agreement", async () => {
+  state.order = { ...state.order, createdBy: STAFF, secondCounterUserId: SECOND, scrapQty: 3 };
+  state.balance = { id: "balance-1", quantityOnHand: 10, damagedQuantity: 2, heldQuantity: 0 };
+  state.counts = [
+    { countedQty: 3, countedDamagedQty: 0, submittedAt: new Date(), counterUserId: STAFF },
+    { countedQty: 2, countedDamagedQty: 0, submittedAt: new Date(), counterUserId: SECOND },
+  ];
+
+  // The second counter only sees their own count, and neither the number nor the agreement.
+  const forSecond = await service.getScrapOrder(BUSINESS, ORDER, false, { userId: SECOND, role: "STAFF" });
+  assert.equal(forSecond.scrapQty, null);
+  assert.equal(forSecond.countAgreement, null);
+  assert.deepEqual(forSecond.counts.map((c) => c.countedQty), [2]);
+
+  // The creator keeps their own number but is not told whether the two counts agree.
+  const forCreator = await service.getScrapOrder(BUSINESS, ORDER, false, staffActor);
+  assert.equal(forCreator.scrapQty, 3);
+  assert.equal(forCreator.countAgreement, null);
+  assert.deepEqual(forCreator.counts.map((c) => c.countedQty), [3]);
+
+  // The Owner sees both counts and the agreement.
+  const forOwner = await service.getScrapOrder(BUSINESS, ORDER, true, ownerActor);
+  assert.equal(forOwner.scrapQty, 3);
+  assert.equal(forOwner.countAgreement, "CONFLICT");
+  assert.deepEqual(forOwner.counts.map((c) => c.countedQty), [3, 2]);
+
+  // The ceiling is everything the lot still holds (held + on shelf + broken), the same pool the
+  // count is checked against on the server, so the input never accepts a refused number.
+  const maxCountable = 2 + 10 + 0;
+  assert.equal(forOwner.maxCountable, maxCountable);
+  assert.equal(forSecond.maxCountable, maxCountable);
+  assert.equal(forCreator.maxCountable, maxCountable);
+  state.balance = { ...state.balance, quantityOnHand: 1, damagedQuantity: 0, heldQuantity: 5 };
+  assert.equal((await service.getScrapOrder(BUSINESS, ORDER, false, { userId: SECOND, role: "STAFF" })).maxCountable, 6);
+});

@@ -27,15 +27,6 @@ export interface LotItemShelfCell {
   shelf: { id: string; code: string; name: string | null };
 }
 
-/**
- * The employee asking for the lot list. The list is narrowed down to the lots this person may
- * still work on, so a lot that belongs to a colleague does not show up in their list.
- */
-export interface LotVisibilityActor {
-  userId: string;
-  role: string;
-}
-
 /** Raw row shape shared by every query that returns a lot item with its status inputs. */
 interface LotItemRow {
   id: string;
@@ -525,32 +516,6 @@ export class LotService {
   }
 
   /**
-   * The lots one employee may still work on.
-   *
-   * A lot that was handed to somebody else, or that is waiting for the decision of another
-   * employee, is not that employee's business: it is hidden from the list so nobody starts a
-   * second order for the same goods. The employee the lot was handed to, and the employee who
-   * filed the pending order, keep seeing it. The Owner sees everything, because he hands the
-   * lots over and settles the orders.
-   *
-   * The per-status counts are counted before this filter, so the numbers on the screen stay the
-   * real totals of the shop.
-   */
-  private filterVisibleLots(items: LotItemWithStatus[], actor?: LotVisibilityActor): LotItemWithStatus[] {
-    // The Owner works on the whole shop, and a caller without an actor asks for everything.
-    if (!actor || actor.role === "OWNER") return items;
-
-    return items.filter((item) => {
-      // The task on the lot: it belongs to the employee it was given to.
-      if (item.scrapTask && item.scrapTask.assignedToUserId !== actor.userId) return false;
-      // An order waiting for the Owner: it belongs to the employee who filed it.
-      const order = item.scrapOrder;
-      if (order && order.status === "PENDING" && order.createdBy !== actor.userId) return false;
-      return true;
-    });
-  }
-
-  /**
    * Get lot items by status for expiry monitoring
    * Filters by calculated or database status.
    * Pass groupBy "lot" to page over batches instead of items: one row per lot number, each holding its variants.
@@ -565,11 +530,6 @@ export class LotService {
       take?: number;
       /** Only the lots that sit on this shelf position. */
       shelfCellId?: string;
-      /**
-       * The employee asking for the list. The list is narrowed down to the lots this person may
-       * still work on. Without it, every lot is returned.
-       */
-      actor?: LotVisibilityActor;
       /**
        * Open the list on this lot item. With groupBy "product" the status is taken from the lot
        * itself, whatever status was asked for, and the page is the one that holds its product.
@@ -613,8 +573,9 @@ export class LotService {
     }
 
     // The counts are counted over every lot of the shop, so the numbers on the screen stay the
-    // real totals. Only the list is narrowed down to the lots this person may still work on.
-    const visible = this.filterVisibleLots(matching, filters?.actor);
+    // real totals. Every lot is listed for every employee: a lot handed to somebody else, or one
+    // with an order already filed, stays visible, and only creating another order is refused.
+    const visible = matching;
     // Each lot carries its handling at the mark: return terms and status, quarantine progress.
     await this.attachHandling(businessId, visible);
 
