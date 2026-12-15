@@ -2047,7 +2047,7 @@ paths:
     patch:
       tags: [F08 Scrap Management]
       summary: Approve scrap order
-      description: "Permission: inventory.scrap.approve. Owner only. Approval needs a second counter who has accepted the task and sent a number; the owner never approves an order counted by one person. When the two numbers differ, the owner picks which one is written off (countSource) and the stock is written off with that number."
+      description: "Permission: inventory.scrap.approve. Owner only. Approval needs a second counter who has accepted the task and sent a number; the owner never approves an order counted by one person. When the two numbers differ, the owner picks which one is settled (countSource). For a damage order (DEFECTIVE_UNITS) the settled units are reclassified as broken stock, so the lot keeps its total and the stock is written off when the disposal is confirmed. For every other order the stock is written off right away with the chosen number."
       parameters:
         - $ref: '#/components/parameters/businessIdHeader'
         - $ref: '#/components/parameters/scrapOrderId'
@@ -2252,7 +2252,7 @@ paths:
     patch:
       tags: [F08 Scrap Management]
       summary: Confirm the physical disposal of a scrap order
-      description: "Permission: inventory.scrap.approve. Owner only, on an approved order. Records the day the goods were physically destroyed; the stock was already written off at approval."
+      description: "Permission: inventory.scrap.approve. Owner only, on an approved order. Records the day the goods were physically destroyed. For a damage order (DEFECTIVE_UNITS) the units were only reclassified as broken stock at approval, so this is where they leave the stock; for every other order the stock was already written off at approval."
       parameters:
         - $ref: '#/components/parameters/businessIdHeader'
         - $ref: '#/components/parameters/scrapOrderId'

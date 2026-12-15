@@ -43,7 +43,7 @@ interface LotItemRow {
   variant: LotItemVariant;
   shelfCell: LotItemShelfCell | null;
   inventoryBalances: Array<{ quantityOnHand: number; damagedQuantity: number; heldQuantity: number }>;
-  scrapOrders: Array<{ id: string; scrapCode: string; status: string; createdBy: string }>;
+  scrapOrders: Array<{ id: string; scrapCode: string; status: string; createdBy: string; secondCounterUserId: string | null }>;
   /** The employee the Owner handed the lot over to, when the lot carries a task. */
   scrapAssignedToUserId: string | null;
   scrapAssignedAt: Date | null;
@@ -87,7 +87,7 @@ export interface LotItemWithStatus {
    * The scrap order already raised for this lot item, in any status. It is the audit trail and
    * the link the staff need, so it always points at the newest order.
    */
-  scrapOrder: { id: string; scrapCode: string; status: string; createdBy: string } | null;
+  scrapOrder: { id: string; scrapCode: string; status: string; createdBy: string; secondCounterUserId: string | null } | null;
   /**
    * True when the newest scrap order still blocks a new one. Only a PENDING order does: a
    * rejected or cancelled order is settled, so any staff member can file a fresh order.
@@ -320,7 +320,7 @@ export class LotService {
       // PENDING one blocks a new order. `createdBy` tells who filed it, so the list can hide
       // the lots that are waiting on somebody else.
       scrapOrders: {
-        select: { id: true, scrapCode: true, status: true, createdBy: true },
+        select: { id: true, scrapCode: true, status: true, createdBy: true, secondCounterUserId: true },
         orderBy: { createdAt: "desc" },
         take: 1,
       },
