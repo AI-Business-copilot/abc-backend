@@ -1091,9 +1091,23 @@ export class ScrapService {
         // and the goods can no longer be sold. The stock is really written off when the Owner
         // confirms the physical disposal.
         const remaining = effectiveQty - heldPart;
-        // The rest of the chosen count is on the shelf (or was already broken, in which case it is
-        // already in the damaged bucket and nothing moves for it).
-        const shelfPart = Math.min(Math.max(0, remaining), balance.quantityOnHand);
+        // The broken bucket already holds the units this order settles, so only the count above
+        // it comes off the shelf. The units another approved order is waiting to dispose of are
+        // spoken for and are not taken again.
+        const otherPending = await tx.scrapOrder.aggregate({
+          where: {
+            businessId,
+            lotItemId: order.lotItemId,
+            scrapScope: "DEFECTIVE_UNITS",
+            status: "COMPLETED",
+            disposalDate: null,
+            id: { not: scrapOrderId },
+          },
+          _sum: { approvedQty: true },
+        });
+        const damagedFree = Math.max(0, balance.damagedQuantity - (otherPending._sum.approvedQty ?? 0));
+        const damagedPart = Math.min(damagedFree, Math.max(0, remaining));
+        const shelfPart = Math.min(Math.max(0, remaining - damagedPart), balance.quantityOnHand);
         if (heldPart > 0) {
           const moved = await tx.inventoryBalance.updateMany({
             where: { id: balance.id, heldQuantity: { gte: heldPart } },
@@ -1114,7 +1128,7 @@ export class ScrapService {
         }
         // The units the order settles come from the broken bucket first, so the share an F07 count
         // found is used up before any other broken unit. What stays is what F08 has not settled yet.
-        const auditPart = Math.min(balance.damagedFromAudit ?? 0, effectiveQty);
+        const auditPart = Math.min(balance.damagedFromAudit ?? 0, damagedPart + heldPart);
         if (auditPart > 0) {
           const used = await tx.inventoryBalance.updateMany({
             where: { id: balance.id, damagedFromAudit: { gte: auditPart } },
