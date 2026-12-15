@@ -627,8 +627,8 @@ components:
           type: integer
           nullable: true
           description: >
-            The most either counter may enter: everything the lot still holds, the held units
-            included. It is the same pool the count is checked against on the server. The counts
+            The most either counter may enter: the units on the shelf plus the held units
+            (the ones waiting in the order). It is the same pool the count is checked against on the server. The counts
             themselves are blind: the second counter never receives the creator's number, and only
             the Owner sees whether the two agree.
 

@@ -720,16 +720,13 @@ export class ScrapService {
     }
     const images: ScrapImageDto[] = await imageService.listImagesForOrder(businessId, scrapOrderId);
     const shaped = shapeScrapCounts(order as any, viewer?.userId, viewer?.role === "OWNER");
-    // The most either counter may enter: everything the lot still holds, the units waiting in
-    // the order included (held + on shelf + broken), the same pool the count is checked against
-    // on the server. The counts themselves are blind: the second counter never receives the
-    // creator's number, and only the Owner sees whether they agree.
+    // The most either counter may enter: the units the lot still holds on the shelf plus the
+    // ones waiting in the order (held). The broken units are not counted in: they are not part
+    // of this order's write-off. It is the same pool the count is checked against on the server.
     const balance = order.lotItemId
       ? await prisma.inventoryBalance.findFirst({ where: { businessId, variantId: order.variantId, lotItemId: order.lotItemId } })
       : null;
-    const maxCountable = balance
-      ? balance.heldQuantity + balance.quantityOnHand + balance.damagedQuantity
-      : null;
+    const maxCountable = balance ? balance.quantityOnHand + balance.heldQuantity : null;
     const formatted = formatScrapOrder({ ...shaped, images, maxCountable }) as unknown as Record<string, unknown>;
     if (finance) return formatted;
     // F10: gia von va gia tri ton that chi Owner duoc xem.
@@ -781,7 +778,7 @@ export class ScrapService {
         const { balance } = await this.availableFor(tx, businessId, order.variantId, order.lotItemId);
         // Both counters count the units the lot still holds: the ones waiting in the order
         // (held), the ones on the shelf and the broken ones. The same pool caps the input.
-        const pool = balance.heldQuantity + balance.quantityOnHand + balance.damagedQuantity;
+        const pool = balance.quantityOnHand + balance.heldQuantity;
         if (countedQty + countedDamagedQty > pool) throw new HttpError(409, `Số đếm vượt quá số lượng hàng hiện có của phiếu hủy (${pool}).`);
       }
       await tx.scrapOrderCount.create({
@@ -1001,7 +998,7 @@ export class ScrapService {
             ? Math.max(0, heldBefore - effectiveQty)
             : 0;
       if (countSourceChosen === "SECOND_COUNTER" && effectiveQty !== order.scrapQty) {
-        const pool = balance.damagedQuantity + balance.quantityOnHand + heldBefore;
+        const pool = balance.quantityOnHand + heldBefore;
         if (effectiveQty > pool) {
           throw new HttpError(409, `Số đếm vượt quá số lượng hàng hiện có của phiếu hủy (${pool}).`);
         }

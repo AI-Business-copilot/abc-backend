@@ -948,7 +948,7 @@ test("the second counter counts blind: they never receive the creator's number o
 
   // The ceiling is everything the lot still holds (held + on shelf + broken), the same pool the
   // count is checked against on the server, so the input never accepts a refused number.
-  const maxCountable = 2 + 10 + 0;
+  const maxCountable = 10 + 0;
   assert.equal(forOwner.maxCountable, maxCountable);
   assert.equal(forSecond.maxCountable, maxCountable);
   assert.equal(forCreator.maxCountable, maxCountable);
