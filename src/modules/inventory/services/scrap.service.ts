@@ -740,7 +740,12 @@ export class ScrapService {
       ? await prisma.inventoryBalance.findFirst({ where: { businessId, variantId: order.variantId, lotItemId: order.lotItemId } })
       : null;
     const maxCountable = balance ? balance.quantityOnHand + balance.heldQuantity : null;
-    const formatted = formatScrapOrder({ ...shaped, images, maxCountable }) as unknown as Record<string, unknown>;
+    // What the second counter is shown: the sellable units on the shelf (the ceiling), and the
+    // broken units that stay in the lot and are not written off by this order.
+    const countHint = balance
+      ? { maxSellable: balance.quantityOnHand, damagedPending: balance.damagedQuantity }
+      : null;
+    const formatted = formatScrapOrder({ ...shaped, images, maxCountable, countHint }) as unknown as Record<string, unknown>;
     if (finance) return formatted;
     // F10: gia von va gia tri ton that chi Owner duoc xem.
     const masked = { ...formatted };
@@ -750,13 +755,14 @@ export class ScrapService {
   }
 
 
-  async recordScrapCount(businessId: string, actor: ScrapActor, scrapOrderId: string, body: { countedQty?: unknown; note?: unknown }, files?: { buffer: Buffer }[]) {
+  async recordScrapCount(businessId: string, actor: ScrapActor, scrapOrderId: string, body: { countedQty?: unknown; note?: unknown; scannedBarcode?: unknown }, files?: { buffer: Buffer }[]) {
     assertStaff(actor); assertUuid(scrapOrderId, "Scrap order");
     // F08 counts only the units to be scrapped (expired or defective); there is no
     // separate damaged split like F07. The column stays for schema compatibility.
     const countedQty = Number(body.countedQty);
     const countedDamagedQty = 0;
     if (!Number.isInteger(countedQty) || countedQty < 0) throw new HttpError(400, "Số lượng đếm phải là số nguyên ≥ 0.");
+    const scannedBarcode = typeof body.scannedBarcode === "string" ? body.scannedBarcode.trim().toUpperCase() : "";
     const note = typeof body.note === "string" ? body.note.trim().slice(0, 500) : null;
     // Both counters must have photo evidence: the creator's photos are required at
     // creation, and the second counter's photos are required with every count.
@@ -785,8 +791,16 @@ export class ScrapService {
       if (existingCount?.submittedAt) throw new HttpError(409, "Bạn đã gửi số đếm rồi; không thể đếm lại hay gửi thêm ảnh. Liên hệ chủ cửa hàng nếu cần đếm lại.");
       const order = await tx.scrapOrder.findFirstOrThrow({
         where: { id: scrapOrderId, businessId },
-        select: { scrapScope: true, variantId: true, lotItemId: true },
+        select: { scrapScope: true, variantId: true, lotItemId: true, lotItem: { select: { barcode: true } } },
       });
+      // The counter stands in front of the goods: the label has to be scanned, and it has to be
+      // the label of this order's lot, so a count can never be sent for another lot's goods.
+      if (order.lotItemId) {
+        if (!scannedBarcode) throw new HttpError(400, "Vui lòng quét tem của lô trước khi gửi số đếm.");
+        if (!order.lotItem?.barcode || order.lotItem.barcode.toUpperCase() !== scannedBarcode) {
+          throw new HttpError(409, "Tem quét được không thuộc lô của phiếu hủy này. Vui lòng quét đúng tem.");
+        }
+      }
       {
         const { balance } = await this.availableFor(tx, businessId, order.variantId, order.lotItemId);
         // Both counters count the units the lot still holds: the ones waiting in the order
