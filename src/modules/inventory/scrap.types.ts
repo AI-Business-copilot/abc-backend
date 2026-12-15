@@ -114,7 +114,6 @@ export interface DisposalDossierReport {
     /** The method of the order. It may be one the shop can no longer pick, if the order was
      * raised before that method was taken off the list. */
     disposalMethod: AnyDisposalMethod | null;
-    disposalLocation: string | null;
     approvedBy: string | null;
     approvedDate: string | null;
     witnesses: string[];

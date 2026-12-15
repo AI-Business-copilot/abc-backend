@@ -1652,8 +1652,6 @@ model ScrapOrder {
   /// CHEMICAL and CONTRACTOR are kept for the orders that were written with them; the server refuses
   /// them on new requests.
   disposalMethod      String?   @map("disposal_method") @db.VarChar(100)
-  /// Where the goods were destroyed.
-  disposalLocation    String?   @map("disposal_location") @db.VarChar(255)
   /// The code of the label the staff scanned when the order was raised, like LI-2026-00001.
   /// Null for orders raised before this column existed, which are approved without a scan.
   scannedBarcode      String?   @map("scanned_barcode") @db.VarChar(100)

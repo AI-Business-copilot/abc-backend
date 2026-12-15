@@ -169,18 +169,6 @@ function parseDisposalMethod(value: unknown): DisposalMethod {
   return method as DisposalMethod;
 }
 
-/** Where the goods are destroyed. The location is what says where the disposal happened. */
-function parseDisposalLocation(value: unknown): string {
-  const location = String(value ?? "").trim();
-  if (!location) {
-    throw new HttpError(400, "disposalLocation is required.");
-  }
-  if (location.length > 255) {
-    throw new HttpError(400, "disposalLocation must be 255 characters or fewer.");
-  }
-  return location;
-}
-
 /** The council members, separated by commas. The tax dossier needs at least two of them. */
 function parseWitnessNames(value: unknown): string[] {
   if (typeof value !== "string" || !value.trim()) {
@@ -265,7 +253,6 @@ export class ScrapService {
       causeCode?: unknown;
       causeDetail?: unknown;
       disposalMethod?: unknown;
-      disposalLocation?: unknown;
       scannedBarcode?: unknown;
       quantity?: unknown;
     },
@@ -278,14 +265,10 @@ export class ScrapService {
     if (data.disposalMethod === undefined || data.disposalMethod === null || data.disposalMethod === "") {
       throw new HttpError(400, "Vui lòng chọn phương thức tiêu hủy.");
     }
-    if (data.disposalLocation === undefined || data.disposalLocation === null || String(data.disposalLocation).trim() === "") {
-      throw new HttpError(400, "Vui lòng nhập địa điểm tiêu hủy.");
-    }
     const causeCode = parseCauseCode(data.causeCode);
     const causeDetail = parseCauseDetail(data.causeDetail, causeCode);
     const scrapReason = reasonFromCauseCode(causeCode);
     const disposalMethod = parseDisposalMethod(data.disposalMethod);
-    const disposalLocation = parseDisposalLocation(data.disposalLocation);
     const images = imageService.prepareImages(files);
 
     // A product with no lot never expires, so it has nothing to scrap. Only a lot can be scrapped.
@@ -491,7 +474,6 @@ export class ScrapService {
                 causeCode,
                 causeDetail,
                 disposalMethod,
-                disposalLocation,
                 scannedBarcode: scannedBarcode || null,
                 status: "PENDING",
                 createdBy: actor.userId,
@@ -1450,7 +1432,6 @@ export class ScrapService {
       causeDetail?: unknown;
       disposalDate?: unknown;
       disposalMethod?: unknown;
-      disposalLocation?: unknown;
       witnessNames?: unknown;
     },
   ) {
@@ -1483,13 +1464,6 @@ export class ScrapService {
     }
     if (data.disposalMethod !== undefined && data.disposalMethod !== null && data.disposalMethod !== "") {
       update.disposalMethod = parseDisposalMethod(data.disposalMethod);
-    }
-    if (data.disposalLocation !== undefined && data.disposalLocation !== null) {
-      const location = String(data.disposalLocation).trim();
-      if (location.length > 255) {
-        throw new HttpError(400, "disposalLocation must be 255 characters or fewer.");
-      }
-      update.disposalLocation = location || null;
     }
     if (data.witnessNames !== undefined && data.witnessNames !== null && data.witnessNames !== "") {
       update.witnessNames = parseWitnessNames(data.witnessNames).join(", ");
@@ -1667,7 +1641,6 @@ export class ScrapService {
         causeCode: order.causeCode as ScrapCauseCode | null,
         causeDetail: order.causeDetail,
         disposalMethod: order.disposalMethod as AnyDisposalMethod | null,
-        disposalLocation: order.disposalLocation,
         approvedBy: order.approvedByUser?.fullName ?? null,
         approvedDate: order.approvedAt ? order.approvedAt.toISOString() : null,
         witnesses,

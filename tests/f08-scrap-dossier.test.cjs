@@ -38,7 +38,6 @@ const resetState = () => {
       compensatedAmount: new Prisma.Decimal("0"),
       causeCode: null,
       disposalMethod: null,
-      disposalLocation: null,
       disposalDate: null,
       witnessNames: null,
       createdBy: STAFF,
@@ -170,14 +169,12 @@ test("the dossier accepts only the known cause codes and disposal methods", asyn
   await service.recordDisposalDossier(BUSINESS, staffActor, ORDER, {
     causeCode: "EXPIRED",
     disposalMethod: "INCINERATION",
-    disposalLocation: "Khu xử lý Quận 1",
     witnessNames: "Nguyễn Văn A, Trần Thị B, Lê Văn D",
   });
 
   const data = call("orderUpdate")[1].data;
   assert.equal(data.causeCode, "EXPIRED");
   assert.equal(data.disposalMethod, "INCINERATION");
-  assert.equal(data.disposalLocation, "Khu xử lý Quận 1");
   assert.equal(data.witnessNames, "Nguyễn Văn A, Trần Thị B, Lê Văn D");
 });
 
@@ -261,7 +258,6 @@ test("the dossier report carries the six steps and the bảng kê", async () => 
   state.order.approvedAt = new Date("2026-11-21T14:00:00Z");
   state.order.causeCode = "EXPIRED";
   state.order.disposalMethod = "INCINERATION";
-  state.order.disposalLocation = "Khu xử lý Quận 1";
   state.order.witnessNames = "Nguyễn Văn A, Trần Thị B, Lê Văn D";
   state.order.disposalDate = new Date("2026-11-22T10:30:00Z");
   state.ledger = [

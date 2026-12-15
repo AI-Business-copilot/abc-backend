@@ -1953,7 +1953,7 @@ paths:
           multipart/form-data:
             schema:
               type: object
-              required: [lotItemId, causeCode, disposalMethod, disposalLocation]
+              required: [lotItemId, causeCode, disposalMethod]
               properties:
                 lotItemId:
                   type: string
@@ -1974,10 +1974,6 @@ paths:
                   type: string
                   enum: [INCINERATION, BURIAL, LANDFILL, MECHANICAL]
                   description: How the goods are destroyed.
-                disposalLocation:
-                  type: string
-                  maxLength: 255
-                  description: Where the goods are destroyed.
                 quantity:
                   type: integer
                   minimum: 1
@@ -2232,10 +2228,6 @@ paths:
                 disposalMethod:
                   type: string
                   enum: [INCINERATION, BURIAL, LANDFILL, MECHANICAL]
-                disposalLocation:
-                  type: string
-                  maxLength: 255
-                  description: Where the goods are destroyed.
                 witnessNames:
                   type: string
                   maxLength: 500
