@@ -2016,7 +2016,7 @@ paths:
     get:
       tags: [F08 Scrap Management]
       summary: List scrap orders
-      description: "Permission: inventory.lot.read"
+      description: "Permission: inventory.lot.read. The Owner sees every order; an employee sees only the orders they created or were assigned as second counter."
       parameters:
         - $ref: '#/components/parameters/businessIdHeader'
       responses:
@@ -2038,43 +2038,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ScrapOrder'
-    
-    patch:
-      tags: [F08 Scrap Management]
-      summary: Update scrap order
-      description: "Permission: inventory.scrap.create. The quantity cannot be changed: the order always covers the whole stock of the lot item."
-      parameters:
-        - $ref: '#/components/parameters/businessIdHeader'
-        - $ref: '#/components/parameters/scrapOrderId'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                causeCode:
-                  type: string
-                  enum: [EXPIRED, OLD_STOCK, DAMAGED, QUALITY_FAIL]
-                  description: The cause of the loss, as the disposal dossier states it.
-                causeDetail:
-                  type: string
-                  maxLength: 500
-                  description: What exactly happened to the goods. Required for DAMAGED and QUALITY_FAIL.
-      responses:
-        '200':
-          description: Scrap order updated
-    
-    delete:
-      tags: [F08 Scrap Management]
-      summary: Delete scrap order
-      description: "Permission: inventory.scrap.create"
-      parameters:
-        - $ref: '#/components/parameters/businessIdHeader'
-        - $ref: '#/components/parameters/scrapOrderId'
-      responses:
-        '204':
-          description: Scrap order deleted
   
   /inventory/scrap-orders/{id}/approve:
     patch:
@@ -2122,7 +2085,7 @@ paths:
     patch:
       tags: [F08 Scrap Management]
       summary: Record the second counter's count
-      description: "Permission: inventory.scrap.create. Multipart/form-data upload. Only the second counter assigned to the order may send their own number, and only while it is PENDING. The number stays blind: it lands in scrap_order_counts, one row per counter, and neither counter sees the other's number. The creator's number stays on the order itself."
+      description: "Permission: inventory.scrap.create. Multipart/form-data upload. Only the second counter assigned to the order may send their own number, and only while it is PENDING. A counter may send only once: after that neither the number nor the evidence photos can change, and a second call is refused with 409 (the Owner can reassign the order to count again). The number stays blind: it lands in scrap_order_counts, one row per counter, and neither counter sees the other's number. The creator's number stays on the order itself."
       parameters:
         - $ref: '#/components/parameters/businessIdHeader'
         - $ref: '#/components/parameters/scrapOrderId'
@@ -2158,13 +2121,13 @@ paths:
         '403':
           description: The caller is not the order's second counter
         '409':
-          description: The order is not waiting for a count
+          description: The order is not waiting for a count, or this counter has already sent theirs
 
   /inventory/scrap-orders/{id}/second-counter:
     patch:
       tags: [F08 Scrap Management]
       summary: Assign the second counter
-      description: "Permission: inventory.scrap.assign. Staff holding the permission may assign like the Owner. The assignee must be an active staff member, different from the caller and from the creator, and the task waits for them to accept."
+      description: "Permission: inventory.scrap.assign. Only the Owner or the order's creator may assign. The assignee must be an active staff member, different from the caller and from the creator, and the task waits for them to accept; the assignee can only accept or decline and cannot reassign."
       parameters:
         - $ref: '#/components/parameters/businessIdHeader'
         - $ref: '#/components/parameters/scrapOrderId'
@@ -2186,7 +2149,7 @@ paths:
         '400':
           description: The assignee is missing, is the caller, or is the creator
         '409':
-          description: The order is not open for a second count
+          description: The order is not open for a second count, or both counters have already sent their numbers (the task can no longer be reassigned)
 
   /inventory/scrap-orders/{id}/second-counter/respond:
     patch:
@@ -2218,22 +2181,6 @@ paths:
           description: The caller is not the assigned second counter
         '409':
           description: The task was already answered or the order is closed
-
-  /inventory/scrap-orders/{id}/second-counter/volunteer:
-    post:
-      tags: [F08 Scrap Management]
-      summary: Volunteer to be the second counter
-      description: "Permission: inventory.scrap.create. An active staff member who is not the creator takes an open second count themselves; the task is accepted at once. Refused when someone else already holds it."
-      parameters:
-        - $ref: '#/components/parameters/businessIdHeader'
-        - $ref: '#/components/parameters/scrapOrderId'
-      responses:
-        '200':
-          description: Second count taken
-        '400':
-          description: The creator cannot count their own order
-        '409':
-          description: Someone else is already the second counter, or the order is closed
 
   /inventory/scrap-orders/{id}/cancel:
     patch:
@@ -2292,7 +2239,7 @@ paths:
                 witnessNames:
                   type: string
                   maxLength: 500
-                  description: The council members, separated by commas. At least two are needed.
+                  description: The council members, separated by commas. At least three are needed (the approving Owner as leader, the staff member who wrote the minutes, and the second counter as supervisor).
       responses:
         '200':
           description: Dossier recorded
@@ -2342,7 +2289,7 @@ paths:
     get:
       tags: [F08 Scrap Management]
       summary: Get scrap statistics
-      description: "Permission: inventory.lot.read"
+      description: "Permission: inventory.lot.read. Scoped like the order list: an employee only sees the figures of their own orders."
       parameters:
         - $ref: '#/components/parameters/businessIdHeader'
       responses:

@@ -842,40 +842,11 @@ export class InventoryController {
     }
   }
 
-  async updateScrapOrder(req: Request, res: Response) {
-    try {
-      const businessId = String(res.locals.businessId || "");
-      const result = await scrapService.updateScrapOrder(
-        businessId,
-        actorOf(res),
-        String(req.params.id),
-        req.body ?? {},
-      );
-      return res.json(result);
-    } catch (err: any) {
-      return fail(res, err);
-    }
-  }
-
-  async deleteScrapOrder(req: Request, res: Response) {
-    try {
-      const businessId = String(res.locals.businessId || "");
-      await scrapService.deleteScrapOrder(businessId, actorOf(res), String(req.params.id));
-      return res.status(204).send();
-    } catch (err: any) {
-      return fail(res, err);
-    }
-  }
-
-
   async recordScrapCount(req: Request, res: Response) {
     try { const businessId = String(res.locals.businessId || ""); return res.json(await scrapService.recordScrapCount(businessId, actorOf(res), String(req.params.id), req.body ?? {}, req.files as Express.Multer.File[] | undefined)); } catch (err: any) { return fail(res, err); }
   }
   async respondScrapSecondCounter(req: Request, res: Response) {
     try { const businessId = String(res.locals.businessId || ""); return res.json(await scrapService.respondScrapSecondCounter(businessId, actorOf(res), String(req.params.id), req.body ?? {})); } catch (err: any) { return fail(res, err); }
-  }
-  async volunteerScrapSecondCounter(req: Request, res: Response) {
-    try { const businessId = String(res.locals.businessId || ""); return res.json(await scrapService.volunteerScrapSecondCounter(businessId, actorOf(res), String(req.params.id))); } catch (err: any) { return fail(res, err); }
   }
   async assignScrapSecondCounter(req: Request, res: Response) {
     try { const businessId = String(res.locals.businessId || ""); return res.json(await scrapService.assignScrapSecondCounter(businessId, actorOf(res), String(req.params.id), req.body ?? {})); } catch (err: any) { return fail(res, err); }
@@ -929,7 +900,7 @@ export class InventoryController {
   async getScrapStatistics(_req: Request, res: Response) {
     try {
       const businessId = String(res.locals.businessId || "");
-      return res.json(await scrapService.getScrapStatistics(businessId));
+      return res.json(await scrapService.getScrapStatistics(businessId, actorOf(res)));
     } catch (err: any) {
       return fail(res, err);
     }

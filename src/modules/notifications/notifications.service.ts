@@ -20,7 +20,7 @@ export async function activeNotifications(scope: NotificationScope, now = new Da
     timeZone: "Asia/Ho_Chi_Minh", year: "numeric", month: "2-digit", day: "2-digit",
   }).format(now) + "T00:00:00Z");
   const cutoff = new Date(today.getTime() + 60 * 86400000);
-  const [lots, scraps, tasks, scrapTasks] = await Promise.all([
+  const [lots, scraps, tasks, scrapTasks, secondCounterOrders] = await Promise.all([
     can("inventory.read") && can("inventory.lot.read") ? prisma.productLotItem.findMany({
       where: { businessId, status: { in: ["HEALTHY", "WARNING", "UNUSABLE"] },
         expirationDate: { lte: cutoff }, inventoryBalances: { some: { businessId, quantityOnHand: { gt: 0 } } } },
@@ -43,6 +43,11 @@ export async function activeNotifications(scope: NotificationScope, now = new Da
         lot: { select: { lotNumber: true } },
         variant: { select: { sku: true, template: { select: { name: true } } } },
       },
+    }) : [],
+    // F08: the second counter was handed an order, so it waits for their answer.
+    can("inventory.read") && can("inventory.lot.read") ? prisma.scrapOrder.findMany({
+      where: { businessId, secondCounterUserId: userId, secondCounterStatus: "PENDING", status: "PENDING" },
+      select: { id: true, scrapCode: true, scrapQty: true, createdAt: true },
     }) : [],
   ]);
   const notifications: Notification[] = [];
@@ -98,6 +103,13 @@ export async function activeNotifications(scope: NotificationScope, now = new Da
     message: `${task.variant.template?.name ?? task.variant.sku} (${task.variant.sku}), lô ${task.lot.lotNumber} đang chờ bạn lập phiếu hủy.`,
     href: "/inventory/lots",
     occurredAt: (task.scrapAssignedAt ?? new Date(0)).toISOString(),
+  });
+  for (const order of secondCounterOrders) notifications.push({
+    id: `scrap-second-counter:${order.id}`, type: "SCRAP_ASSIGNED",
+    title: "Bạn được giao kiểm kê thứ hai",
+    message: `${order.scrapCode}: ${order.scrapQty} đơn vị đang chờ bạn nhận việc hoặc từ chối.`,
+    href: `/inventory/scrap/${order.id}`,
+    occurredAt: (order.createdAt ?? new Date(0)).toISOString(),
   });
   return notifications.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt) || a.id.localeCompare(b.id));
 }

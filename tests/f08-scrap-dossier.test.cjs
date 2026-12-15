@@ -171,22 +171,23 @@ test("the dossier accepts only the known cause codes and disposal methods", asyn
     causeCode: "EXPIRED",
     disposalMethod: "INCINERATION",
     disposalLocation: "Khu xử lý Quận 1",
-    witnessNames: "Nguyễn Văn A, Trần Thị B",
+    witnessNames: "Nguyễn Văn A, Trần Thị B, Lê Văn D",
   });
 
   const data = call("orderUpdate")[1].data;
   assert.equal(data.causeCode, "EXPIRED");
   assert.equal(data.disposalMethod, "INCINERATION");
   assert.equal(data.disposalLocation, "Khu xử lý Quận 1");
-  assert.equal(data.witnessNames, "Nguyễn Văn A, Trần Thị B");
+  assert.equal(data.witnessNames, "Nguyễn Văn A, Trần Thị B, Lê Văn D");
 });
 
-test("the council needs at least two witnesses", async () => {
+test("the council needs at least three witnesses", async () => {
   await rejects(() => service.recordDisposalDossier(BUSINESS, staffActor, ORDER, { witnessNames: "Nguyễn Văn A" }), 400);
+  await rejects(() => service.recordDisposalDossier(BUSINESS, staffActor, ORDER, { witnessNames: "A, B" }), 400);
   await rejects(() => service.recordDisposalDossier(BUSINESS, staffActor, ORDER, { witnessNames: "  ,  , " }), 400);
 
-  await service.recordDisposalDossier(BUSINESS, staffActor, ORDER, { witnessNames: "A, B" });
-  assert.equal(call("orderUpdate")[1].data.witnessNames, "A, B");
+  await service.recordDisposalDossier(BUSINESS, staffActor, ORDER, { witnessNames: "A, B, C" });
+  assert.equal(call("orderUpdate")[1].data.witnessNames, "A, B, C");
 });
 
 test("the disposal methods of Thông tư 173/2013 are accepted, and only a pending order can still be completed", async () => {
@@ -261,7 +262,7 @@ test("the dossier report carries the six steps and the bảng kê", async () => 
   state.order.causeCode = "EXPIRED";
   state.order.disposalMethod = "INCINERATION";
   state.order.disposalLocation = "Khu xử lý Quận 1";
-  state.order.witnessNames = "Nguyễn Văn A, Trần Thị B";
+  state.order.witnessNames = "Nguyễn Văn A, Trần Thị B, Lê Văn D";
   state.order.disposalDate = new Date("2026-11-22T10:30:00Z");
   state.ledger = [
     {
@@ -291,10 +292,11 @@ test("the dossier report carries the six steps and the bảng kê", async () => 
   assert.equal(report.businessName, "Công ty ABC");
   assert.equal(report.step1_council.leader, "Lê Thị C");
   assert.equal(report.step1_council.accountant, "Trần Thị B");
+  assert.equal(report.step1_council.supervisor, "Lê Văn D");
   assert.equal(report.step2_inspection.lotNumber, "LOT-2026-01");
   assert.equal(report.step2_inspection.quantity, 3);
   assert.equal(report.step3_decision.causeCode, "EXPIRED");
-  assert.deepEqual(report.step3_decision.witnesses, ["Nguyễn Văn A", "Trần Thị B"]);
+  assert.deepEqual(report.step3_decision.witnesses, ["Nguyễn Văn A", "Trần Thị B", "Lê Văn D"]);
   assert.equal(report.step5_disposal.actualDate, "2026-11-22T10:30:00.000Z");
 
   const bangKe = report.step6_archive_bangke.bangKeXuatNhapTon;

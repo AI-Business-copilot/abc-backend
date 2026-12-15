@@ -671,6 +671,10 @@ export class ScrapService {
     const skip = filters?.skip || 0;
 
     const where: Prisma.ScrapOrderWhereInput = { businessId };
+    // An employee only sees the orders they wrote or were assigned to count: the Owner sees all.
+    if (viewer && viewer.role !== "OWNER") {
+      where.OR = [{ createdBy: viewer.userId }, { secondCounterUserId: viewer.userId }];
+    }
     if (filters?.status) where.status = filters.status;
     if (filters?.scrapSource) where.scrapSource = filters.scrapSource;
     if (filters?.startDate || filters?.endDate) {
@@ -756,6 +760,13 @@ export class ScrapService {
       if (locked.status !== "PENDING") throw new HttpError(409, `Phiếu hủy đang ${scrapStatusLabel(locked.status)} không thể đếm lại.`);
       if (locked.second_counter_user_id !== actor.userId) throw new HttpError(403, "Chỉ người kiểm kê thứ hai được gửi số đếm cho phiếu này.");
       if (locked.second_counter_status !== "ACCEPTED") throw new HttpError(409, "Người kiểm kê thứ hai chưa nhận việc nên chưa đếm được.");
+      // The count is final once sent: a counter cannot change the number or add more photos.
+      // Only the Owner can reassign the order, and reassigning clears the count.
+      const existingCount = await tx.scrapOrderCount.findUnique({
+        where: { orderId_counterUserId: { orderId: scrapOrderId, counterUserId: actor.userId } },
+        select: { submittedAt: true },
+      });
+      if (existingCount?.submittedAt) throw new HttpError(409, "Bạn đã gửi số đếm rồi; không thể đếm lại hay gửi thêm ảnh. Liên hệ chủ cửa hàng nếu cần đếm lại.");
       const order = await tx.scrapOrder.findFirstOrThrow({ where: { id: scrapOrderId, businessId }, select: { scrapScope: true, variantId: true, lotItemId: true } });
       {
         const { balance } = await this.availableFor(tx, businessId, order.variantId, order.lotItemId);
@@ -768,10 +779,8 @@ export class ScrapService {
           : balance.damagedQuantity + balance.quantityOnHand + balance.heldQuantity;
         if (countedQty + countedDamagedQty > pool) throw new HttpError(409, `Số đếm vượt quá số lượng hàng hiện có của phiếu hủy (${pool}).`);
       }
-      await tx.scrapOrderCount.upsert({
-        where: { orderId_counterUserId: { orderId: scrapOrderId, counterUserId: actor.userId } },
-        create: { orderId: scrapOrderId, counterUserId: actor.userId, countedQty, countedDamagedQty, note, submittedAt: new Date() },
-        update: { countedQty, countedDamagedQty, note, submittedAt: new Date() },
+      await tx.scrapOrderCount.create({
+        data: { orderId: scrapOrderId, counterUserId: actor.userId, countedQty, countedDamagedQty, note, submittedAt: new Date() },
       });
       await tx.scrapOrderImage.createMany({
         data: storedImages.map((image) => ({
@@ -815,22 +824,9 @@ export class ScrapService {
     });
   }
 
-  async volunteerScrapSecondCounter(businessId: string, actor: ScrapActor, scrapOrderId: string) {
-    assertStaff(actor); assertUuid(scrapOrderId, "Scrap order");
-    await assertActiveStaff(prisma, businessId, [actor.userId]);
-    return prisma.$transaction(async (tx) => {
-      const locked = await lockScrapOrder(tx, businessId, scrapOrderId);
-      if (locked.status !== "PENDING") throw new HttpError(409, `Phiếu hủy đang ${scrapStatusLabel(locked.status)} không thể nhận đếm.`);
-      if (locked.second_counter_user_id) throw new HttpError(409, "Phiếu này đã có người kiểm kê thứ hai.");
-      if (locked.created_by === actor.userId) throw new HttpError(400, "Người lập phiếu không thể tự nhận đếm thứ hai.");
-      const updated = await tx.scrapOrder.update({ where: { id: scrapOrderId }, data: { secondCounterUserId: actor.userId, secondCounterStatus: "ACCEPTED", secondCounterNote: null }, include: orderInclude });
-      return shapeScrapCounts(updated as any, actor.userId, false);
-    });
-  }
-
   async assignScrapSecondCounter(businessId: string, actor: ScrapActor, scrapOrderId: string, body: { secondCounterUserId?: unknown }) {
-    // Gán người đếm thứ hai theo quyền inventory.scrap.assign ở route: staff được cấp
-    // quyền này gán được như Owner. Owner vẫn gán được qua permission của role OWNER.
+    // Chỉ chủ cửa hàng hoặc người lập phiếu được giao việc đếm thứ hai; kiểm tra lại trong
+    // transaction vì người lập phiếu nằm trên phiếu, không trên actor.
     if (actor.role !== "OWNER") assertStaff(actor);
     assertUuid(scrapOrderId, "Scrap order");
     const secondId = typeof body.secondCounterUserId === "string" ? body.secondCounterUserId.trim() : "";
@@ -841,100 +837,23 @@ export class ScrapService {
     return prisma.$transaction(async (tx) => {
       const locked = await lockScrapOrder(tx, businessId, scrapOrderId);
       if (locked.status !== "PENDING") throw new HttpError(409, `Phiếu hủy đang ${scrapStatusLabel(locked.status)} không thể gán người đếm.`);
+      // Only the Owner and the order's creator hand out the second count. The assignee is the
+      // second approval: they can accept or decline, never pass the task on.
+      if (actor.role !== "OWNER" && locked.created_by !== actor.userId) {
+        throw new HttpError(403, "Chỉ chủ cửa hàng hoặc người lập phiếu được giao việc đếm thứ hai.");
+      }
       if (locked.created_by === secondId) throw new HttpError(400, "Người kiểm kê thứ hai phải khác người lập phiếu.");
+      // Once the second counter has sent their number both counts are in, so the task cannot be
+      // handed out again (that would wipe a submitted count).
+      const submitted = await tx.scrapOrderCount.findFirst({
+        where: { orderId: scrapOrderId, submittedAt: { not: null } },
+        select: { id: true },
+      });
+      if (submitted) throw new HttpError(409, "Hai người đã đếm xong; không thể giao lại việc đếm. Hãy duyệt, từ chối hoặc hủy phiếu.");
       await tx.scrapOrderCount.deleteMany({ where: { orderId: scrapOrderId } });
       const updated = await tx.scrapOrder.update({ where: { id: scrapOrderId }, data: { secondCounterUserId: secondId, secondCounterStatus: "PENDING", secondCounterNote: null }, include: orderInclude });
       return shapeScrapCounts(updated as any, actor.userId, actor.role === "OWNER");
     });
-  }
-
-  /** Only the STAFF member who created the order, and only while it is PENDING. */
-  async updateScrapOrder(
-    businessId: string,
-    actor: ScrapActor,
-    scrapOrderId: string,
-    data: { scrapQty?: unknown; causeCode?: unknown; causeDetail?: unknown },
-  ) {
-    assertStaff(actor);
-    assertUuid(scrapOrderId, "Scrap order");
-
-    // The quantity is fixed when the order is written and cannot be changed afterward: an expired
-    // lot is always scrapped whole, and a partial order covers the broken units it names.
-    if (data.scrapQty !== undefined && data.scrapQty !== null) {
-      throw new HttpError(400, "Số lượng hủy không còn sửa được: số lượng được ghi khi lập phiếu.");
-    }
-
-    const update: Prisma.ScrapOrderUpdateInput = {};
-    if (data.causeCode !== undefined) {
-      const causeCode = parseCauseCode(data.causeCode);
-      update.causeCode = causeCode;
-      // The reason follows the cause, so the two can never disagree.
-      update.scrapReason = reasonFromCauseCode(causeCode);
-      // A cause that means physical damage needs its detail, so a new cause may need a new detail.
-      if (DAMAGE_CAUSE_CODES.includes(causeCode)) {
-        const detail = parseCauseDetail(data.causeDetail, causeCode);
-        update.causeDetail = detail;
-      } else {
-        // The detail only belongs to the causes that mean physical damage, so a cause that does
-        // not take one drops the detail the order carried.
-        update.causeDetail = null;
-      }
-    } else if (data.causeDetail !== undefined) {
-      update.causeDetail = typeof data.causeDetail === "string" && data.causeDetail.trim() ? data.causeDetail.trim() : null;
-    }
-    if (Object.keys(update).length === 0) {
-      throw new HttpError(400, "Gửi causeCode để cập nhật phiếu hủy.");
-    }
-
-    return prisma.$transaction(async (tx) => {
-      const locked = await lockScrapOrder(tx, businessId, scrapOrderId);
-      if (locked.created_by !== actor.userId) {
-        throw new HttpError(403, "Only the staff member who created this scrap order can change it.");
-      }
-      if (locked.status !== "PENDING") {
-        throw new HttpError(409, `Phiếu hủy đang ${scrapStatusLabel(locked.status)} không thể được sửa.`);
-      }
-
-      const updated = await tx.scrapOrder.update({ where: { id: scrapOrderId }, data: update, include: orderInclude });
-      return formatScrapOrder(updated);
-    });
-  }
-
-  /** Only the creating STAFF member, only while PENDING. Removes the order, its photo rows and the stored files. */
-  async deleteScrapOrder(businessId: string, actor: ScrapActor, scrapOrderId: string): Promise<void> {
-    assertStaff(actor);
-    assertUuid(scrapOrderId, "Scrap order");
-
-    const paths = await prisma.$transaction(async (tx) => {
-      const locked = await lockScrapOrder(tx, businessId, scrapOrderId);
-      if (locked.created_by !== actor.userId) {
-        throw new HttpError(403, "Only the staff member who created this scrap order can delete it.");
-      }
-      if (locked.status !== "PENDING") {
-        throw new HttpError(409, `Phiếu hủy đang ${scrapStatusLabel(locked.status)} không thể bị xoá.`);
-      }
-
-      // The goods that were pulled off the shelf because they are old go back on the shelf: the
-      // order is gone, so the loss never happened.
-      const order = await tx.scrapOrder.findFirstOrThrow({
-        where: { id: scrapOrderId, businessId },
-        select: { id: true, variantId: true, lotItemId: true, scrapQty: true, unitCost: true, scrapScope: true },
-      });
-      if (order.scrapScope === "SELLABLE_UNITS" || order.scrapScope === "DEFECTIVE_UNITS") {
-        await this.returnHeldUnits(tx, businessId, order, actor);
-      }
-
-      // Includes soft-deleted photos: once the order is gone nothing refers to their files.
-      const images = await tx.scrapOrderImage.findMany({
-        where: { businessId, scrapOrderId },
-        select: { storagePath: true },
-      });
-      await tx.scrapOrder.delete({ where: { id: scrapOrderId } });
-      return images.map((image) => image.storagePath);
-    });
-
-    // After commit and best effort: a storage hiccup must not undo the delete.
-    await deleteObjects(paths);
   }
 
   /**
@@ -1264,16 +1183,16 @@ export class ScrapService {
         }
       }
 
-      // The disposal council is the approver (who leads it) and the staff member who wrote the
-      // minutes. Both names are needed, because the dossier asks for at least two council members.
+      // The disposal council is the approver (who leads it), the staff member who wrote the
+      // minutes and the second counter who counted the order independently. All three names are
+      // needed, because the dossier asks for at least three council members.
       const councilUsers = await tx.user.findMany({
-        where: { id: { in: [actor.userId, order.createdBy] } },
+        where: { id: { in: [actor.userId, order.createdBy, order.secondCounterUserId].filter((id): id is string => Boolean(id)) } },
         select: { id: true, fullName: true },
       });
-      const approverName = councilUsers.find((member) => member.id === actor.userId)?.fullName.trim() ?? "";
-      const creatorName = councilUsers.find((member) => member.id === order.createdBy)?.fullName.trim() ?? "";
-      // The approver leads the council, so their name comes first.
-      const councilNames = [approverName, creatorName].filter(Boolean);
+      const councilName = (id: string | null) => councilUsers.find((member) => member.id === id)?.fullName.trim() ?? "";
+      // The approver leads the council, so their name comes first, then the creator and the supervisor.
+      const councilNames = [...new Set([councilName(actor.userId), councilName(order.createdBy), councilName(order.secondCounterUserId)].filter(Boolean))];
       if (councilNames.length < MIN_DISPOSAL_WITNESSES) {
         throw new HttpError(409, "Không tìm đủ thành viên hội đồng tiêu hủy để lập biên bản.");
       }
@@ -1482,12 +1401,17 @@ export class ScrapService {
     });
   }
 
-  async getScrapStatistics(businessId: string) {
+  async getScrapStatistics(businessId: string, viewer?: ScrapActor | null) {
+    // The KPI cards follow the same rule as the list: an employee only counts their own orders.
+    const scope: Prisma.ScrapOrderWhereInput = { businessId };
+    if (viewer && viewer.role !== "OWNER") {
+      scope.OR = [{ createdBy: viewer.userId }, { secondCounterUserId: viewer.userId }];
+    }
     const [byStatus, bySource, loss] = await Promise.all([
-      prisma.scrapOrder.groupBy({ by: ["status"], where: { businessId }, _count: { _all: true } }),
-      prisma.scrapOrder.groupBy({ by: ["scrapSource"], where: { businessId }, _count: { _all: true } }),
+      prisma.scrapOrder.groupBy({ by: ["status"], where: scope, _count: { _all: true } }),
+      prisma.scrapOrder.groupBy({ by: ["scrapSource"], where: scope, _count: { _all: true } }),
       prisma.scrapOrder.aggregate({
-        where: { businessId, status: "COMPLETED" },
+        where: { ...scope, status: "COMPLETED" },
         _sum: { totalLossValue: true },
       }),
     ]);
@@ -1722,6 +1646,7 @@ export class ScrapService {
       step1_council: {
         leader: order.approvedByUser?.fullName ?? order.createdByUser?.fullName ?? "",
         accountant: witnesses[1] ?? null,
+        supervisor: witnesses[2] ?? null,
         createdDate: order.createdAt ? order.createdAt.toISOString() : null,
       },
       step2_inspection: {
