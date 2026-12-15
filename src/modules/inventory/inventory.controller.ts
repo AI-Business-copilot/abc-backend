@@ -610,9 +610,6 @@ export class InventoryController {
   async getExpiringLots(req: Request, res: Response) {
     try {
       const businessId = String(res.locals.businessId || "");
-      // `scope=all` asks for every lot of the shop, including the ones another employee has
-      // taken. The alerts screen uses it, because it is a heads-up list and not a work queue.
-      const scopeAll = String(req.query.scope || "") === "all";
       const focus = String(req.query.focus || "");
       const result = await lotService.getExpiringLots(businessId, {
         status: (String(req.query.status || "").toUpperCase() as any) || undefined,
@@ -623,8 +620,6 @@ export class InventoryController {
         focusLotItemId: UUID_PATTERN.test(focus) ? focus : undefined,
         skip: Math.max(0, Number(req.query.skip) || 0),
         take: Math.min(100, Math.max(1, Number(req.query.take) || 20)),
-        // Without an actor the list is not narrowed down.
-        actor: scopeAll ? undefined : actorOf(res),
       });
       return res.json(result);
     } catch (err: any) {
@@ -842,40 +837,11 @@ export class InventoryController {
     }
   }
 
-  async updateScrapOrder(req: Request, res: Response) {
-    try {
-      const businessId = String(res.locals.businessId || "");
-      const result = await scrapService.updateScrapOrder(
-        businessId,
-        actorOf(res),
-        String(req.params.id),
-        req.body ?? {},
-      );
-      return res.json(result);
-    } catch (err: any) {
-      return fail(res, err);
-    }
-  }
-
-  async deleteScrapOrder(req: Request, res: Response) {
-    try {
-      const businessId = String(res.locals.businessId || "");
-      await scrapService.deleteScrapOrder(businessId, actorOf(res), String(req.params.id));
-      return res.status(204).send();
-    } catch (err: any) {
-      return fail(res, err);
-    }
-  }
-
-
   async recordScrapCount(req: Request, res: Response) {
     try { const businessId = String(res.locals.businessId || ""); return res.json(await scrapService.recordScrapCount(businessId, actorOf(res), String(req.params.id), req.body ?? {}, req.files as Express.Multer.File[] | undefined)); } catch (err: any) { return fail(res, err); }
   }
   async respondScrapSecondCounter(req: Request, res: Response) {
     try { const businessId = String(res.locals.businessId || ""); return res.json(await scrapService.respondScrapSecondCounter(businessId, actorOf(res), String(req.params.id), req.body ?? {})); } catch (err: any) { return fail(res, err); }
-  }
-  async volunteerScrapSecondCounter(req: Request, res: Response) {
-    try { const businessId = String(res.locals.businessId || ""); return res.json(await scrapService.volunteerScrapSecondCounter(businessId, actorOf(res), String(req.params.id))); } catch (err: any) { return fail(res, err); }
   }
   async assignScrapSecondCounter(req: Request, res: Response) {
     try { const businessId = String(res.locals.businessId || ""); return res.json(await scrapService.assignScrapSecondCounter(businessId, actorOf(res), String(req.params.id), req.body ?? {})); } catch (err: any) { return fail(res, err); }
@@ -929,7 +895,7 @@ export class InventoryController {
   async getScrapStatistics(_req: Request, res: Response) {
     try {
       const businessId = String(res.locals.businessId || "");
-      return res.json(await scrapService.getScrapStatistics(businessId));
+      return res.json(await scrapService.getScrapStatistics(businessId, actorOf(res)));
     } catch (err: any) {
       return fail(res, err);
     }

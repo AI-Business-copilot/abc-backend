@@ -24,7 +24,6 @@ const secondCount = () => [{ countedQty: 3, countedDamagedQty: 0, submittedAt: n
 const dossier = {
   causeCode: "EXPIRED",
   disposalMethod: "INCINERATION",
-  disposalLocation: "Khu xử lý Quận 1",
 };
 const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
 const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01]);
@@ -86,6 +85,8 @@ const resetState = () => {
     lotStock: { _sum: { quantityOnHand: 0, damagedQuantity: 0 } },
     lastScrapCode: null,
     pendingCount: 0,
+    // The caller's own count row, if they already sent one. Null while they have not.
+    myCountRow: null,
     createdOrder: {
       id: ORDER,
       scrapCode: "SCRAP-2026-00001",
@@ -181,9 +182,17 @@ const db = {
       calls.push(["countDeleteMany", args]);
       return { count: 0 };
     },
-    upsert: async (args) => {
-      calls.push(["countUpsert", args]);
+    create: async (args) => {
+      calls.push(["countCreate", args]);
       return {};
+    },
+    findUnique: async (args) => {
+      calls.push(["countFindUnique", args]);
+      return state.myCountRow ?? null;
+    },
+    findFirst: async (args) => {
+      calls.push(["countFindFirst", args]);
+      return (state.counts ?? []).find((row) => row.submittedAt) ?? null;
     },
     findMany: async (args) => {
       calls.push(["countFindMany", args]);
@@ -587,11 +596,11 @@ test("rejection records a known reason code and only accepts a pending order", a
   assert.equal(data.rejectionNote, "Ảnh mờ");
 });
 
-test("the quantity of a pending order can no longer be changed", async () => {
-  await rejects(() => service.updateScrapOrder(BUSINESS, staffActor, ORDER, { scrapQty: 5 }), 400);
-  await rejects(() => service.updateScrapOrder(BUSINESS, ownerActor, ORDER, { scrapQty: 5 }), 403);
-  await rejects(() => service.updateScrapOrder(BUSINESS, staffActor, ORDER, {}), 400);
-  assert.equal(calls.some(([key]) => key === "orderUpdate"), false, "no order is changed");
+test("a scrap order is never edited or deleted once created", async () => {
+  // The order is a snapshot of what was found on the shelf, so no endpoint changes or removes it
+  // after creation; only the Owner's approve/reject/cancel move it on.
+  assert.equal(typeof service.updateScrapOrder, "undefined");
+  assert.equal(typeof service.deleteScrapOrder, "undefined");
 });
 
 test("scrap statistics count only approved orders as a loss", async () => {
@@ -768,22 +777,28 @@ const ASSIGNER = "88888888-8888-4888-8888-888888888888";
 const secondActor = { userId: SECOND, role: "STAFF" };
 const assignerActor = { userId: ASSIGNER, role: "STAFF" };
 
-test("staff with assign rights can hand the second count to a colleague, who must accept", async () => {
-  state.locked = { id: ORDER, status: "PENDING", created_by: STAFF };
+test("the order's creator or the Owner can hand the second count to a colleague, who must accept", async () => {
+  // The creator of the order is the one assigning here.
+  state.locked = { id: ORDER, status: "PENDING", created_by: ASSIGNER };
 
-  // Staff cannot assign themselves; the volunteer button is the way to take the job.
+  // Staff cannot assign themselves; someone else must hand them the job.
   await rejects(() => service.assignScrapSecondCounter(BUSINESS, assignerActor, ORDER, { secondCounterUserId: ASSIGNER }), 400);
 
-  // The assignee cannot be the creator.
-  await rejects(() => service.assignScrapSecondCounter(BUSINESS, assignerActor, ORDER, { secondCounterUserId: STAFF }), 400);
+  // The assignee cannot be the creator, even when the Owner assigns.
+  await rejects(() => service.assignScrapSecondCounter(BUSINESS, ownerActor, ORDER, { secondCounterUserId: ASSIGNER }), 400);
 
   await service.assignScrapSecondCounter(BUSINESS, assignerActor, ORDER, { secondCounterUserId: SECOND });
   const assigned = call("orderUpdate")[1].data;
   assert.equal(assigned.secondCounterUserId, SECOND);
   assert.equal(assigned.secondCounterStatus, "PENDING", "assignment waits for the colleague to agree");
 
+  // A staff member who is neither the Owner nor the creator cannot assign - including the
+  // assigned second counter, who can only accept or decline.
+  state.locked = { ...state.locked, created_by: STAFF, second_counter_user_id: SECOND, second_counter_status: "PENDING" };
+  await rejects(() => service.assignScrapSecondCounter(BUSINESS, assignerActor, ORDER, { secondCounterUserId: STAFF }), 403);
+  await rejects(() => service.assignScrapSecondCounter(BUSINESS, secondActor, ORDER, { secondCounterUserId: STAFF }), 403);
+
   // A different staff member cannot answer for the assignee.
-  state.locked = { ...state.locked, second_counter_user_id: SECOND, second_counter_status: "PENDING" };
   await rejects(() => service.respondScrapSecondCounter(BUSINESS, assignerActor, ORDER, { action: "accept" }), 403);
 
   // Declining without a reason is refused.
@@ -792,6 +807,33 @@ test("staff with assign rights can hand the second count to a colleague, who mus
   await service.respondScrapSecondCounter(BUSINESS, secondActor, ORDER, { action: "accept" });
   const accepted = calls.filter(([key]) => key === "orderUpdate").pop()[1].data;
   assert.equal(accepted.secondCounterStatus, "ACCEPTED");
+});
+
+test("once both counts are in, the second count cannot be handed out again", async () => {
+  state.locked = { id: ORDER, status: "PENDING", created_by: ASSIGNER };
+  state.counts = [{ countedQty: 2, countedDamagedQty: 0, submittedAt: new Date() }];
+  calls.length = 0;
+
+  await rejects(() => service.assignScrapSecondCounter(BUSINESS, ownerActor, ORDER, { secondCounterUserId: SECOND }), 409);
+
+  assert.equal(calls.some(([key]) => key === "countDeleteMany"), false, "the submitted count is never wiped");
+  assert.equal(calls.some(([key]) => key === "orderUpdate"), false, "nothing is reassigned");
+});
+
+test("the second counter sends their count once; a second send cannot add more photos", async () => {
+  state.locked = { id: ORDER, status: "PENDING", created_by: STAFF, second_counter_user_id: SECOND, second_counter_status: "ACCEPTED" };
+  state.myCountRow = null;
+
+  await service.recordScrapCount(BUSINESS, secondActor, ORDER, { countedQty: 3 }, [{ buffer: jpeg }]);
+  assert.equal(calls.some(([key]) => key === "countCreate"), true, "the count is written");
+
+  // Once submitted, the number and the evidence photos are final.
+  state.myCountRow = { submittedAt: new Date() };
+  calls.length = 0;
+  uploads.length = 0;
+  await rejects(() => service.recordScrapCount(BUSINESS, secondActor, ORDER, { countedQty: 2 }, [{ buffer: png }]), 409);
+  assert.equal(calls.some(([key]) => key === "countCreate"), false, "nothing is written");
+  assert.equal(uploads.length, 0, "the extra photo is not stored");
 });
 
 test("declining the second count clears the assignment and keeps the reason", async () => {
@@ -876,4 +918,40 @@ test("a smaller chosen count returns the excess held units to the shelf", async 
   assert.equal(updates[1].data.heldQuantity.decrement, 3, "only the chosen quantity is written off the held bucket");
   assert.equal(result.inventoryReduced, 3);
   assert.equal(call("orderUpdate")[1].data.totalLossValue.toFixed(2), "30.00");
+});
+
+test("the second counter counts blind: they never receive the creator's number or the agreement", async () => {
+  state.order = { ...state.order, createdBy: STAFF, secondCounterUserId: SECOND, scrapQty: 3 };
+  state.balance = { id: "balance-1", quantityOnHand: 10, damagedQuantity: 2, heldQuantity: 0 };
+  state.counts = [
+    { countedQty: 3, countedDamagedQty: 0, submittedAt: new Date(), counterUserId: STAFF },
+    { countedQty: 2, countedDamagedQty: 0, submittedAt: new Date(), counterUserId: SECOND },
+  ];
+
+  // The second counter only sees their own count, and neither the number nor the agreement.
+  const forSecond = await service.getScrapOrder(BUSINESS, ORDER, false, { userId: SECOND, role: "STAFF" });
+  assert.equal(forSecond.scrapQty, null);
+  assert.equal(forSecond.countAgreement, null);
+  assert.deepEqual(forSecond.counts.map((c) => c.countedQty), [2]);
+
+  // The creator keeps their own number but is not told whether the two counts agree.
+  const forCreator = await service.getScrapOrder(BUSINESS, ORDER, false, staffActor);
+  assert.equal(forCreator.scrapQty, 3);
+  assert.equal(forCreator.countAgreement, null);
+  assert.deepEqual(forCreator.counts.map((c) => c.countedQty), [3]);
+
+  // The Owner sees both counts and the agreement.
+  const forOwner = await service.getScrapOrder(BUSINESS, ORDER, true, ownerActor);
+  assert.equal(forOwner.scrapQty, 3);
+  assert.equal(forOwner.countAgreement, "CONFLICT");
+  assert.deepEqual(forOwner.counts.map((c) => c.countedQty), [3, 2]);
+
+  // The ceiling is everything the lot still holds (held + on shelf + broken), the same pool the
+  // count is checked against on the server, so the input never accepts a refused number.
+  const maxCountable = 10 + 0;
+  assert.equal(forOwner.maxCountable, maxCountable);
+  assert.equal(forSecond.maxCountable, maxCountable);
+  assert.equal(forCreator.maxCountable, maxCountable);
+  state.balance = { ...state.balance, quantityOnHand: 1, damagedQuantity: 0, heldQuantity: 5 };
+  assert.equal((await service.getScrapOrder(BUSINESS, ORDER, false, { userId: SECOND, role: "STAFF" })).maxCountable, 6);
 });

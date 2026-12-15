@@ -662,7 +662,7 @@ class DemoShop {
       } else if (event.kind === "SCRAP") {
         const staff = this.base.staff[event.staff];
         await retry(label, () => scrapService.createScrapOrder(this.businessId, { userId: staff.id, role: "STAFF" }, {
-          lotItemId: lot.lotItemId, causeCode: "EXPIRED", disposalMethod: "INCINERATION", disposalLocation: "Điểm thu gom chất thải của công ty môi trường đô thị",
+          lotItemId: lot.lotItemId, causeCode: "EXPIRED", disposalMethod: "INCINERATION",
         }, [{ buffer: PHOTO }]));
       } else {
         const order = await prisma.scrapOrder.findFirst({ where: { businessId: this.businessId, lotItemId: lot.lotItemId, status: "PENDING" } });

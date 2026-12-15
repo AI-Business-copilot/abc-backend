@@ -792,6 +792,9 @@ model InventoryBalance {
   quantityOnHand  Int       @default(0) @map("quantity_on_hand")
   /// SQL CHECK (damaged_quantity >= 0); can ap dung bang SQL rieng.
   damagedQuantity Int       @default(0) @map("damaged_quantity")
+  /// The part of damaged_quantity that an F07 stock audit counted as broken. F08 lowers it as
+  /// those units are settled, so the scrap dialog only pre-fills broken units that came from a count.
+  damagedFromAudit Int      @default(0) @map("damaged_from_audit")
   /// The units pulled off the shelf and waiting for a scrap decision (OLD_STOCK). They are not
   /// broken and not lost yet, but they are not sellable either: the quantity left the shelf when
   /// the order was raised and comes back when the order is rejected or cancelled.
@@ -1652,8 +1655,6 @@ model ScrapOrder {
   /// CHEMICAL and CONTRACTOR are kept for the orders that were written with them; the server refuses
   /// them on new requests.
   disposalMethod      String?   @map("disposal_method") @db.VarChar(100)
-  /// Where the goods were destroyed.
-  disposalLocation    String?   @map("disposal_location") @db.VarChar(255)
   /// The code of the label the staff scanned when the order was raised, like LI-2026-00001.
   /// Null for orders raised before this column existed, which are approved without a scan.
   scannedBarcode      String?   @map("scanned_barcode") @db.VarChar(100)

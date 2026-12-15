@@ -678,11 +678,11 @@ function readIdList(value: unknown): string[] {
 }
 
 /**
- * Scrap orders that still keep a lot out of an audit: one waiting for the Owner, and one the
- * Owner rejected. Both mean the lot's fate is still open. An approved (COMPLETED) or closed
- * (CANCELLED) order is settled, so its lot can be counted again.
+ * Scrap orders that still keep a lot out of an audit: only one waiting for the Owner. A
+ * rejected order counts as settled, the same as an approved (COMPLETED) or closed (CANCELLED)
+ * one, so its lot can be counted again.
  */
-const AUDIT_BLOCKING_SCRAP_STATUSES = ["PENDING", "REJECTED"] as const;
+const AUDIT_BLOCKING_SCRAP_STATUSES = ["PENDING"] as const;
 
 /**
  * A lot whose scrap decision is still open must not enter an audit: adding the row locks the
@@ -3125,9 +3125,12 @@ class AuditService {
             where: { id: balance.id },
             data: {
               quantityOnHand: item.countedQty,
-              // The count replaced the stock, so the broken goods replace the damaged bucket too.
-              // Adding to it would count the same broken goods twice.
-              damagedQuantity: item.countedDamagedQty,
+              // The broken goods found in this count add to the ones already recorded: the
+              // existing damaged units are still in the lot until F08 scraps them, and the
+              // count only reports the ones it found. The audit share is tracked apart, so F08
+              // knows which broken units came from a count.
+              damagedQuantity: { increment: item.countedDamagedQty },
+              damagedFromAudit: { increment: item.countedDamagedQty },
               updatedAt: new Date(),
             },
           });
@@ -3139,6 +3142,7 @@ class AuditService {
               lotItemId,
               quantityOnHand: item.countedQty,
               damagedQuantity: item.countedDamagedQty,
+              damagedFromAudit: item.countedDamagedQty,
             },
           });
         }

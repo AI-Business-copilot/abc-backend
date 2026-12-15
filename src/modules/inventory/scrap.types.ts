@@ -71,7 +71,7 @@ export function disposalMethodText(method: string | null | undefined): string {
 }
 
 /** The minimum number of witnesses the council must have. */
-export const MIN_DISPOSAL_WITNESSES = 2;
+export const MIN_DISPOSAL_WITNESSES = 3;
 
 /** One row of the bảng kê xuất nhập tồn that the tax dossier must carry. */
 export interface DossierLedgerLine {
@@ -91,6 +91,8 @@ export interface DisposalDossierReport {
   step1_council: {
     leader: string;
     accountant: string | null;
+    /** The second counter who independently counted the order. */
+    supervisor: string | null;
     createdDate: string | null;
   };
   step2_inspection: {
@@ -112,7 +114,6 @@ export interface DisposalDossierReport {
     /** The method of the order. It may be one the shop can no longer pick, if the order was
      * raised before that method was taken off the list. */
     disposalMethod: AnyDisposalMethod | null;
-    disposalLocation: string | null;
     approvedBy: string | null;
     approvedDate: string | null;
     witnesses: string[];

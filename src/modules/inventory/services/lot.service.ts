@@ -27,15 +27,6 @@ export interface LotItemShelfCell {
   shelf: { id: string; code: string; name: string | null };
 }
 
-/**
- * The employee asking for the lot list. The list is narrowed down to the lots this person may
- * still work on, so a lot that belongs to a colleague does not show up in their list.
- */
-export interface LotVisibilityActor {
-  userId: string;
-  role: string;
-}
-
 /** Raw row shape shared by every query that returns a lot item with its status inputs. */
 interface LotItemRow {
   id: string;
@@ -51,8 +42,8 @@ interface LotItemRow {
   lot: { id: string; lotNumber: string };
   variant: LotItemVariant;
   shelfCell: LotItemShelfCell | null;
-  inventoryBalances: Array<{ quantityOnHand: number; damagedQuantity: number; heldQuantity: number }>;
-  scrapOrders: Array<{ id: string; scrapCode: string; status: string; createdBy: string }>;
+  inventoryBalances: Array<{ quantityOnHand: number; damagedQuantity: number; heldQuantity: number; damagedFromAudit: number }>;
+  scrapOrders: Array<{ id: string; scrapCode: string; status: string; createdBy: string; secondCounterUserId: string | null }>;
   /** The employee the Owner handed the lot over to, when the lot carries a task. */
   scrapAssignedToUserId: string | null;
   scrapAssignedAt: Date | null;
@@ -82,6 +73,20 @@ export interface LotItemWithStatus {
   shelfCell: LotItemShelfCell | null;
   onHand: number;
   damaged: number;
+  /** The part of `damaged` that an F07 stock audit counted as broken. */
+  damagedFromAudit: number;
+  /**
+   * The broken units no approved scrap order covers yet, so they can still be scrapped. The
+   * units of an approved order that is not disposed of yet stay in the lot and are not offered
+   * again. Equal to `damaged` when nothing is pending.
+   */
+  damagedAvailable?: number;
+  /**
+   * The broken units an F07 stock audit counted and no approved scrap order covers yet. The
+   * scrap dialog pre-fills only these: broken units that came from F08 or a staff quarantine are
+   * not offered by default.
+   */
+  damagedFromAuditAvailable?: number;
   /**
    * The units of the lot that are waiting for a scrap decision: they left the shelf when the
    * order was raised and come back when it is rejected or cancelled.
@@ -96,7 +101,7 @@ export interface LotItemWithStatus {
    * The scrap order already raised for this lot item, in any status. It is the audit trail and
    * the link the staff need, so it always points at the newest order.
    */
-  scrapOrder: { id: string; scrapCode: string; status: string; createdBy: string } | null;
+  scrapOrder: { id: string; scrapCode: string; status: string; createdBy: string; secondCounterUserId: string | null } | null;
   /**
    * True when the newest scrap order still blocks a new one. Only a PENDING order does: a
    * rejected or cancelled order is settled, so any staff member can file a fresh order.
@@ -274,6 +279,8 @@ export class LotService {
       shelfCell: item.shelfCell,
       onHand: item.inventoryBalances.reduce((sum, balance) => sum + balance.quantityOnHand, 0),
       damaged: item.inventoryBalances.reduce((sum, balance) => sum + balance.damagedQuantity, 0),
+      // The share of the broken units that an F07 count found, so F08 knows what to offer.
+      damagedFromAudit: item.inventoryBalances.reduce((sum, balance) => sum + (balance.damagedFromAudit ?? 0), 0),
       // The units waiting for a scrap decision: they are off the shelf but not lost yet.
       held: item.inventoryBalances.reduce((sum, balance) => sum + balance.heldQuantity, 0),
       // The broken units of the lot: the damaged bucket holds them, and the marker of the units
@@ -300,6 +307,25 @@ export class LotService {
     };
   }
 
+  /**
+   * How many broken units each lot item already has in an approved scrap order that is not
+   * disposed of yet. Those units are still in the damaged bucket, but they are spoken for.
+   */
+  private async sumPendingDamaged(businessId: string, lotItemIds: string[]) {
+    const ids = lotItemIds.filter(Boolean);
+    const sums = new Map<string, number>();
+    if (ids.length === 0) return sums;
+    const rows = await prisma.scrapOrder.groupBy({
+      by: ["lotItemId"],
+      where: { businessId, lotItemId: { in: ids }, scrapScope: "DEFECTIVE_UNITS", status: "COMPLETED", disposalDate: null },
+      _sum: { approvedQty: true },
+    });
+    for (const row of rows) {
+      if (row.lotItemId) sums.set(row.lotItemId, row._sum.approvedQty ?? 0);
+    }
+    return sums;
+  }
+
   private itemSelect() {
     return {
       id: true,
@@ -324,12 +350,12 @@ export class LotService {
           shelf: { select: { id: true, code: true, name: true } },
         },
       },
-      inventoryBalances: { select: { quantityOnHand: true, damagedQuantity: true, heldQuantity: true } },
+      inventoryBalances: { select: { quantityOnHand: true, damagedQuantity: true, heldQuantity: true, damagedFromAudit: true } },
       // The newest scrap order of the lot, in any status: it is the audit trail, and only a
       // PENDING one blocks a new order. `createdBy` tells who filed it, so the list can hide
       // the lots that are waiting on somebody else.
       scrapOrders: {
-        select: { id: true, scrapCode: true, status: true, createdBy: true },
+        select: { id: true, scrapCode: true, status: true, createdBy: true, secondCounterUserId: true },
         orderBy: { createdAt: "desc" },
         take: 1,
       },
@@ -505,6 +531,15 @@ export class LotService {
     });
 
     const allItems = rows.map((item) => this.toItemView(item));
+    // The broken units of an approved order that is not disposed of yet stay in the lot until
+    // F08 destroys them: they are not offered for a second scrap order.
+    const pendingDamaged = await this.sumPendingDamaged(businessId, allItems.map((item) => item.id));
+    for (const item of allItems) {
+      item.damagedAvailable = Math.max(0, item.damaged - (pendingDamaged.get(item.id) ?? 0));
+      // The audit share is capped by what is still available: an approved order may already cover
+      // some of those units, and they must not be offered twice.
+      item.damagedFromAuditAvailable = Math.min(item.damagedFromAudit, item.damagedAvailable);
+    }
     const matching = allItems.filter((item) => (wanted as string[]).includes(item.effectiveStatus));
 
     // The per-status counts cover every item, so they stay the same whichever tab is selected.
@@ -525,32 +560,6 @@ export class LotService {
   }
 
   /**
-   * The lots one employee may still work on.
-   *
-   * A lot that was handed to somebody else, or that is waiting for the decision of another
-   * employee, is not that employee's business: it is hidden from the list so nobody starts a
-   * second order for the same goods. The employee the lot was handed to, and the employee who
-   * filed the pending order, keep seeing it. The Owner sees everything, because he hands the
-   * lots over and settles the orders.
-   *
-   * The per-status counts are counted before this filter, so the numbers on the screen stay the
-   * real totals of the shop.
-   */
-  private filterVisibleLots(items: LotItemWithStatus[], actor?: LotVisibilityActor): LotItemWithStatus[] {
-    // The Owner works on the whole shop, and a caller without an actor asks for everything.
-    if (!actor || actor.role === "OWNER") return items;
-
-    return items.filter((item) => {
-      // The task on the lot: it belongs to the employee it was given to.
-      if (item.scrapTask && item.scrapTask.assignedToUserId !== actor.userId) return false;
-      // An order waiting for the Owner: it belongs to the employee who filed it.
-      const order = item.scrapOrder;
-      if (order && order.status === "PENDING" && order.createdBy !== actor.userId) return false;
-      return true;
-    });
-  }
-
-  /**
    * Get lot items by status for expiry monitoring
    * Filters by calculated or database status.
    * Pass groupBy "lot" to page over batches instead of items: one row per lot number, each holding its variants.
@@ -565,11 +574,6 @@ export class LotService {
       take?: number;
       /** Only the lots that sit on this shelf position. */
       shelfCellId?: string;
-      /**
-       * The employee asking for the list. The list is narrowed down to the lots this person may
-       * still work on. Without it, every lot is returned.
-       */
-      actor?: LotVisibilityActor;
       /**
        * Open the list on this lot item. With groupBy "product" the status is taken from the lot
        * itself, whatever status was asked for, and the page is the one that holds its product.
@@ -613,8 +617,9 @@ export class LotService {
     }
 
     // The counts are counted over every lot of the shop, so the numbers on the screen stay the
-    // real totals. Only the list is narrowed down to the lots this person may still work on.
-    const visible = this.filterVisibleLots(matching, filters?.actor);
+    // real totals. Every lot is listed for every employee: a lot handed to somebody else, or one
+    // with an order already filed, stays visible, and only creating another order is refused.
+    const visible = matching;
     // Each lot carries its handling at the mark: return terms and status, quarantine progress.
     await this.attachHandling(businessId, visible);
 

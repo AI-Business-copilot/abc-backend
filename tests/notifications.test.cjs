@@ -42,6 +42,13 @@ test('sources are restricted to the store, current assignee and active workflow'
     return [{ id: 'lot-a', expirationDate: new Date('2026-11-20'), lot: { lotNumber: 'L01' }, variant: { sku: 'SKU1', template: { name: 'Sữa' } } }];
   });
   stub(t, 'scrapOrder', 'findMany', async query => {
+    // One query lists the pending orders the Owner must review; the other lists the orders this
+    // member raised or counted that were already settled, to tell them the outcome.
+    if (query.select.status) {
+      assert.equal(query.where.businessId, 'store-a');
+      assert.deepEqual(query.where.OR, [{ createdBy: 'member-a' }, { secondCounterUserId: 'member-a' }]);
+      return [];
+    }
     assert.deepEqual(query.where, { businessId: 'store-a', status: 'PENDING' });
     return [{ id: 'scrap-a', scrapCode: 'H01', scrapQty: 2, createdAt: new Date('2026-11-17') }];
   });
@@ -96,6 +103,21 @@ test('expiry escalation creates a new unread identity at warning, unusable and e
   assert.match(await id('2026-11-01T00:00:00Z'), /:warning$/);
   assert.match(await id('2026-11-24T00:00:00Z'), /:unusable$/);
   assert.match(await id('2026-12-02T00:00:00Z'), /:expired$/);
+});
+
+test('a settled scrap order tells the member who raised or counted it the outcome', async t => {
+  emptySources(t);
+  prisma.scrapOrder.findMany.mock.mockImplementation(async () => [
+    { id: 's1', scrapCode: 'H1', status: 'COMPLETED', approvedAt: new Date('2026-11-16T09:00:00Z'), rejectedAt: null, cancelledAt: null },
+    { id: 's2', scrapCode: 'H2', status: 'REJECTED', approvedAt: null, rejectedAt: new Date('2026-11-16T08:00:00Z'), cancelledAt: null },
+    { id: 's3', scrapCode: 'H3', status: 'CANCELLED', approvedAt: null, rejectedAt: null, cancelledAt: new Date('2026-11-16T07:00:00Z') },
+  ]);
+  const items = await activeNotifications(scope, new Date('2026-11-16T18:00:00Z'));
+  assert.deepEqual(items.map(x => x.id), ['scrap-result:s1:COMPLETED', 'scrap-result:s2:REJECTED', 'scrap-result:s3:CANCELLED']);
+  assert.ok(items.every(x => x.type === 'SCRAP_RESULT' && x.href === `/inventory/scrap/${x.id.split(':')[1]}`));
+  assert.equal(items[0].title, 'Phiếu hủy đã được duyệt');
+  assert.equal(items[1].title, 'Phiếu hủy bị từ chối');
+  assert.equal(items[2].title, 'Phiếu hủy đã bị hủy');
 });
 
 test('pagination counts all unread items, reads are isolated per user and store', async t => {
