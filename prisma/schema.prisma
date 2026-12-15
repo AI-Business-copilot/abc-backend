@@ -792,6 +792,9 @@ model InventoryBalance {
   quantityOnHand  Int       @default(0) @map("quantity_on_hand")
   /// SQL CHECK (damaged_quantity >= 0); can ap dung bang SQL rieng.
   damagedQuantity Int       @default(0) @map("damaged_quantity")
+  /// The part of damaged_quantity that an F07 stock audit counted as broken. F08 lowers it as
+  /// those units are settled, so the scrap dialog only pre-fills broken units that came from a count.
+  damagedFromAudit Int      @default(0) @map("damaged_from_audit")
   /// The units pulled off the shelf and waiting for a scrap decision (OLD_STOCK). They are not
   /// broken and not lost yet, but they are not sellable either: the quantity left the shelf when
   /// the order was raised and comes back when the order is rejected or cancelled.

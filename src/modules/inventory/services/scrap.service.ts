@@ -379,14 +379,22 @@ export class ScrapService {
       // shelf: the staff found the goods faulty while they were on the shelf, so they do not have
       // to be marked as defective first. The units taken off the shelf wait in the held bucket
       // until the Owner decides, and they go back on the shelf when the order is rejected.
-      const defectivePool = balance.damagedQuantity + balance.quantityOnHand;
+      // The broken units the staff found here stay in the lot until F08 destroys them: an
+      // approved order that is not disposed of yet already covers some of the damaged bucket, so
+      // those units are not offered again. Without this the same units could be scrapped twice.
+      const approvedPending = await prisma.scrapOrder.aggregate({
+        where: { businessId, lotItemId, scrapScope: "DEFECTIVE_UNITS", status: "COMPLETED", disposalDate: null },
+        _sum: { approvedQty: true },
+      });
+      const damagedAvailable = Math.max(0, balance.damagedQuantity - (approvedPending._sum.approvedQty ?? 0));
+      const defectivePool = damagedAvailable + balance.quantityOnHand;
       if (defectivePool <= 0) {
         throw new HttpError(409, "Lô hàng này không còn tồn kho để lập phiếu hủy.");
       }
       if (quantity > defectivePool) {
         throw new HttpError(
           409,
-          `Lô hàng này chỉ có ${balance.damagedQuantity} đơn vị hàng lỗi và ${balance.quantityOnHand} đơn vị đang bán được, ` +
+          `Lô hàng này chỉ có ${damagedAvailable} đơn vị hàng lỗi và ${balance.quantityOnHand} đơn vị đang bán được, ` +
             `nên không thể hủy ${quantity} đơn vị.`,
         );
       }
@@ -1058,9 +1066,10 @@ export class ScrapService {
           }
         }
         if (damagedPart > 0) {
+          const auditPart = Math.min(balance.damagedFromAudit ?? 0, damagedPart);
           const reduced = await tx.inventoryBalance.updateMany({
             where: { id: balance.id, damagedQuantity: { gte: damagedPart } },
-            data: { damagedQuantity: { decrement: damagedPart }, updatedAt: new Date() },
+            data: { damagedQuantity: { decrement: damagedPart }, damagedFromAudit: { decrement: auditPart }, updatedAt: new Date() },
           });
           if (reduced.count === 0) {
             throw new HttpError(409, "There is not enough stock left to scrap this quantity.");
@@ -1103,13 +1112,26 @@ export class ScrapService {
             throw new HttpError(409, "There is not enough stock left to scrap this quantity.");
           }
         }
+        // The units the order settles come from the broken bucket first, so the share an F07 count
+        // found is used up before any other broken unit. What stays is what F08 has not settled yet.
+        const auditPart = Math.min(balance.damagedFromAudit ?? 0, effectiveQty);
+        if (auditPart > 0) {
+          const used = await tx.inventoryBalance.updateMany({
+            where: { id: balance.id, damagedFromAudit: { gte: auditPart } },
+            data: { damagedFromAudit: { decrement: auditPart }, updatedAt: new Date() },
+          });
+          if (used.count === 0) {
+            throw new HttpError(409, "There is not enough stock left to scrap this quantity.");
+          }
+        }
       } else {
         const damagedPart = Math.min(balance.damagedQuantity, effectiveQty);
         const sellablePart = effectiveQty - damagedPart;
         if (damagedPart > 0) {
+          const auditPart = Math.min(balance.damagedFromAudit ?? 0, damagedPart);
           const reduced = await tx.inventoryBalance.updateMany({
             where: { id: balance.id, damagedQuantity: { gte: damagedPart } },
-            data: { damagedQuantity: { decrement: damagedPart }, updatedAt: new Date() },
+            data: { damagedQuantity: { decrement: damagedPart }, damagedFromAudit: { decrement: auditPart }, updatedAt: new Date() },
           });
           if (reduced.count === 0) {
             throw new HttpError(409, "There is not enough stock left to scrap this quantity.");
@@ -1567,6 +1589,9 @@ export class ScrapService {
       // that many units.
       const writeOffQty = order.scrapScope === "DEFECTIVE_UNITS" ? order.approvedQty ?? 0 : 0;
       if (writeOffQty > 0 && order.lotItemId) {
+        // The share an F07 count found was already settled when the order was approved, so the
+        // disposal only writes off the broken bucket. Touching damagedFromAudit here would erase
+        // the origin of broken units that belong to another order.
         const written = await tx.inventoryBalance.updateMany({
           where: { businessId, variantId: order.variantId, lotItemId: order.lotItemId, damagedQuantity: { gte: writeOffQty } },
           data: { damagedQuantity: { decrement: writeOffQty }, updatedAt: new Date() },
