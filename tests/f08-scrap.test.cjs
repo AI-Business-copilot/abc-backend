@@ -78,7 +78,17 @@ const resetState = () => {
       secondCounterStatus: "ACCEPTED",
     },
     counts: secondCount(),
-    images: [{ id: IMAGE_1 }],
+    images: [{
+      id: IMAGE_1,
+      scrapOrderId: ORDER,
+      storagePath: "scrap-orders/a.jpg",
+      uploadedBy: STAFF,
+      uploadedByUser: { fullName: "Nguyễn Văn A" },
+      mimeType: "image/jpeg",
+      sizeBytes: 1,
+      createdAt: new Date("2026-11-17T00:00:00Z"),
+      updatedAt: new Date("2026-11-17T00:00:00Z"),
+    }],
     balance: { id: "balance-1", quantityOnHand: 10, damagedQuantity: 2 },
     reduceCount: 1,
     variantTotal: { _sum: { quantityOnHand: 5 } },
@@ -218,6 +228,10 @@ const db = {
       calls.push(["imageFindMany", args]);
       return state.images;
     },
+    createMany: async (args) => {
+      calls.push(["imageCreateMany", args]);
+      return { count: args?.data?.length ?? 0 };
+    },
   },
   inventoryLedger: {
     create: async (args) => {
@@ -225,10 +239,11 @@ const db = {
     },
   },
   user: {
-    // The approval reads the two council members: the approver and the creator of the order.
+    // The approval reads the council members: the approver, the creator and the second counter.
     findMany: async () => [
       { id: OWNER, fullName: "Lê Thị C" },
       { id: STAFF, fullName: "Nguyễn Văn A" },
+      { id: SECOND, fullName: "Trần Văn B" },
     ],
   },
   $queryRaw: async () => {
@@ -256,7 +271,13 @@ require.cache[storagePath] = {
     uploadObject: async (path) => {
       uploads.push(path);
     },
-    deleteObjects: async () => {},
+    deleteObjects: async (paths) => {
+      // A refused write cleans up what it already uploaded.
+      for (const path of paths) {
+        const index = uploads.indexOf(path);
+        if (index >= 0) uploads.splice(index, 1);
+      }
+    },
     createSignedUrls: async () => new Map(),
   },
 };
@@ -778,6 +799,8 @@ const secondActor = { userId: SECOND, role: "STAFF" };
 const assignerActor = { userId: ASSIGNER, role: "STAFF" };
 
 test("the order's creator or the Owner can hand the second count to a colleague, who must accept", async () => {
+  // Nothing has been counted yet, so the second count can still be handed out.
+  state.counts = [];
   // The creator of the order is the one assigning here.
   state.locked = { id: ORDER, status: "PENDING", created_by: ASSIGNER };
 
@@ -822,16 +845,18 @@ test("once both counts are in, the second count cannot be handed out again", asy
 
 test("the second counter sends their count once; a second send cannot add more photos", async () => {
   state.locked = { id: ORDER, status: "PENDING", created_by: STAFF, second_counter_user_id: SECOND, second_counter_status: "ACCEPTED" };
+  // The counter stands in front of the goods, so the order's lot carries the scanned label.
+  state.order = { ...state.order, lotItem: { barcode: "LI-2026-00001" } };
   state.myCountRow = null;
 
-  await service.recordScrapCount(BUSINESS, secondActor, ORDER, { countedQty: 3 }, [{ buffer: jpeg }]);
+  await service.recordScrapCount(BUSINESS, secondActor, ORDER, { countedQty: 3, scannedBarcode: "LI-2026-00001" }, [{ buffer: jpeg }]);
   assert.equal(calls.some(([key]) => key === "countCreate"), true, "the count is written");
 
   // Once submitted, the number and the evidence photos are final.
   state.myCountRow = { submittedAt: new Date() };
   calls.length = 0;
   uploads.length = 0;
-  await rejects(() => service.recordScrapCount(BUSINESS, secondActor, ORDER, { countedQty: 2 }, [{ buffer: png }]), 409);
+  await rejects(() => service.recordScrapCount(BUSINESS, secondActor, ORDER, { countedQty: 2, scannedBarcode: "LI-2026-00001" }, [{ buffer: png }]), 409);
   assert.equal(calls.some(([key]) => key === "countCreate"), false, "nothing is written");
   assert.equal(uploads.length, 0, "the extra photo is not stored");
 });
@@ -848,6 +873,7 @@ test("declining the second count clears the assignment and keeps the reason", as
 });
 
 test("the Owner still assigns the second counter as before", async () => {
+  state.counts = [];
   state.locked = { id: ORDER, status: "PENDING", created_by: STAFF };
 
   await service.assignScrapSecondCounter(BUSINESS, ownerActor, ORDER, { secondCounterUserId: SECOND });
@@ -927,6 +953,8 @@ test("the second counter counts blind: they never receive the creator's number o
     { countedQty: 3, countedDamagedQty: 0, submittedAt: new Date(), counterUserId: STAFF },
     { countedQty: 2, countedDamagedQty: 0, submittedAt: new Date(), counterUserId: SECOND },
   ];
+  // The order is read with its count rows, so the service can show each viewer only their own.
+  state.order = { ...state.order, counts: state.counts };
 
   // The second counter only sees their own count, and neither the number nor the agreement.
   const forSecond = await service.getScrapOrder(BUSINESS, ORDER, false, { userId: SECOND, role: "STAFF" });
