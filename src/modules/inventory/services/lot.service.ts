@@ -1389,8 +1389,9 @@ export class LotService {
       effectiveStatus,
       isScrapped: effectiveStatus === "SCRAPPED",
       isQuarantined: effectiveStatus === "QUARANTINED",
-      // A lot whose scrap decision is still open cannot be put into an audit.
-      hasOpenScrapOrder: scrapOrder !== null,
+      // A lot whose scrap decision is still open cannot be put into an audit. A settled order
+      // (rejected, cancelled, completed) does not block it.
+      hasOpenScrapOrder: scrapOrder?.status === "PENDING",
     };
   }
 }
