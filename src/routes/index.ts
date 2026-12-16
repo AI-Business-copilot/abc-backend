@@ -51,6 +51,7 @@ router.use("/upload", uploadRouter);
 router.get("/health", (req, res) => {
   res.json({
     status: "OK",
+    version: "hmmm... it works?"
   });
 });
 
