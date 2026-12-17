@@ -740,10 +740,15 @@ export class ScrapService {
       ? await prisma.inventoryBalance.findFirst({ where: { businessId, variantId: order.variantId, lotItemId: order.lotItemId } })
       : null;
     const maxCountable = balance ? balance.quantityOnHand + balance.heldQuantity : null;
-    // What the second counter is shown: the sellable units on the shelf (the ceiling), and the
-    // broken units that stay in the lot and are not written off by this order.
+    // What the second counter is shown: the sellable units on the shelf (the ceiling), the
+    // broken units that stay in the lot and are not written off by this order, and the broken
+    // units an F07 count found, which are offered as the starting number like the creator gets.
     const countHint = balance
-      ? { maxSellable: balance.quantityOnHand, damagedPending: balance.damagedQuantity }
+      ? {
+          maxSellable: balance.quantityOnHand,
+          damagedPending: balance.damagedQuantity,
+          damagedFromAudit: balance.damagedFromAudit ?? 0,
+        }
       : null;
     const formatted = formatScrapOrder({ ...shaped, images, maxCountable, countHint }) as unknown as Record<string, unknown>;
     if (finance) return formatted;
@@ -1099,11 +1104,10 @@ export class ScrapService {
           }
         }
       } else if (order.scrapScope === "DEFECTIVE_UNITS") {
-        // Approving a damage order does not destroy anything yet: the units the Owner settles on
-        // are reclassified as broken stock. The held units the order pulled off the shelf and the
-        // units still on the shelf both move into the damaged bucket, so the lot keeps its total
-        // and the goods can no longer be sold. The stock is really written off when the Owner
-        // confirms the physical disposal.
+        // A damage order reclassifies the units the Owner settles on as broken stock: the held
+        // units the order pulled off the shelf and the units still on the shelf both move into the
+        // damaged bucket, so the lot keeps its total and the goods can no longer be sold. The
+        // broken units are written off right after, in the disposal step below.
         const remaining = effectiveQty - heldPart;
         // The broken bucket already holds the units this order settles, so only the count above
         // it comes off the shelf. The units another approved order is waiting to dispose of are
@@ -1176,6 +1180,37 @@ export class ScrapService {
         }
       }
 
+      // The goods are destroyed in the same step as the approval, so the Owner no longer confirms
+      // the physical disposal by hand. A damage order left its units in the broken bucket when it
+      // was approved, so they leave the stock here; the other orders already wrote theirs off
+      // above, and this step only records that the goods were destroyed.
+      const disposalQty = order.scrapScope === "DEFECTIVE_UNITS" ? effectiveQty : 0;
+      if (disposalQty > 0 && order.lotItemId) {
+        // The share an F07 count found was already settled when the order was approved, so this
+        // only writes off the broken bucket. Touching damagedFromAudit here would erase the
+        // origin of broken units that belong to another order.
+        const written = await tx.inventoryBalance.updateMany({
+          where: { businessId, variantId: order.variantId, lotItemId: order.lotItemId, damagedQuantity: { gte: disposalQty } },
+          data: { damagedQuantity: { decrement: disposalQty }, updatedAt: new Date() },
+        });
+        if (written.count === 0) {
+          throw new HttpError(409, "Không đủ hàng lỗi trong lô để xác nhận tiêu hủy.");
+        }
+        const disposalLot = await tx.productLotItem.findFirstOrThrow({
+          where: { id: order.lotItemId, businessId },
+          select: { id: true, quarantineQty: true, quarantineDefectiveQty: true },
+        });
+        const quarantineLeft = Math.max(0, (disposalLot.quarantineQty ?? 0) - disposalQty);
+        const defectiveLeft = Math.max(0, (disposalLot.quarantineDefectiveQty ?? 0) - disposalQty);
+        await tx.productLotItem.update({
+          where: { id: disposalLot.id },
+          data: {
+            quarantineQty: quarantineLeft > 0 ? quarantineLeft : null,
+            quarantineDefectiveQty: defectiveLeft > 0 ? defectiveLeft : null,
+          },
+        });
+      }
+
       // balanceAfter follows the other ledger writers: the variant's total on hand across lots.
       const variantTotal = await tx.inventoryBalance.aggregate({
         where: { businessId, variantId: order.variantId },
@@ -1190,9 +1225,8 @@ export class ScrapService {
           transactionType: "SCRAP_DISPOSAL",
           // The old units already left the sellable count when the order was raised, so this row
           // moves no quantity: it only writes off the held bucket. The same goes for the units a
-          // damage order took off the shelf when it was raised. A damage order moves nothing at
-          // approval either: its units are only reclassified as broken, and the write-off happens
-          // when the disposal is confirmed.
+          // damage order took off the shelf when it was raised. A damage order moves nothing here
+          // either: its units are reclassified as broken, and the disposal row below writes them off.
           quantityChanged:
             order.scrapScope === "SELLABLE_UNITS" || order.scrapScope === "DEFECTIVE_UNITS"
               ? 0
@@ -1200,6 +1234,24 @@ export class ScrapService {
           balanceAfter: variantTotal._sum.quantityOnHand ?? 0,
           unitCost: order.unitCost,
           totalCostValue: totalCost,
+          referenceDocType: "SCRAP_ORDER",
+          referenceDocId: scrapOrderId,
+          createdBy: actor.userId,
+        },
+      });
+
+      // The row the physical destruction leaves behind. A damage order writes its broken units off
+      // here; for the other orders the stock was already written off, so this row moves no quantity.
+      await tx.inventoryLedger.create({
+        data: {
+          businessId,
+          variantId: order.variantId,
+          lotItemId: order.lotItemId,
+          transactionType: "SCRAP_PHYSICALLY_DISPOSED",
+          quantityChanged: disposalQty > 0 ? -disposalQty : 0,
+          balanceAfter: variantTotal._sum.quantityOnHand ?? 0,
+          unitCost: order.unitCost,
+          totalCostValue: new Prisma.Decimal(order.unitCost).mul(disposalQty),
           referenceDocType: "SCRAP_ORDER",
           referenceDocId: scrapOrderId,
           createdBy: actor.userId,
@@ -1224,8 +1276,7 @@ export class ScrapService {
           // keeps its status and its quarantine counts: it was never quarantined.
         } else if (order.scrapScope === "DEFECTIVE_UNITS") {
           // Only the broken units were settled: the lot keeps its status, so the good units of the
-          // lot stay sellable. The quarantine counts stay too: the units are now broken stock and
-          // leave them when the disposal is confirmed.
+          // lot stay sellable. Its quarantine counts were already lowered by the disposal above.
         } else {
           const quarantineLeft = (lotItem.quarantineQty ?? effectiveQty) - effectiveQty;
           if (quarantineLeft > 0) {
@@ -1270,6 +1321,9 @@ export class ScrapService {
           approvedAt: new Date(),
           approvedQty: effectiveQty,
           countSourceChosen,
+          // The goods are destroyed when the Owner approves, so the day of the approval is the
+          // day of the physical disposal.
+          disposalDate: new Date(),
           // In this database total_loss_value is a plain column (not generated), so the loss is stored here.
           totalLossValue: totalCost,
           witnessNames: councilNames.join(", "),
@@ -1279,8 +1333,7 @@ export class ScrapService {
 
       return {
         scrapOrder: formatScrapOrder(completed),
-        // A damage order only reclassifies its units as broken stock at approval: the quantity
-        // leaves the shelf when the disposal is confirmed.
+        // A damage order writes its broken units off in the disposal step, not off the shelf.
         inventoryReduced: order.scrapScope === "DEFECTIVE_UNITS" ? 0 : effectiveQty,
         lossAmount: Number(totalCost),
         lotScrapped,
