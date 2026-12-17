@@ -1473,6 +1473,10 @@ model StockAuditItem {
   /// Correction of the lot's expiry / manufacturing date, written to the lot item when the audit is applied.
   newLotExpirationDate    DateTime? @map("new_lot_expiration_date") @db.Date
   newLotManufacturingDate DateTime? @map("new_lot_manufacturing_date") @db.Date
+  /// Which counter's number the owner made official when the two counts disagreed.
+  resolvedCountSource     String?   @map("resolved_count_source") @db.VarChar(20)
+  /// The counter whose count was chosen, so the chosen number can be traced to its author.
+  resolvedCountUserId     String?   @map("resolved_count_user_id") @db.Uuid
 
   audit             StockAudit              @relation("stock_audit_items_audit_id", fields: [auditId], references: [id], onDelete: Cascade, onUpdate: NoAction)
   variant           ProductVariant          @relation("stock_audit_items_variant_id", fields: [variantId], references: [id], onDelete: Restrict, onUpdate: NoAction)

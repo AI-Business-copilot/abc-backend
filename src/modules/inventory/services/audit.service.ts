@@ -164,6 +164,8 @@ const AUDIT_ITEM_SELECT = {
   rejectionReason: true,
   rejectedAt: true,
   rejectedBy: true,
+  resolvedCountSource: true,
+  resolvedCountUserId: true,
   createdBy: true,
   variant: {
     select: {
@@ -377,6 +379,9 @@ function formatAuditItem(item: AuditItemRow, viewerId?: string | null, viewerIsO
     rejectionReason: item.rejectionReason,
     rejectedBy: person(item.rejectedByUser),
     rejectedAt: item.rejectedAt,
+    // Which counter's number the owner made official when the two counts disagreed.
+    resolvedCountSource: item.resolvedCountSource ?? null,
+    resolvedCountUserId: item.resolvedCountUserId ?? null,
   };
 }
 
@@ -2412,8 +2417,30 @@ class AuditService {
     }
 
     if (needsTwoCounters && !agree) {
-      // The two numbers differ: the row stays in progress until the owner sends it back.
-      await this.syncAgreedCount(prisma, businessId, itemId, user.id);
+      // The two numbers differ: the row goes to the owner, who decides which number is official.
+      // Neither counter can settle it, and the row is no longer waiting for either of them.
+      const primary =
+        counters.find((c) => c.counterUserId === item.assignedToUserId) ?? counters[0];
+      const primaryRow = primary
+        ? await prisma.stockAuditItemCount.findUnique({
+            where: { itemId_counterUserId: { itemId, counterUserId: primary.counterUserId } },
+            select: { countedQty: true, countedDamagedQty: true, discrepancyReason: true },
+          })
+        : null;
+      await prisma.stockAuditItem.update({
+        where: { id: itemId },
+        data: {
+          itemStatus: "PENDING_APPROVAL",
+          submittedAt: new Date(),
+          submittedBy: user.id,
+          countedQty: primaryRow?.countedQty ?? 0,
+          countedDamagedQty: primaryRow?.countedDamagedQty ?? 0,
+          discrepancyReason: primaryRow?.discrepancyReason ?? null,
+          rejectionReason: null,
+          rejectedAt: null,
+          rejectedBy: null,
+        },
+      });
       return getFormattedItem(prisma, itemId, user.id, false);
     }
 
@@ -2628,6 +2655,7 @@ class AuditService {
     authUserId: string,
     auditId: string,
     itemId: string,
+    body: { countSource?: unknown } = {},
   ) {
     const user = await resolveUser(authUserId);
 
@@ -2657,10 +2685,14 @@ class AuditService {
         discrepancyReason: true,
         itemStatus: true,
         assignedToUserId: true,
+        secondCounterUserId: true,
         submittedAt: true,
         submittedBy: true,
         approvedAt: true,
         approvedBy: true,
+        counts: {
+          select: { counterUserId: true, countedQty: true, countedDamagedQty: true, submittedAt: true },
+        },
       },
     });
 
@@ -2668,8 +2700,41 @@ class AuditService {
       throw new HttpError(404, "Không tìm thấy dòng kiểm kê.");
     }
 
-    if (item.itemStatus !== "PENDING_APPROVAL") {
+    if (item.itemStatus !== "PENDING_APPROVAL" && item.itemStatus !== "IN_PROGRESS") {
+      throw new HttpError(409, "Chỉ có thể approve item đang ở trạng thái PENDING_APPROVAL hoặc IN_PROGRESS.");
+    }
+
+    // When the two counters disagreed, the owner has to say which number is official before the
+    // row can be approved. Neither number is preferred: the owner decides.
+    const submitted = item.counts.filter((c) => c.submittedAt);
+    const agreement = resolveCountAgreement(item);
+    if (item.itemStatus === "IN_PROGRESS" && agreement !== "CONFLICT") {
       throw new HttpError(409, "Chỉ có thể approve item đang ở trạng thái PENDING_APPROVAL.");
+    }
+    const countSource = typeof body.countSource === "string" ? body.countSource.trim() : "";
+    let resolved: { resolvedCountSource: string; resolvedCountUserId: string; countedQty: number; countedDamagedQty: number } | null = null;
+    if (agreement === "CONFLICT") {
+      if (countSource !== "FIRST_COUNTER" && countSource !== "SECOND_COUNTER") {
+        throw new HttpError(409, "Hai người kiểm kê cho số liệu khác nhau. Hãy chọn số đếm của người thứ nhất hoặc người thứ hai trước khi duyệt.");
+      }
+      // The first count sent is the first counter's, the other is the second counter's.
+      const chosen = countSource === "FIRST_COUNTER" ? submitted[0] : submitted[1];
+      resolved = {
+        resolvedCountSource: countSource,
+        resolvedCountUserId: chosen.counterUserId,
+        countedQty: chosen.countedQty,
+        countedDamagedQty: chosen.countedDamagedQty,
+      };
+    }
+
+    if (resolved) {
+      // The chosen number becomes the row's number before the history is written, so the
+      // snapshot keeps the count that was approved.
+      await prisma.stockAuditItem.update({
+        where: { id: itemId },
+        data: { countedQty: resolved.countedQty, countedDamagedQty: resolved.countedDamagedQty },
+      });
+      item.countedQty = resolved.countedQty;
     }
 
     // The history is written before the row is approved, so it keeps the numbers as they were.
@@ -2682,6 +2747,7 @@ class AuditService {
         itemStatus: "APPROVED",
         approvedAt: new Date(),
         approvedBy: user.id,
+        ...(resolved ? { resolvedCountSource: resolved.resolvedCountSource, resolvedCountUserId: resolved.resolvedCountUserId } : {}),
       },
       select: {
         id: true,
