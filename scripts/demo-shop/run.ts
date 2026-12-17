@@ -699,7 +699,7 @@ class DemoShop {
         const countedQty = item.snapshotQty - (short ? short.missing + short.damaged : 0);
         const reason = !short ? "Đếm khớp sổ sách" : short.damaged ? `Thiếu ${short.missing}, ${short.damaged} hũ móp vỡ nắp` : `Thiếu ${short.missing} so với sổ, chưa rõ nguyên nhân`;
         for (const counter of [first, second]) {
-          await retry("đếm", () => auditService.updateCount(this.businessId, counter.authUserId, audit.id, item.id, { countedQty, countedDamagedQty: short?.damaged ?? 0, discrepancyReason: reason }, short?.damaged ? [{ buffer: PHOTO }] : undefined));
+          await retry("đếm", () => auditService.updateCount(this.businessId, counter.authUserId, audit.id, item.id, { countedQty, countedDamagedQty: short?.damaged ?? 0, discrepancyReason: reason }, [{ buffer: PHOTO }]));
           await retry("nộp số đếm", () => auditService.submitAuditItem(this.businessId, counter.authUserId, audit.id, item.id, { discrepancyReason: reason }));
         }
       }

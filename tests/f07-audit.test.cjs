@@ -1426,6 +1426,132 @@ test("approving a row writes it to the history", async () => {
   assert.equal(history.countedQty, 7);
 });
 
+test("a disputed row cannot be approved until the owner chooses which count is official", async () => {
+  state.audit = { id: AUDIT, status: "IN_PROGRESS" };
+  state.membership = { role: { code: "OWNER" } };
+  state.counts = [
+    { id: "c1", counterUserId: STAFF, countedQty: 7, countedDamagedQty: 1, submittedAt: new Date() },
+    { id: "c2", counterUserId: STAFF_2, countedQty: 3, countedDamagedQty: 0, submittedAt: new Date() },
+  ];
+  state.item = itemRow({
+    itemStatus: "PENDING_APPROVAL",
+    assignedToUserId: STAFF,
+    secondCounterUserId: STAFF_2,
+    counts: state.counts,
+  });
+
+  // Neither number is preferred, and an unknown source is refused too.
+  await rejects(() => auditService.approveAuditItem(BUSINESS, "auth", AUDIT, ITEM), 409);
+  await rejects(() => auditService.approveAuditItem(BUSINESS, "auth", AUDIT, ITEM, { countSource: "BOTH" }), 409);
+  assert.equal(calls.some(([key]) => key === "itemUpdate"), false, "nothing is written without a choice");
+});
+
+test("the owner can settle a disputed row that is still IN_PROGRESS", async () => {
+  state.audit = { id: AUDIT, status: "IN_PROGRESS" };
+  state.membership = { role: { code: "OWNER" } };
+  state.counts = [
+    { id: "c1", counterUserId: STAFF, countedQty: 7, countedDamagedQty: 0, submittedAt: new Date() },
+    { id: "c2", counterUserId: STAFF_2, countedQty: 3, countedDamagedQty: 0, submittedAt: new Date() },
+  ];
+  // A row counted before the conflict was opened to the owner keeps its old status.
+  state.item = itemRow({
+    itemStatus: "IN_PROGRESS",
+    assignedToUserId: STAFF,
+    secondCounterUserId: STAFF_2,
+    counts: state.counts,
+  });
+
+  await auditService.approveAuditItem(BUSINESS, "auth", AUDIT, ITEM, { countSource: "SECOND_COUNTER" });
+
+  const updates = calls.filter(([key]) => key === "itemUpdate").map(([, args]) => args.data);
+  assert.deepEqual(updates[0], { countedQty: 3, countedDamagedQty: 0 });
+  assert.equal(updates[1].itemStatus, "APPROVED");
+});
+
+test("an IN_PROGRESS row that is not disputed still cannot be approved", async () => {
+  state.audit = { id: AUDIT, status: "IN_PROGRESS" };
+  state.membership = { role: { code: "OWNER" } };
+  state.counts = [
+    { id: "c1", counterUserId: STAFF, countedQty: 7, countedDamagedQty: 0, submittedAt: new Date() },
+    { id: "c2", counterUserId: STAFF_2, countedQty: 7, countedDamagedQty: 0, submittedAt: new Date() },
+  ];
+  state.item = itemRow({
+    itemStatus: "IN_PROGRESS",
+    assignedToUserId: STAFF,
+    secondCounterUserId: STAFF_2,
+    counts: state.counts,
+  });
+
+  await rejects(() => auditService.approveAuditItem(BUSINESS, "auth", AUDIT, ITEM), 409);
+});
+
+test("choosing the second counter's count writes their number and approves the row", async () => {
+  state.audit = { id: AUDIT, status: "IN_PROGRESS" };
+  state.membership = { role: { code: "OWNER" } };
+  state.counts = [
+    { id: "c1", counterUserId: STAFF, countedQty: 7, countedDamagedQty: 1, submittedAt: new Date() },
+    { id: "c2", counterUserId: STAFF_2, countedQty: 3, countedDamagedQty: 0, submittedAt: new Date() },
+  ];
+  state.item = itemRow({
+    itemStatus: "PENDING_APPROVAL",
+    assignedToUserId: STAFF,
+    secondCounterUserId: STAFF_2,
+    counts: state.counts,
+  });
+
+  await auditService.approveAuditItem(BUSINESS, "auth", AUDIT, ITEM, { countSource: "SECOND_COUNTER" });
+
+  const updates = calls.filter(([key]) => key === "itemUpdate").map(([, args]) => args.data);
+  assert.deepEqual(updates[0], { countedQty: 3, countedDamagedQty: 0 }, "the chosen number becomes the row's number");
+  assert.equal(updates[1].itemStatus, "APPROVED");
+  assert.equal(updates[1].resolvedCountSource, "SECOND_COUNTER");
+  assert.equal(updates[1].resolvedCountUserId, STAFF_2);
+});
+
+test("choosing the first counter's count keeps the creator's number", async () => {
+  state.audit = { id: AUDIT, status: "IN_PROGRESS" };
+  state.membership = { role: { code: "OWNER" } };
+  state.counts = [
+    { id: "c1", counterUserId: STAFF, countedQty: 7, countedDamagedQty: 1, submittedAt: new Date() },
+    { id: "c2", counterUserId: STAFF_2, countedQty: 3, countedDamagedQty: 0, submittedAt: new Date() },
+  ];
+  state.item = itemRow({
+    itemStatus: "PENDING_APPROVAL",
+    assignedToUserId: STAFF,
+    secondCounterUserId: STAFF_2,
+    counts: state.counts,
+  });
+
+  await auditService.approveAuditItem(BUSINESS, "auth", AUDIT, ITEM, { countSource: "FIRST_COUNTER" });
+
+  const updates = calls.filter(([key]) => key === "itemUpdate").map(([, args]) => args.data);
+  assert.deepEqual(updates[0], { countedQty: 7, countedDamagedQty: 1 });
+  assert.equal(updates[1].resolvedCountSource, "FIRST_COUNTER");
+  assert.equal(updates[1].resolvedCountUserId, STAFF);
+});
+
+test("a row whose counters agree is approved without a count choice", async () => {
+  state.audit = { id: AUDIT, status: "IN_PROGRESS" };
+  state.membership = { role: { code: "OWNER" } };
+  state.counts = [
+    { id: "c1", counterUserId: STAFF, countedQty: 7, countedDamagedQty: 0, submittedAt: new Date() },
+    { id: "c2", counterUserId: STAFF_2, countedQty: 7, countedDamagedQty: 0, submittedAt: new Date() },
+  ];
+  state.item = itemRow({
+    itemStatus: "PENDING_APPROVAL",
+    assignedToUserId: STAFF,
+    secondCounterUserId: STAFF_2,
+    counts: state.counts,
+  });
+
+  await auditService.approveAuditItem(BUSINESS, "auth", AUDIT, ITEM, { countSource: "SECOND_COUNTER" });
+
+  const updates = calls.filter(([key]) => key === "itemUpdate").map(([, args]) => args.data);
+  assert.equal(updates.length, 1, "no number is rewritten when the counters already agree");
+  assert.equal(updates[0].resolvedCountSource, undefined);
+  assert.equal(updates[0].itemStatus, "APPROVED");
+});
+
 test("every decision on a row adds another record with the next revision", async () => {
   state.audit = { id: AUDIT, status: "IN_PROGRESS" };
   state.item = {

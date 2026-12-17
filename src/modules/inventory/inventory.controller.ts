@@ -431,6 +431,7 @@ export class InventoryController {
         authUserId(req),
         String(req.params.id),
         String(req.params.itemId),
+        req.body ?? {},
       );
       return res.json(result);
     } catch (err: any) {
