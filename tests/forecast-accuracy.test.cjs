@@ -112,3 +112,65 @@ test("drift that all products share is told apart from errors that go every way,
   const mixed = shop([["a", pair(150, 100)], ["b", pair(60, 100)], ["c", pair(150, 100)], ["d", pair(60, 100)], ["e", pair(100, 100)]]);
   assert.equal(measureAccuracy(mixed, new Map(), "2026-12-05").pattern, "SCATTERED");
 });
+
+test("a product selling a few units a week is not corrected for what chance alone explains, a busy one with the same gap is", () => {
+  // 6 sold where 5 were forecast, then 7 where 5: 20% and 40% off in the same direction, but 13 units against 10 is chance.
+  const slow = computeCorrection([win("d2", 6, 5), win("d1", 7, 5)]);
+  assert.deepEqual([slow.scale, slow.reason], [1, "WITHIN_NOISE"]);
+  // Six weeks of 7 sold where 5 were forecast (42 against 30) is still within chance; six weeks of 8 (48 against 30) is not.
+  assert.equal(computeCorrection(["d6", "d5", "d4", "d3", "d2", "d1"].map((day) => win(day, 7, 5))).reason, "WITHIN_NOISE");
+  const steady = computeCorrection(["d6", "d5", "d4", "d3", "d2", "d1"].map((day) => win(day, 8, 5)));
+  assert.deepEqual([steady.reason, steady.scale], ["APPLIED", 1.5]);
+  // The same 30% gap on a product selling a hundred a week is corrected at once.
+  assert.equal(computeCorrection([win("d2", 130, 100), win("d1", 130, 100)]).reason, "APPLIED");
+});
+
+test("products selling a few units a week are not called far off, nor the shop flagged, for errors chance alone explains", () => {
+  // Five products at about six a week, each off by two or three units a week either way: what chance gives at that volume.
+  const slow = shop(["a", "b", "c", "d", "e"].map((id, index) => [id, [win("d4", index % 2 ? 8 : 4, 6), win("d3", 6, 6), win("d2", index % 2 ? 4 : 9, 6), win("d1", 7, 6)]]));
+  const result = measureAccuracy(slow, new Map(), "2026-12-05", { error: 0.33 });
+  assert.ok(result.error > 0.2, `error ${result.error}`);
+  assert.ok(result.chanceError > result.error * 0.9, `chance ${result.chanceError}`);
+  assert.equal(result.largeShare, 0);
+  assert.equal(result.level, "OK");
+  // Twice what they forecast, week after week: far beyond chance, so still flagged.
+  const off = shop(["a", "b", "c", "d", "e"].map((id) => [id, ["d4", "d3", "d2", "d1"].map((day) => win(day, 12, 6))]));
+  const flagged = measureAccuracy(off, new Map(), "2026-12-05");
+  assert.equal(flagged.largeShare, 1);
+  assert.equal(flagged.level, "RETRAIN");
+});
+
+test("the level is read on ordinary days only, so a misjudged promotion or gift season is not carried into ordinary weeks", () => {
+  const { ordinaryWindows, levelWindows } = require("../src/modules/ai-forecast/forecast-accuracy");
+  const { addDays } = require("../src/modules/ai-insights/snapshot/build-snapshot");
+  // Four weeks of a product forecast at 20 a day (the shop's factors had already doubled the special days from 10); its
+  // ordinary days sold as forecast, its promotion and gift days three times the plain forecast.
+  const days = [];
+  for (const asOf of ["2026-11-01", "2026-11-08", "2026-11-15", "2026-11-22"]) {
+    for (let step = 1; step <= 7; step++) {
+      const special = step <= 3;
+      const tag = step === 1 ? { plannedDiscount: 0.2, actualDiscount: 0.2 } : {};
+      days.push({
+        block: `v|${asOf}`, variantId: "v", asOf, day: addDays(asOf, step), predicted: special ? 10 : 20, factor: special ? 2 : 1,
+        actual: special ? 30 : 20, plannedDiscount: 0, actualDiscount: 0, events: special && step > 1 ? [{ group: "gift", phase: "BUILDUP", occasion: "x" }] : [], ...tag,
+      });
+    }
+  }
+  const windows = ordinaryWindows(days).get("v");
+  assert.deepEqual(windows.map((w) => w.asOf), ["2026-11-22", "2026-11-15", "2026-11-08", "2026-11-01"]);
+  assert.deepEqual([windows[0].actual, windows[0].rawPredicted], [80, 80]);
+  assert.equal(computeCorrection(windows).scale, 1);
+  // Read over whole weeks the same product looked 25% under-forecast and would have been raised.
+  assert.equal(computeCorrection(windows.map((w) => ({ ...w, actual: w.actual + 90, rawPredicted: w.rawPredicted + 60 }))).reason, "APPLIED");
+  // A week with fewer than three ordinary days says nothing; a product never judged day by day keeps its whole weeks.
+  const thin = days.filter((day) => !(day.asOf === "2026-11-22" && day.day > "2026-11-25" && day.day < "2026-11-28"));
+  assert.equal(ordinaryWindows(thin).get("v").length, 3);
+  const level = levelWindows(days, new Map([["v", [win("d1", 1, 1)]], ["fallback", [win("d2", 9, 5)]]]));
+  assert.equal(level.get("v").length, 4);
+  assert.deepEqual(level.get("fallback"), [win("d2", 9, 5)]);
+  // A judged product whose weeks were all special has no ordinary week yet: it waits instead of going unlisted.
+  const special = days.filter((day) => day.day <= addDays(day.asOf, 3)).map((day) => ({ ...day, block: `s|${day.asOf}`, variantId: "s" }));
+  const waiting = levelWindows([...days, ...special], new Map([["s", [win("d3", 9, 5)]]]));
+  assert.deepEqual(waiting.get("s"), []);
+  assert.equal(computeCorrection(waiting.get("s")).reason, "NOT_ENOUGH_WINDOWS");
+});

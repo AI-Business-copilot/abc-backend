@@ -36,6 +36,16 @@ export const BEHAVIOUR_RULES = {
   flatError: 0.15,
   /** Products a category needs before its pooled sales speak for a product without a reaction of its own. */
   minPeers: 2,
+  /**
+   * Standard errors around a product's own lift within which a borrowed reaction still fits it. One, not `certainty`: a
+   * product whose own sales lean clearly away from its category's reaction does not take it, even before they are sure.
+   */
+  fitCertainty: 1,
+  /**
+   * Share of a category's expected units, among its products with occasions of their own, that must fit the category's
+   * reaction before a product without a reaction takes it: one best seller must not speak for products that sell otherwise.
+   */
+  minAgreement: 0.7,
 } as const;
 
 export interface SalesRecord {
@@ -71,6 +81,11 @@ export interface Segment {
   reaction: Reaction | null;
   lift: number | null;
   occasions: number;
+  /**
+   * Why a product without a reaction of its own did not take its category's: its own sales lean another way
+   * (OWN_DIFFERS), or the category's products do not react alike (CATEGORY_MIXED).
+   */
+  declined?: "OWN_DIFFERS" | "CATEGORY_MIXED";
 }
 
 const round = (value: number, digits = 3) => Number(value.toFixed(digits));
@@ -94,6 +109,25 @@ export function certainReaction(lift: number, expected: number, baselineUnits: n
   const reaction = reactionOf(lift);
   if (reaction === "FLAT") return error <= rules.flatError ? "FLAT" : null;
   return low > 1 || high < 1 ? reaction : null;
+}
+
+/** The lifts a reaction stands for. */
+function rangeOf(reaction: Reaction): [number, number] {
+  const rules = BEHAVIOUR_RULES;
+  return reaction === "STRONG_UP" ? [rules.strong, Infinity] : reaction === "UP" ? [rules.up, rules.strong]
+    : reaction === "FLAT" ? [rules.down, rules.up] : [0, rules.down];
+}
+
+/**
+ * Whether a reaction fits what a product's own sales say: its lift, give or take `fitCertainty` standard errors, reaches the
+ * reaction's range. A product without occasions of its own says nothing against any reaction.
+ */
+export function fitsReaction(own: Pick<DimensionBehaviour, "lift" | "expected" | "baselineUnits" | "occasions">, reaction: Reaction): boolean {
+  const rules = BEHAVIOUR_RULES;
+  if (!own.occasions || own.lift === null || own.expected <= 0) return true;
+  const error = Math.sqrt(rules.dispersion * (1 / own.expected + 1 / Math.max(own.baselineUnits, 1))) * own.lift;
+  const [min, max] = rangeOf(reaction);
+  return own.lift + rules.fitCertainty * error >= min && own.lift - rules.fitCertainty * error <= max;
 }
 
 /** Each day's event group, if the day is in the build-up (or the days of) an event. */
@@ -182,7 +216,11 @@ export function measureBehaviour(record: SalesRecord, events: ReadonlyArray<{ id
 
 /**
  * The segment of every product on every dimension: its own reaction when its history vouches for one, otherwise the reaction
- * of its category (nearest first) read on the pooled sales of the category's products, otherwise none.
+ * of its category (nearest first) read on the pooled sales of the category's products, otherwise none (the shop as a whole).
+ *
+ * A category speaks for a product only when its products react alike (one best seller must not label the rest) and when the
+ * product's own sales, thin as they are, do not lean another way: a cleanser that sold as usual on gift days does not take
+ * "sells much more" from a make-up category whose lipsticks did.
  */
 export function segmentsOf(
   products: ReadonlyArray<{ variantId: string; categoryPath: readonly string[]; behaviour: ProductBehaviour }>,
@@ -191,22 +229,26 @@ export function segmentsOf(
   const result: Record<string, Record<Dimension, Segment>> = {};
   for (const product of products) result[product.variantId] = {} as Record<Dimension, Segment>;
   for (const dimension of DIMENSIONS) {
-    const pooled = new Map<string, { actual: number; expected: number; baselineUnits: number; occasions: number; products: number }>();
+    const pooled = new Map<string, { actual: number; expected: number; baselineUnits: number; occasions: number; members: DimensionBehaviour[] }>();
     for (const product of products) {
       const own = product.behaviour[dimension];
       if (!own.occasions) continue;
       for (const category of product.categoryPath) {
-        const entry = pooled.get(category) ?? { actual: 0, expected: 0, baselineUnits: 0, occasions: 0, products: 0 };
+        const entry = pooled.get(category) ?? { actual: 0, expected: 0, baselineUnits: 0, occasions: 0, members: [] };
         entry.actual += own.actual; entry.expected += own.expected; entry.baselineUnits += own.baselineUnits;
-        entry.occasions = Math.max(entry.occasions, own.occasions); entry.products += 1;
+        entry.occasions = Math.max(entry.occasions, own.occasions); entry.members.push(own);
         pooled.set(category, entry);
       }
     }
-    const categoryReaction = new Map<string, { reaction: Reaction | null; lift: number }>();
+    // A category's reaction, and whether its products agree with it (weighted by the units each was expected to sell).
+    const categoryReaction = new Map<string, { reaction: Reaction; lift: number; alike: boolean }>();
     for (const [category, entry] of pooled) {
       const lift = (entry.actual + rules.prior) / (entry.expected + rules.prior);
-      const enough = entry.products >= rules.minPeers && entry.occasions >= rules.minOccasions && entry.expected >= rules.minExpected;
-      categoryReaction.set(category, { reaction: enough ? certainReaction(lift, entry.expected, entry.baselineUnits) : null, lift: round(lift) });
+      const enough = entry.members.length >= rules.minPeers && entry.occasions >= rules.minOccasions && entry.expected >= rules.minExpected;
+      const reaction = enough ? certainReaction(lift, entry.expected, entry.baselineUnits) : null;
+      if (!reaction) continue;
+      const agreeing = entry.members.filter((member) => fitsReaction(member, reaction)).reduce((sum, member) => sum + member.expected, 0);
+      categoryReaction.set(category, { reaction, lift: round(lift), alike: agreeing >= rules.minAgreement * entry.expected });
     }
     for (const product of products) {
       const own = product.behaviour[dimension];
@@ -216,11 +258,17 @@ export function segmentsOf(
         };
         continue;
       }
-      const category = product.categoryPath.find((id) => categoryReaction.get(id)?.reaction);
-      const borrowed = category ? categoryReaction.get(category)! : null;
-      result[product.variantId][dimension] = borrowed
-        ? { segment: `${dimension}:${borrowed.reaction}`, source: "CATEGORY", reaction: borrowed.reaction, lift: borrowed.lift, occasions: own.occasions }
-        : { segment: null, source: "NONE", reaction: null, lift: own.lift, occasions: own.occasions };
+      const candidates = product.categoryPath.flatMap((id) => (categoryReaction.has(id) ? [categoryReaction.get(id)!] : []));
+      const borrowed = candidates.find((candidate) => candidate.alike && fitsReaction(own, candidate.reaction));
+      if (borrowed) {
+        result[product.variantId][dimension] = {
+          segment: `${dimension}:${borrowed.reaction}`, source: "CATEGORY", reaction: borrowed.reaction, lift: borrowed.lift, occasions: own.occasions,
+        };
+        continue;
+      }
+      const declined = candidates.some((candidate) => !fitsReaction(own, candidate.reaction)) ? "OWN_DIFFERS" as const
+        : candidates.length ? "CATEGORY_MIXED" as const : undefined;
+      result[product.variantId][dimension] = { segment: null, source: "NONE", reaction: null, lift: own.lift, occasions: own.occasions, ...(declined ? { declined } : {}) };
     }
   }
   return result;

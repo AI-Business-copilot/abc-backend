@@ -52,7 +52,7 @@ test("compares later segments against their exact dates without dividing or exte
 
 test("later segment comparisons honor publication time, completion and stock evidence", () => {
   const asOf = "2025-01-01";
-  const late = new Date("2025-01-08T17:00:00Z");
+  const late = new Date("2025-01-08T23:00:00Z"); // 6:00 on the segment's first day
   assert.equal(evaluateForecastSegments(asOf, late, predictions, "2025-01-02", "2025-01-29", sales, flags)[0].status, "PARTIAL_START");
   assert.equal(evaluateForecastSegments(asOf, null, predictions, "2025-01-02", "2025-01-29", sales, flags)[0].status, "PUBLICATION_UNKNOWN");
   assert.equal(evaluateForecastSegments(asOf, issued, predictions, "2025-01-02", "2025-01-14", sales, flags)[0].status, "PENDING");
@@ -72,7 +72,7 @@ test("next-day forecast uses day 2 through 29 and rejects late publication", () 
     ["2025-01-03", "2025-01-16", 28, "COMPARABLE"],
     ["2025-01-03", "2025-01-30", 56, "COMPARABLE"],
   ]);
-  const boundary = new Date("2025-01-02T17:00:00Z");
+  const boundary = new Date("2025-01-02T23:00:00Z"); // 6:00 on 3/1, the first day the next-day forecast counts
   assert.equal(evaluateNextDayForecast("2025-01-01", boundary, predictions, "2025-01-02", "2025-01-30", values, evidence)[0].status, "PARTIAL_START");
   evidence[28] = null;
   const partial = evaluateNextDayForecast("2025-01-01", issued, predictions, "2025-01-02", "2025-01-29", values, evidence);
@@ -99,10 +99,10 @@ test("history response uses run completion and exposes both later segment evalua
   ];
   const tx = { $queryRaw: async () => rows.shift() };
   const result = await forecastHistoryInTransaction(tx, "business", "variant", "2025-02-01");
-  // Nothing was sold on the first days, so the forecast published during them had not missed any sale.
-  assert.equal(result.items[0].evaluations[0].status, "COMPARABLE");
+  // The run finished at 8:00 on 9/1: too late for the windows starting on 2/1 and 9/1, whatever those days sold.
+  assert.equal(result.items[0].evaluations[0].status, "PARTIAL_START");
   assert.deepEqual(result.items[0].segmentEvaluations.map((row) => [row.predicted, row.status]), [
-    [14, "COMPARABLE"], [42, "COMPARABLE"],
+    [14, "PARTIAL_START"], [42, "COMPARABLE"],
   ]);
   assert.deepEqual(result.items[0].nextDayEvaluation, { status: "UNAVAILABLE", reason: "NOT_RECORDED" });
 });
@@ -120,14 +120,19 @@ test("history evaluates only the shifted forecast stored with the original snaps
   ]);
 });
 
-test("a forecast published before the first sale of its first day still compares like a full window", () => {
-  const first = (day) => ({ "2025-01-02": new Date("2025-01-02T04:00:00Z") })[day] ?? null;
-  const before = new Date("2025-01-01T19:00:00Z");
-  const after = new Date("2025-01-02T05:00:00Z");
-  assert.equal(evaluateForecast("2025-01-01", before, predictions, "2025-01-02", "2025-01-29", sales, flags, first)[0].status, "COMPARABLE");
-  assert.equal(evaluateForecast("2025-01-01", after, predictions, "2025-01-02", "2025-01-29", sales, flags, first)[0].status, "PARTIAL_START");
-  assert.equal(evaluateForecast("2025-01-01", after, predictions, "2025-01-02", "2025-01-29", sales, flags, () => null)[0].status, "COMPARABLE");
-  assert.equal(evaluateNextDayForecast("2025-01-01", after, predictions, "2025-01-02", "2025-01-30", [0, ...sales], [false, ...flags], first)[0].status, "COMPARABLE");
+test("whether the first day counts depends on when the forecast came out, never on what that day sold", () => {
+  const nightly = new Date("2025-01-01T19:00:00Z"); // 2:00 on 2/1
+  const late = new Date("2025-01-02T05:00:00Z"); // 12:00 on 2/1
+  const quiet = Array(28).fill(0);
+  // Published at 2 in the morning: the first day counts whole.
+  assert.equal(evaluateForecast("2025-01-01", nightly, predictions, "2025-01-02", "2025-01-29", sales, flags)[0].status, "COMPARABLE");
+  assert.equal(evaluateForecast("2025-01-01", new Date("2025-01-01T22:59:59Z"), predictions, "2025-01-02", "2025-01-29", sales, flags)[0].status, "COMPARABLE");
+  // Published at noon the first day is lost, the same whether it sold or not: keeping the days that sold nothing would
+  // leave only first days without sales and make every late forecast look too high.
+  assert.equal(evaluateForecast("2025-01-01", late, predictions, "2025-01-02", "2025-01-29", sales, flags)[0].status, "PARTIAL_START");
+  assert.equal(evaluateForecast("2025-01-01", late, predictions, "2025-01-02", "2025-01-29", quiet, flags)[0].status, "PARTIAL_START");
+  // The next-day forecast starts the day after, so the same late run still counts whole.
+  assert.equal(evaluateNextDayForecast("2025-01-01", late, predictions, "2025-01-02", "2025-01-30", [0, ...sales], [false, ...flags])[0].status, "COMPARABLE");
 });
 
 test("history response keeps only nightly forecasts and exposes the forecast before its correction", async () => {

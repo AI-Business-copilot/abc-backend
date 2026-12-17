@@ -19,6 +19,7 @@
     "demo:base": "ts-node --transpile-only scripts/demo-shop/seed-base.ts",
     "demo:run": "ts-node --transpile-only scripts/demo-shop/run.ts",
     "demo:preview": "ts-node --transpile-only scripts/demo-shop/preview.ts",
+    "forecast:walkforward": "ts-node --transpile-only scripts/forecast-walkforward.ts",
     "demo:verify": "ts-node --transpile-only scripts/demo-shop/verify.ts",
     "demo:wipe": "ts-node --transpile-only scripts/demo-shop/wipe.ts",
     "test:unit": "node scripts/run-tests.cjs unit",
