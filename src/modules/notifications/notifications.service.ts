@@ -1,10 +1,10 @@
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import { HttpError } from "../../shared/http/http-error";
 
-export type NotificationScope = { businessId: string; userId: string; permissions: string[] };
+export type NotificationScope = { businessId: string; userId: string; permissions: string[]; checkBankSetup?: boolean };
 export type Notification = {
   id: string;
-  type: "LOT_EXPIRY" | "SCRAP_PENDING" | "AUDIT_ASSIGNED" | "SCRAP_ASSIGNED";
+  type: "LOT_EXPIRY" | "SCRAP_PENDING" | "AUDIT_ASSIGNED" | "SCRAP_ASSIGNED" | "SCRAP_RESULT" | "BANK_SETUP_REQUIRED" | "PAYMENT_RECONCILIATION";
   title: string;
   message: string;
   href: string;
@@ -20,7 +20,10 @@ export async function activeNotifications(scope: NotificationScope, now = new Da
     timeZone: "Asia/Ho_Chi_Minh", year: "numeric", month: "2-digit", day: "2-digit",
   }).format(now) + "T00:00:00Z");
   const cutoff = new Date(today.getTime() + 60 * 86400000);
-  const [lots, scraps, tasks, scrapTasks] = await Promise.all([
+  // A settled order is an event, not a standing task, so its notice only stays in the inbox for a
+  // while instead of every order ever approved showing up again.
+  const resultCutoff = new Date(now.getTime() - 30 * 86400000);
+  const [lots, scraps, tasks, scrapTasks, secondCounterOrders, scrapResults] = await Promise.all([
     can("inventory.read") && can("inventory.lot.read") ? prisma.productLotItem.findMany({
       where: { businessId, status: { in: ["HEALTHY", "WARNING", "UNUSABLE"] },
         expirationDate: { lte: cutoff }, inventoryBalances: { some: { businessId, quantityOnHand: { gt: 0 } } } },
@@ -44,8 +47,44 @@ export async function activeNotifications(scope: NotificationScope, now = new Da
         variant: { select: { sku: true, template: { select: { name: true } } } },
       },
     }) : [],
+    // F08: the second counter was handed an order, so it waits for their answer.
+    can("inventory.read") && can("inventory.lot.read") ? prisma.scrapOrder.findMany({
+      where: { businessId, secondCounterUserId: userId, secondCounterStatus: "PENDING", status: "PENDING" },
+      select: { id: true, scrapCode: true, scrapQty: true, createdAt: true },
+    }) : [],
+    // F08: the order this member raised or counted was approved, rejected or cancelled, so they
+    // learn the outcome. Only the members on the order hear it, not the whole shop.
+    can("inventory.read") ? prisma.scrapOrder.findMany({
+      where: {
+        businessId,
+        OR: [{ createdBy: userId }, { secondCounterUserId: userId }],
+        AND: [{ OR: [
+          { status: "COMPLETED", approvedAt: { gte: resultCutoff } },
+          { status: "REJECTED", rejectedAt: { gte: resultCutoff } },
+          { status: "CANCELLED", cancelledAt: { gte: resultCutoff } },
+        ] }],
+      },
+      select: { id: true, scrapCode: true, status: true, approvedAt: true, rejectedAt: true, cancelledAt: true },
+    }) : [],
   ]);
   const notifications: Notification[] = [];
+  if (scope.checkBankSetup) {
+    // Persisted OWNER membership, independent of assignable permissions or client role headers.
+    const owner = await prisma.businessMembership.findFirst({
+      where: { businessId, userId, status: "ACTIVE", business: { status: "ACTIVE" }, role: { code: "OWNER" } }, select: { id: true },
+    });
+    if (owner) {
+      const settings = await prisma.businessPaymentSettings.findUnique({ where: { businessId } });
+      if ((!settings?.bankBin || !settings?.payosConnectionId) && settings?.setupRequestedAt) notifications.push({
+        id: `bank-setup:${businessId}:${settings.setupRequestedAt.toISOString()}`,
+        type: "BANK_SETUP_REQUIRED", title: settings?.bankBin ? "Cần kết nối thanh toán tự động" : "Cần thêm ngân hàng nhận tiền",
+        message: "Thu ngân cần thanh toán chuyển khoản. Vui lòng thiết lập ngân hàng và kết nối PayOS riêng của cửa hàng để tự xác nhận tiền vào.",
+        href: "/app/business/payments", occurredAt: settings.setupRequestedAt.toISOString(),
+      });
+      const payments = await prisma.order.findMany({ where: { businessId, status: "DRAFT", paymentAttentionAt: { not: null } }, select: { id: true, orderCode: true, paymentAttentionAt: true } });
+      for (const order of payments) notifications.push({ id: `payment-reconcile:${order.id}`, type: "PAYMENT_RECONCILIATION", title: "Đã nhận tiền, đơn cần xử lý", message: `${order.orderCode}: tiền đã được xác minh nhưng chưa hoàn tất đơn. Kiểm tra ca bán, tồn kho và khuyến mãi; không yêu cầu khách chuyển lại.`, href: `/sales/${order.id}`, occurredAt: order.paymentAttentionAt!.toISOString() });
+    }
+  }
   for (const lot of lots) {
     const days = Math.round((lot.expirationDate.getTime() - today.getTime()) / 86400000);
     const stage = days < 0 ? "expired" : days <= 7 ? "unusable" : "warning";
@@ -82,6 +121,26 @@ export async function activeNotifications(scope: NotificationScope, now = new Da
     href: "/inventory/lots",
     occurredAt: (task.scrapAssignedAt ?? new Date(0)).toISOString(),
   });
+  for (const order of secondCounterOrders) notifications.push({
+    id: `scrap-second-counter:${order.id}`, type: "SCRAP_ASSIGNED",
+    title: "Bạn được giao kiểm kê thứ hai",
+    message: `${order.scrapCode}: bạn được giao việc kiểm kê thứ hai, đang chờ bạn nhận việc hoặc từ chối.`,
+    href: `/inventory/scrap/${order.id}`,
+    occurredAt: (order.createdAt ?? new Date(0)).toISOString(),
+  });
+  for (const order of scrapResults) {
+    const at = order.approvedAt ?? order.rejectedAt ?? order.cancelledAt;
+    if (!at) continue;
+    const [title, message] = order.status === "COMPLETED"
+      ? ["Phiếu hủy đã được duyệt", `${order.scrapCode}: phiếu hủy đã được chủ cửa hàng duyệt.`]
+      : order.status === "REJECTED"
+        ? ["Phiếu hủy bị từ chối", `${order.scrapCode}: phiếu hủy đã bị từ chối. Mở phiếu để xem lý do.`]
+        : ["Phiếu hủy đã bị hủy", `${order.scrapCode}: phiếu hủy đã bị chủ cửa hàng hủy.`];
+    notifications.push({
+      id: `scrap-result:${order.id}:${order.status}`, type: "SCRAP_RESULT", title, message,
+      href: `/inventory/scrap/${order.id}`, occurredAt: at.toISOString(),
+    });
+  }
   return notifications.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt) || a.id.localeCompare(b.id));
 }
 

@@ -6,9 +6,10 @@ const D = (n) => new Prisma.Decimal(n);
 const id = "11111111-1111-4111-8111-111111111111";
 const businessId = "22222222-2222-4222-8222-222222222222";
 const variantId = "33333333-3333-4333-8333-333333333333";
-let order, supplier, receiptCount, receiptSum, returnSum;
+let order, supplier, receiptCount, receiptSum, returnSum, owner;
 const calls = [];
 const tx = {
+  businessMembership: { findFirst: async ({ where }) => { calls.push(["approvalMembership", where]); return owner ? { id } : null; } },
   user: { findUnique: async () => ({ id, status: "ACTIVE" }) },
   supplier: {
     findFirst: async ({ where }) => { calls.push(["supplier", where]); return supplier; },
@@ -22,7 +23,7 @@ const tx = {
     updateMany: async ({ where, data }) => { calls.push(["replenishmentWrite", { where, data }]); return { count: 0 }; },
   },
   supplierProduct: { findMany: async () => [{ variantId, minOrderQty: 1, orderMultiple: 1, isActive: true }] },
-  productVariant: { findMany: async ({ where }) => { calls.push(["variants", where]); return [{ id: variantId }]; } },
+  productVariant: { count: async () => 1, findMany: async ({ where }) => { calls.push(["variants", where]); return [{ id: variantId }]; } },
   purchaseOrderItem: {
     deleteMany: async ({ where }) => calls.push(["deleteItems", where]),
     update: async ({ where, data }) => calls.push(["updateItem", { where, data }]),
@@ -40,10 +41,10 @@ const { PurchasesLifecycleService } = require("../src/modules/purchases/purchase
 const { assertUsableLot } = require("../src/modules/purchases/purchases-write.service.ts");
 const service = new PurchasesLifecycleService();
 beforeEach(() => {
-  calls.length = 0; receiptCount = 0;
-  order = { id, businessId, supplierId: id, poCode: "PO-1", status: "ORDERED", orderDate: new Date("2026-10-01"), expectedDeliveryDate: new Date("2026-10-02"),
+  calls.length = 0; receiptCount = 0; owner = true;
+  order = { id, businessId, supplierId: id, poCode: "PO-1", status: "DRAFT", orderDate: new Date("2026-10-01"), expectedDeliveryDate: new Date("2026-10-02"),
     purchaseOrderItems: [{ id, variantId, orderedQty: 10, receivedQty: 0, unitPrice: D(20) }] };
-  supplier = { id, isActive: true, debtAmount: D(90) }; receiptSum = { totalAmount: D(100), paidAmount: D(30) }; returnSum = D(10);
+  supplier = { id, isActive: true, debtAmount: D(90), paymentPolicy: "INSTALLMENTS", maxPayments: 3 }; receiptSum = { totalAmount: D(100), paidAmount: D(30) }; returnSum = D(10);
 });
 
 test("PO update preserves existing item IDs and scopes lookups", async () => {
@@ -106,24 +107,24 @@ test("editing received PO, unknown fields or invalid dates fails before writes",
 });
 
 test("cancel only unreceived orders, return linked suggestions to pending, and allow repeating cancellation", async () => {
-  assert.equal((await service.finishOrder(businessId, "auth", id, "cancel")).status, "CANCELLED");
+  assert.equal((await service.finishOrder(businessId, "auth", id, "cancel", { reason: "Supplier cancelled" })).status, "CANCELLED");
   assert.deepEqual(calls.find(([key]) => key === "replenishmentWrite")[1], {
     where: { businessId, poId: id, status: "ORDERED" },
     data: { status: "PENDING", poId: null, snoozeUntil: null, handledBy: null, handledAt: null },
   });
   order.status = "CANCELLED";
-  assert.equal((await service.finishOrder(businessId, "auth", id, "cancel")).status, "CANCELLED");
+  assert.equal((await service.finishOrder(businessId, "auth", id, "cancel", { reason: "Supplier cancelled" })).status, "CANCELLED");
   order.status = "PARTIALLY_RECEIVED"; order.purchaseOrderItems[0].receivedQty = 4;
-  await assert.rejects(service.finishOrder(businessId, "auth", id, "cancel"), (err) => err.statusCode === 409);
+  await assert.rejects(service.finishOrder(businessId, "auth", id, "cancel", { reason: "Supplier cancelled" }), (err) => err.statusCode === 409);
 });
 
 test("close short only partial orders and preserve receipt quantities", async () => {
-  await assert.rejects(service.finishOrder(businessId, "auth", id, "close"), (err) => err.statusCode === 409);
+  await assert.rejects(service.finishOrder(businessId, "auth", id, "close", { reason: "Supplier short delivery" }), (err) => err.statusCode === 409);
   order.status = "PARTIALLY_RECEIVED"; order.purchaseOrderItems[0].receivedQty = 4;
-  const result = await service.finishOrder(businessId, "auth", id, "close");
+  const result = await service.finishOrder(businessId, "auth", id, "close", { reason: "Supplier short delivery" });
   assert.equal(result.status, "CLOSED_SHORT"); assert.equal(result.purchaseOrderItems[0].receivedQty, 4);
   order.status = "COMPLETED";
-  await assert.rejects(service.finishOrder(businessId, "auth", id, "close"), (err) => err.statusCode === 409);
+  await assert.rejects(service.finishOrder(businessId, "auth", id, "close", { reason: "Supplier short delivery" }), (err) => err.statusCode === 409);
 });
 
 test("debt preview includes received receipts and completed return credits without writing", async () => {
@@ -150,7 +151,7 @@ test("expired lot validation uses Vietnam date and allows expiration day", () =>
 
 test("foreign/missing PO and supplier return 404", async () => {
   order = null;
-  await assert.rejects(service.finishOrder(businessId, "auth", id, "cancel"), (err) => err.statusCode === 404);
+  await assert.rejects(service.finishOrder(businessId, "auth", id, "cancel", { reason: "Supplier cancelled" }), (err) => err.statusCode === 404);
   supplier = null;
   await assert.rejects(service.reconcileDebt(businessId, "auth", id), (err) => err.statusCode === 404);
 });
@@ -160,4 +161,65 @@ test("unchanged legacy lines allow document edits after supplier retirement, buy
   const saved = await service.updateOrder(businessId, "auth", id, { expectedDeliveryDate: "2026-10-03" });
   assert.equal(saved.expectedDeliveryDate.toISOString().slice(0, 10), "2026-10-03");
   await assert.rejects(service.updateOrder(businessId, "auth", id, { items: [{ variantId, orderedQty: 15, unitPrice: "25" }] }), err => err.statusCode === 409);
+});
+
+test("owner approval snapshots selected payment terms and records the responsible user", async () => {
+  const body = { expectedOrderFingerprint: require("../src/modules/purchases/purchases-fingerprint.ts").orderFingerprint(order), supplierReference: "Email NCC-100", paymentTerms: "Pay each received delivery; balance due on agreed date", paymentDueDate: "2099-12-31" };
+  const saved = await service.confirmDraft(businessId, "auth", id, body);
+  assert.equal(saved.status, "ORDERED");
+  assert.equal(saved.paymentPolicy, "INSTALLMENTS"); assert.equal(saved.maxPayments, 3);
+  assert.equal(saved.paymentDueDate.toISOString().slice(0, 10), "2099-12-31");
+  assert.equal(saved.lifecycleHistory.at(-1).supplierReference, "Email NCC-100");
+  assert.equal(saved.lifecycleHistory.at(-1).userId, id);
+  assert.equal(saved.lifecycleHistory.at(-1).action, "CONFIRMED");
+});
+
+test("confirmed orders cannot be silently amended; draft cancellation and short closure retain evidence", async () => {
+  order.status = "ORDERED";
+  await assert.rejects(service.updateOrder(businessId, "auth", id, { poCode: "PO-CHANGED" }), err => err.statusCode === 409);
+  await assert.rejects(service.finishOrder(businessId, "auth", id, "cancel", {}), err => err.statusCode === 400);
+  order.status = "PARTIALLY_RECEIVED"; order.purchaseOrderItems[0].receivedQty = 4;
+  const saved = await service.finishOrder(businessId, "auth", id, "close", { reason: "NCC cannot supply remaining six" });
+  assert.equal(saved.lifecycleHistory.at(-1).reason, "NCC cannot supply remaining six");
+  assert.equal(saved.purchaseOrderItems[0].receivedQty, 4);
+});
+
+test("staff cannot approve purchases even with client-declared owner flags", async () => {
+  owner = false;
+  await assert.rejects(service.confirmDraft(businessId, "auth", id, { role: "OWNER", isOwner: true, expectedOrderFingerprint: require("../src/modules/purchases/purchases-fingerprint.ts").orderFingerprint(order) }), err => err.statusCode === 403);
+  assert.equal(calls.some(([name]) => name === "orderWrite"), false);
+  const where = calls.find(([name]) => name === "approvalMembership")[1];
+  assert.deepEqual(where, { businessId, userId: id, status: "ACTIVE", role: { code: "OWNER" }, business: { status: "ACTIVE" } });
+});
+
+test("approval uses supplier defaults without invented mandatory notes and rejects stale reviews", async () => {
+  const { orderFingerprint } = require("../src/modules/purchases/purchases-fingerprint.ts");
+  const expectedOrderFingerprint = orderFingerprint(order);
+  supplier.paymentTerms = "Supplier allows installments"; supplier.paymentDueDays = 7;
+  const saved = await service.confirmDraft(businessId, "auth", id, { expectedOrderFingerprint });
+  assert.equal(saved.paymentPolicy, "INSTALLMENTS"); assert.equal(saved.maxPayments, 3);
+  assert.equal((saved.paymentDueDate - saved.orderDate) / 86400000, 7);
+  assert.equal(saved.lifecycleHistory.at(-1).supplierReference, null);
+  order.purchaseOrderItems[0].orderedQty = 20;
+  await assert.rejects(service.confirmDraft(businessId, "auth", id, { expectedOrderFingerprint }), err => err.statusCode === 409);
+});
+
+test("staff can withdraw a draft but cannot cancel approved purchases or close shortages", async () => {
+  owner = false;
+  assert.equal((await service.finishOrder(businessId, "auth", id, "cancel", { reason: "Draft no longer needed" })).status, "CANCELLED");
+  order.status = "ORDERED";
+  await assert.rejects(service.finishOrder(businessId, "auth", id, "cancel", { reason: "Changed mind" }), err => err.statusCode === 403);
+  await assert.rejects(service.reconcileDebt(businessId, "auth", id, { apply: true, expectedDebtAmount: "90" }), err => err.statusCode === 403);
+});
+
+test("approval requires a structured policy, rejects invalid limits, and snapshots an owner override", async () => {
+  const { orderFingerprint } = require("../src/modules/purchases/purchases-fingerprint.ts");
+  const expectedOrderFingerprint = orderFingerprint(order);
+  supplier.paymentPolicy = null; supplier.maxPayments = null;
+  await assert.rejects(service.confirmDraft(businessId, "auth", id, { expectedOrderFingerprint, paymentTerms: "Pay at most three times" }), err => err.statusCode === 400);
+  for (const maxPayments of [null, 0, -1, 1.5, 1001, "3"]) await assert.rejects(service.confirmDraft(businessId, "auth", id, { expectedOrderFingerprint, paymentPolicy: "INSTALLMENTS", maxPayments }), err => err.statusCode === 400);
+  const saved = await service.confirmDraft(businessId, "auth", id, { expectedOrderFingerprint, paymentPolicy: "INSTALLMENTS", maxPayments: 3 });
+  supplier.maxPayments = 1;
+  assert.equal(saved.maxPayments, 3); assert.equal(saved.paymentPolicy, "INSTALLMENTS");
+  assert.equal(saved.lifecycleHistory.at(-1).maxPayments, "3");
 });

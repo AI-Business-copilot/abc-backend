@@ -12,6 +12,7 @@ import fo3Routes from "./docs/fo3.routes";
 import fo4Routes from "./docs/fo4.routes";
 import fo5Routes from "./docs/fo5.routes";
 import { errorHandler } from "./shared/http/error-handler";
+import { prisma } from "./shared/infrastructure/database/prisma.client";
 
 const app = express();
 
@@ -109,6 +110,17 @@ app.get("/", (req, res) => {
     version: "1.0.0",
     docs: "/api-docs",
   });
+});
+
+// The deploy asks this after shipping an image: it is up only when the database answers too,
+// so a broken migration or a wrong DATABASE_URL is caught before the release is called good.
+app.get("/health", async (_req, res) => {
+  try {
+    await prisma.$queryRaw`SELECT 1`;
+    res.json({ status: "ok" });
+  } catch (error) {
+    res.status(503).json({ status: "unavailable", error: error instanceof Error ? error.message : "database error" });
+  }
 });
 
 app.use(errorHandler);

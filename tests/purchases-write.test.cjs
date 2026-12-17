@@ -20,9 +20,11 @@ function clone(value) {
   return value;
 }
 const tx = {
+  businessMembership: { findFirst: async () => state.owner === false ? null : { id } },
   $queryRaw: async () => [{ id: "44444444-4444-4444-8444-444444444444" }],
   cashShift: { findFirst: async () => state.shift },
-  cashTransaction: { create: async ({ data }) => state.payments.push(data) },
+  vendorReturn: { aggregate: async () => ({ _sum: { totalReturnValue: state.returnCredit ?? D(0) } }) },
+  cashTransaction: { findFirst: async ({ where }) => state.payments.find(p => p.paymentRequestId === where.paymentRequestId) ?? null, create: async ({ data }) => state.payments.push(data) },
   user: { findUnique: async () => ({ id: "actor", status: "ACTIVE" }) },
   supplier: {
     findFirst: async ({ where }) => { calls.push(["supplierScope", where]); return state.supplier; },
@@ -48,7 +50,7 @@ const tx = {
       state.receipt = { id, ...data };
       return state.receipt;
     },
-    findFirst: async ({ where }) => { calls.push(["receiptScope", where]); return state.receipt; },
+    findFirst: async ({ where, include }) => { calls.push(["receiptScope", where]); return include?.po && state.receipt ? { ...state.receipt, po: clone(state.order) } : state.receipt; },
     findUniqueOrThrow: async () => ({ ...state.receipt,
       business: { name: "Cửa hàng A", address: "Địa chỉ cửa hàng", phone: "0901234567" },
       supplier: clone(state.supplier), createdByUser: { fullName: "Người nhận" }, po: { poCode: "PO-001" },
@@ -95,8 +97,22 @@ const databasePath = require.resolve("../src/shared/infrastructure/database/pris
 require.cache[databasePath] = { id: databasePath, filename: databasePath, loaded: true, exports: { prisma: db } };
 const { PurchasesWriteService } = require("../src/modules/purchases/purchases-write.service.ts");
 const service = new PurchasesWriteService();
+const payment = (paidAmount, expectedPaidAmount = "0", paymentRequestId = require("node:crypto").randomUUID()) => ({ paidAmount, expectedPaidAmount, paymentRequestId, paidAt: new Date().toISOString(), paymentMethod: "CASH" });
 const units = (purchaseQty = 2, unitsPerPurchase = 7, purchasePrice = "100") => ({ purchaseUnit: "Thùng", purchaseQty, unitsPerPurchase, purchasePrice });
-const receive = (extra = {}) => ({ receiptCode: "PR-001", paidAmount: "10.00", items: [{ poItemId: itemId, receivedQty: 2, actualCost: "20.00" }], ...extra });
+const receive = (extra = {}) => ({ deliveryReference: "Delivery test evidence", receiptCode: "PR-001", paidAmount: "10.00", items: [{ poItemId: itemId, receivedQty: 2, actualCost: "20.00" }], ...extra });
+
+test("photo-only receiving persists verified metadata atomically and rejects JSON-only pretend attachments", async () => {
+  const photo = { name: "delivery.png", size: 100, sha256: "a".repeat(64), id, storagePath: `purchase-receipts/${businessId}/${id}/photo.png`, mimeType: "image/png", uploadedAt: new Date().toISOString() };
+  const payload = receive({ deliveryReference: null, photoManifest: [{ name: photo.name, size: photo.size, sha256: photo.sha256 }] });
+  await assert.rejects(service.receiveOrder(businessId, "auth", id, payload), error => error.statusCode === 400);
+  assert.equal(state.receipt, null);
+  conflicts = 1;
+  await service.receiveOrder(businessId, "auth", id, payload, undefined, [photo]);
+  assert.deepEqual(state.receipt.documentSnapshot.evidencePhotos, [photo]);
+  assert.equal(state.receipt.deliveryReference, null);
+  assert.equal(state.quantity, 12);
+  assert.equal(state.payments.length, 1);
+});
 beforeEach(() => {
   calls.length = 0; conflicts = 0;
   state = {
@@ -181,7 +197,7 @@ test("create PO rejects past dates using the Vietnam calendar day", async (t) =>
 
 test("create PO scopes supplier and SKU, records actor and leaves stock unchanged", async () => {
   const row = await service.createOrder(businessId, "auth", { poCode: "PO-1", supplierId, expectedDeliveryDate: "2099-12-31", items: [{ variantId, orderedQty: 5, unitPrice: "20" }] });
-  assert.equal(row.businessId, businessId); assert.equal(row.createdBy, "actor"); assert.equal(row.status, "ORDERED");
+  assert.equal(row.businessId, businessId); assert.equal(row.createdBy, "actor"); assert.equal(row.status, "DRAFT");
   assert.equal(calls[0][1].businessId, businessId); assert.equal(calls[1][1].businessId, businessId);
   assert.equal(state.quantity, 10); assert.equal(state.ledger.length, 0);
 });
@@ -198,13 +214,13 @@ test("receiving updates stock, ledger, weighted cost, partial PO and supplier de
 
 test("purchase units are explicit per line; exact package amounts survive indivisible base prices", () => {
   for (const factor of [7, 13, 31]) {
-    const parsed = receiptInput({ receiptCode: "PR-PACK", items: [{ poItemId: itemId, ...units(2, factor, "100") }] });
+    const parsed = receiptInput({ deliveryReference: "Delivery test evidence", receiptCode: "PR-PACK", items: [{ poItemId: itemId, ...units(2, factor, "100") }] });
     assert.equal(parsed.items[0].receivedQty, 2 * factor);
     assert.equal(parsed.items[0].actualCost.toFixed(2), D(100).div(factor).toFixed(2));
     assert.equal(parsed.totalAmount.toFixed(2), "200.00");
     assert.equal(parsed.items[0].unitsPerPurchase, factor);
   }
-  const plain = receiptInput({ receiptCode: "PR-PLAIN", items: [{ poItemId: itemId, receivedQty: 17, actualCost: "10" }] });
+  const plain = receiptInput({ deliveryReference: "Delivery test evidence", receiptCode: "PR-PLAIN", items: [{ poItemId: itemId, receivedQty: 17, actualCost: "10" }] });
   assert.equal(plain.items[0].receivedQty, 17);
   assert.equal(plain.items[0].unitsPerPurchase, null);
 });
@@ -214,12 +230,12 @@ test("incomplete, overflowing or inconsistent purchase-unit payloads are rejecte
     { unitsPerPurchase: undefined }, { purchaseQty: 1.5 }, { unitsPerPurchase: 0 },
     { purchaseUnit: " " }, { purchasePrice: "1.001" }, { purchaseQty: 2147483647 },
     { receivedQty: 2 }, { actualCost: "100" },
-  ]) assert.throws(() => receiptInput({ receiptCode: "PR-BAD", items: [{ poItemId: itemId, ...units(), ...patch }] }));
+  ]) assert.throws(() => receiptInput({ deliveryReference: "Delivery test evidence", receiptCode: "PR-BAD", items: [{ poItemId: itemId, ...units(), ...patch }] }));
 });
 
 test("receiving packages uses converted stock and exact value, then allows a loose-unit delivery", async () => {
   state.order.purchaseOrderItems[0].orderedQty = 17;
-  const payload = { receiptCode: "PR-PACK", paidAmount: "0", items: [{ poItemId: itemId, ...units() }] };
+  const payload = { deliveryReference: "Delivery test evidence", receiptCode: "PR-PACK", paidAmount: "0", items: [{ poItemId: itemId, ...units() }] };
   await service.receiveOrder(businessId, "auth", id, payload);
   assert.equal(state.quantity, 24);
   assert.equal(state.order.purchaseOrderItems[0].receivedQty, 14);
@@ -230,14 +246,14 @@ test("receiving packages uses converted stock and exact value, then allows a loo
   assert.equal(state.ledger[0].totalCostValue.toFixed(2), "200.00");
   assert.equal(state.supplier.debtAmount.toFixed(2), "200.00");
   assert.equal(state.variant.costPrice.toFixed(2), "12.50");
-  await service.receiveOrder(businessId, "auth", id, { receiptCode: "PR-LOOSE", items: [{ poItemId: itemId, receivedQty: 3, actualCost: "15" }] });
+  await service.receiveOrder(businessId, "auth", id, { deliveryReference: "Delivery test evidence", receiptCode: "PR-LOOSE", items: [{ poItemId: itemId, receivedQty: 3, actualCost: "15" }] });
   assert.equal(state.quantity, 27);
   assert.equal(state.order.status, "COMPLETED");
   assert.equal(state.supplier.debtAmount.toFixed(2), "245.00");
 });
 
 test("package over-receipt compares base quantities and rolls back", async () => {
-  await assert.rejects(service.receiveOrder(businessId, "auth", id, { receiptCode: "PR-PACK", items: [{ poItemId: itemId, ...units(1, 7) }] }), /exceeds remaining/);
+  await assert.rejects(service.receiveOrder(businessId, "auth", id, { deliveryReference: "Delivery test evidence", receiptCode: "PR-PACK", items: [{ poItemId: itemId, ...units(1, 7) }] }), /exceeds remaining/);
   assert.equal(state.quantity, 10); assert.equal(state.items.length, 0);
 });
 
@@ -263,7 +279,7 @@ test("receiving persists printable identities atomically and later profile edits
   assert.equal(snapshot.items[0].unit, "Hộp");
   state.supplier.name = "Tên NCC mới";
   state.variant.template.name = "Tên hàng mới";
-  await service.updatePayment(businessId, "auth", id, { paidAmount: "40.00" });
+  await service.updatePayment(businessId, "auth", id, payment("40.00", state.receipt.paidAmount.toFixed(2)));
   assert.deepEqual(state.receipt.documentSnapshot, snapshot);
   assert.equal(state.receipt.paidAmount.toFixed(2), "40.00");
 });
@@ -286,7 +302,7 @@ test("second delivery completes PO; reused receipt code cannot add stock twice",
   await service.receiveOrder(businessId, "auth", id, receive());
   await assert.rejects(service.receiveOrder(businessId, "auth", id, receive()), (err) => err.code === "P2002");
   assert.equal(state.quantity, 12);
-  await service.receiveOrder(businessId, "auth", id, receive({ receiptCode: "PR-002", items: [{ poItemId: itemId, receivedQty: 3, actualCost: "20" }] }));
+  await service.receiveOrder(businessId, "auth", id, receive({ deliveryReference: "Delivery test evidence", receiptCode: "PR-002", items: [{ poItemId: itemId, receivedQty: 3, actualCost: "20" }] }));
   assert.equal(state.order.status, "COMPLETED"); assert.equal(state.quantity, 15);
 });
 
@@ -327,7 +343,7 @@ test("a lot line keeps the near-expiry return terms it was bought on: its own, e
     assert.equal(state.items[0].nearExpiryReturnable, true);
     assert.equal(state.items[0].nearExpiryRefundPct.toFixed(2), "40.00");
     assert.deepEqual([state.items[0].nearExpiryMinDays, state.items[0].nearExpiryMaxDays], [14, 30]);
-    await service.receiveOrder(businessId, "auth", id, receive({ receiptCode: "PR-002", items: [{ poItemId: itemId, receivedQty: 1, actualCost: "20", lotNumber: "LOT-1", expirationDate: "2027-01-01", nearExpiryReturnable: false }] }));
+    await service.receiveOrder(businessId, "auth", id, receive({ deliveryReference: "Delivery test evidence", receiptCode: "PR-002", items: [{ poItemId: itemId, receivedQty: 1, actualCost: "20", lotNumber: "LOT-1", expirationDate: "2027-01-01", nearExpiryReturnable: false }] }));
     assert.equal(state.items[1].nearExpiryReturnable, false);
     assert.equal(state.items[1].nearExpiryRefundPct, null);
   } finally { state.policies = []; }
@@ -346,16 +362,17 @@ test("a lot line whose purchase order asked for less than the policy's minimum o
 test("a SKU without lots carries no return terms and refuses them", async () => {
   await service.receiveOrder(businessId, "auth", id, receive());
   assert.equal("nearExpiryReturnable" in state.items[0], false);
-  await assert.rejects(service.receiveOrder(businessId, "auth", id, receive({ receiptCode: "PR-002", items: [{ poItemId: itemId, receivedQty: 1, actualCost: "20", nearExpiryReturnable: false }] })), (err) => err.statusCode === 400);
+  await assert.rejects(service.receiveOrder(businessId, "auth", id, receive({ deliveryReference: "Delivery test evidence", receiptCode: "PR-002", items: [{ poItemId: itemId, receivedQty: 1, actualCost: "20", nearExpiryReturnable: false }] })), (err) => err.statusCode === 400);
 });
 
 test("cumulative payment reduces debt once and rejects overpayment/decreasing payment", async () => {
   await service.receiveOrder(businessId, "auth", id, receive());
-  await service.updatePayment(businessId, "auth", id, { paidAmount: "25.00" });
+  const installment = payment("25.00", "10.00");
+  await service.updatePayment(businessId, "auth", id, installment);
   assert.equal(state.supplier.debtAmount.toFixed(2), "15.00");
-  await service.updatePayment(businessId, "auth", id, { paidAmount: "25.00" });
+  await service.updatePayment(businessId, "auth", id, installment);
   assert.equal(state.supplier.debtAmount.toFixed(2), "15.00");
-  for (const paidAmount of ["24.00", "40.01"]) await assert.rejects(service.updatePayment(businessId, "auth", id, { paidAmount }), (err) => err.statusCode === 400);
+  for (const paidAmount of ["24.00", "40.01"]) await assert.rejects(service.updatePayment(businessId, "auth", id, payment(paidAmount, "25.00")), (err) => err.statusCode === 400);
   assert.equal(state.receipt.paidAmount.toFixed(2), "25.00");
   assert.equal(state.payments.length, 2);
   assert.equal(state.payments[0].amount.toFixed(2), "10.00");
@@ -367,7 +384,7 @@ test("late failure rolls stock/PO/ledger back; serialization retry applies once"
   state.supplier = null;
   await assert.rejects(service.receiveOrder(businessId, "auth", id, receive()), (err) => err.statusCode === 404);
   assert.equal(state.quantity, 10);
-  state.supplier = { id: supplierId, debtAmount: D("9999999999.99") };
+  state.supplier = { id: supplierId, debtAmount: D("999999999999.99") };
   await assert.rejects(service.receiveOrder(businessId, "auth", id, receive()), (err) => err.statusCode === 400);
   assert.equal(state.quantity, 10); assert.equal(state.ledger.length, 0); assert.equal(state.receipt, null);
   state.supplier.debtAmount = D(0); conflicts = 1;
@@ -392,9 +409,9 @@ test("closed PO, cancelled receipt and missing documents cannot be mutated", asy
   }
   state.order = null;
   await assert.rejects(service.receiveOrder(businessId, "auth", id, receive()), (err) => err.statusCode === 404);
-  await assert.rejects(service.updatePayment(businessId, "auth", id, { paidAmount: "1" }), (err) => err.statusCode === 404);
+  await assert.rejects(service.updatePayment(businessId, "auth", id, payment("1")), (err) => err.statusCode === 404);
   state.receipt = { status: "CANCELLED", totalAmount: D(10), paidAmount: D(0) };
-  await assert.rejects(service.updatePayment(businessId, "auth", id, { paidAmount: "1" }), (err) => err.statusCode === 409);
+  await assert.rejects(service.updatePayment(businessId, "auth", id, payment("1")), (err) => err.statusCode === 409);
   assert.equal(state.quantity, 10);
 });
 
@@ -453,7 +470,144 @@ test("retiring supplier preserves receiving and payment for existing purchase or
   state.supplier.isActive = false;
   await service.receiveOrder(businessId, "auth", id, receive());
   assert.equal(state.receipt.status, "RECEIVED");
-  await service.updatePayment(businessId, "auth", id, { paidAmount: "40.00" });
+  await service.updatePayment(businessId, "auth", id, payment("40.00", state.receipt.paidAmount.toFixed(2)));
   assert.equal(state.receipt.paidAmount.toFixed(2), "40.00");
   assert.equal(state.supplier.debtAmount.toFixed(2), "0.00");
+});
+
+test("receiving keeps delivery evidence and actual time; invalid and future dates cannot create stock", async () => {
+  const receivedAt = "2026-10-01T03:20:00+07:00";
+  await service.receiveOrder(businessId, "auth", id, receive({ receivedAt, deliveryReference: "  NCC-PG-101  ", deliveryNote: "Three still missing" }));
+  assert.equal(state.receipt.deliveryReference, "NCC-PG-101");
+  assert.equal(state.receipt.deliveryNote, "Three still missing");
+  assert.equal(state.receipt.receivedAt.toISOString(), new Date(receivedAt).toISOString());
+  for (const receivedAt of ["2099-01-01T00:00:00Z", "2026-02-30T00:00:00Z", "2026-10-01"]) {
+    assert.throws(() => receiptInput(receive({ receivedAt })), err => err.statusCode === 400);
+  }
+  assert.throws(() => receiptInput(receive({ deliveryReference: " " })), err => err.statusCode === 400);
+  state.order.orderDate = new Date("2026-10-02");
+  await assert.rejects(service.receiveOrder(businessId, "auth", id, receive({ receiptCode: "PR-EARLY", receivedAt })), err => err.statusCode === 400);
+  assert.equal(state.quantity, 12);
+});
+
+test("stale installment is rejected even when its cumulative amount exceeds the current paid amount", async () => {
+  await service.receiveOrder(businessId, "auth", id, receive());
+  await service.updatePayment(businessId, "auth", id, payment("15", "10"));
+  const before = state.payments.length;
+  await assert.rejects(service.updatePayment(businessId, "auth", id, payment("25", "10")), err => err.statusCode === 409);
+  assert.equal(state.receipt.paidAmount.toFixed(2), "15.00");
+  assert.equal(state.payments.length, before);
+  assert.equal(state.supplier.debtAmount.toFixed(2), "25.00");
+});
+
+test("small installments are allowed, retries keep one payment, conflicting request reuse fails", async () => {
+  await service.receiveOrder(businessId, "auth", id, receive());
+  const small = payment("10.01", "10.00");
+  await service.updatePayment(businessId, "auth", id, small);
+  const repeated = await service.updatePayment(businessId, "auth", id, small);
+  assert.equal(repeated.repeated, true);
+  assert.equal(state.payments.length, 2);
+  assert.equal(state.payments[1].amount.toFixed(2), "0.01");
+  await assert.rejects(service.updatePayment(businessId, "auth", id, { ...small, paidAmount: "11" }), err => err.statusCode === 409);
+  await service.updatePayment(businessId, "auth", id, payment("40", "10.01"));
+  assert.equal(state.supplier.debtAmount.toFixed(2), "0.00");
+});
+
+test("open debt limit includes completed return credits and leaves payments atomic on failure", async () => {
+  await service.receiveOrder(businessId, "auth", id, receive());
+  state.returnCredit = D(20);
+  await assert.rejects(service.updatePayment(businessId, "auth", id, payment("21", "10")), err => err.statusCode === 400);
+  assert.equal(state.payments.length, 1);
+  assert.equal(state.receipt.paidAmount.toFixed(2), "10.00");
+  await service.updatePayment(businessId, "auth", id, payment("20", "10"));
+  assert.equal(state.payments.length, 2);
+});
+
+test("staff may count approved goods, but cannot change purchase prices or record supplier payments", async () => {
+  state.owner = false;
+  await assert.rejects(service.receiveOrder(businessId, "auth", id, receive()), err => err.statusCode === 403);
+  await assert.rejects(service.receiveOrder(businessId, "auth", id, receive({ paidAmount: "0", items: [{ poItemId: itemId, receivedQty: 2, actualCost: "21" }] })), err => err.statusCode === 403);
+  assert.equal(state.quantity, 10); assert.equal(state.payments.length, 0);
+  await service.receiveOrder(businessId, "auth", id, receive({ paidAmount: "0" }));
+  assert.equal(state.quantity, 12); assert.equal(state.receipt.paidAmount.toFixed(2), "0.00");
+  await assert.rejects(service.updatePayment(businessId, "auth", id, payment("10")), err => err.statusCode === 403);
+  await assert.rejects(service.updateSupplier(businessId, supplierId, { paymentTerms: "Fake agreement" }, "auth"), err => err.statusCode === 403);
+  assert.equal(state.payments.length, 0);
+});
+
+test("supplier payment defaults validate the due interval before writing", () => {
+  const { supplierInput } = require("../src/modules/purchases/suppliers.input.ts");
+  for (const paymentDueDays of [-1, 1.5, 3651, "7"]) assert.throws(() => supplierInput({ paymentDueDays }, true), err => err.statusCode === 400);
+  assert.deepEqual(supplierInput({ paymentTerms: " Pay by delivery ", paymentDueDays: 7 }, true), { paymentTerms: "Pay by delivery", paymentDueDays: 7 });
+});
+
+test("full-on-receipt rejects unpaid or partial receiving before any writes", async () => {
+  Object.assign(state.order, { paymentPolicy: "FULL_ON_RECEIPT", maxPayments: null });
+  for (const paidAmount of ["0", "10"]) await assert.rejects(service.receiveOrder(businessId, "auth", id, receive({ paidAmount })), err => err.statusCode === 409);
+  assert.equal(state.quantity, 10); assert.equal(state.receipt, null); assert.equal(state.payments.length, 0);
+  await service.receiveOrder(businessId, "auth", id, receive({ paidAmount: "40" }));
+  assert.equal(state.receipt.paymentCount, 1); assert.equal(state.supplier.debtAmount.toFixed(2), "0.00");
+});
+
+test("the last installment must settle; an idempotent final retry never consumes another slot", async () => {
+  Object.assign(state.order, { paymentPolicy: "INSTALLMENTS", maxPayments: 3 });
+  await service.receiveOrder(businessId, "auth", id, receive()); // 40 total, 10 paid at receiving: first slot.
+  assert.equal(state.receipt.paymentCount, 1);
+  await service.updatePayment(businessId, "auth", id, payment("20", "10"));
+  assert.equal(state.receipt.paymentCount, 2);
+  await assert.rejects(service.updatePayment(businessId, "auth", id, payment("30", "20")), err => err.statusCode === 409);
+  assert.equal(state.receipt.paidAmount.toFixed(2), "20.00"); assert.equal(state.receipt.paymentCount, 2); assert.equal(state.payments.length, 2);
+  const finalPayment = payment("40", "20");
+  await service.updatePayment(businessId, "auth", id, finalPayment);
+  await service.updatePayment(businessId, "auth", id, finalPayment);
+  assert.equal(state.receipt.paymentCount, 3); assert.equal(state.payments.length, 3); assert.equal(state.supplier.debtAmount.toFixed(2), "0.00");
+});
+
+test("one deferred payment allows receiving with zero paid but forbids a partial first payment", async () => {
+  Object.assign(state.order, { paymentPolicy: "INSTALLMENTS", maxPayments: 1 });
+  await assert.rejects(service.receiveOrder(businessId, "auth", id, receive()), err => err.statusCode === 409);
+  await service.receiveOrder(businessId, "auth", id, receive({ paidAmount: "0" }));
+  assert.equal(state.receipt.paymentCount, 0);
+  await assert.rejects(service.updatePayment(businessId, "auth", id, payment("20", "0")), err => err.statusCode === 409);
+  await service.updatePayment(businessId, "auth", id, payment("40", "0"));
+  assert.equal(state.receipt.paymentCount, 1);
+});
+
+test("final installment uses net debt after completed returns, without freeing used payment slots", async () => {
+  Object.assign(state.order, { paymentPolicy: "INSTALLMENTS", maxPayments: 2 });
+  await service.receiveOrder(businessId, "auth", id, receive());
+  state.returnCredit = D(10);
+  await assert.rejects(service.updatePayment(businessId, "auth", id, payment("25", "10")), err => err.statusCode === 409);
+  assert.equal(state.receipt.paymentCount, 1);
+  await service.updatePayment(businessId, "auth", id, payment("30", "10"));
+  assert.equal(state.receipt.paymentCount, 2); assert.equal(state.payments.at(-1).amount.toFixed(2), "20.00");
+});
+
+test("exhausted or unknown installment counts block new payments, while legacy agreements stay unchanged", async () => {
+  Object.assign(state.order, { paymentPolicy: "INSTALLMENTS", maxPayments: 2 });
+  await service.receiveOrder(businessId, "auth", id, receive());
+  for (const paymentCount of [2, null]) {
+    state.receipt.paymentCount = paymentCount;
+    await assert.rejects(service.updatePayment(businessId, "auth", id, payment("40", "10")), err => err.statusCode === 409);
+  }
+  assert.equal(state.payments.length, 1);
+  state.order.paymentPolicy = null; state.order.maxPayments = null;
+  await service.updatePayment(businessId, "auth", id, payment("10.01", "10"));
+  assert.equal(state.receipt.paymentCount, null); assert.equal(state.receipt.paidAmount.toFixed(2), "10.01");
+});
+
+test("receiving follows the order snapshot even after supplier defaults change", async () => {
+  Object.assign(state.order, { paymentPolicy: "INSTALLMENTS", maxPayments: 3 });
+  Object.assign(state.supplier, { paymentPolicy: "FULL_ON_RECEIPT", maxPayments: null });
+  await service.receiveOrder(businessId, "auth", id, receive());
+  assert.equal(state.receipt.paymentCount, 1); assert.equal(state.receipt.paidAmount.toFixed(2), "10.00");
+});
+
+test("serialization retries commit one payment and consume exactly one installment slot", async () => {
+  Object.assign(state.order, { paymentPolicy: "INSTALLMENTS", maxPayments: 2 });
+  await service.receiveOrder(businessId, "auth", id, receive({ paidAmount: "0" }));
+  conflicts = 1;
+  await service.updatePayment(businessId, "auth", id, payment("20", "0"));
+  assert.equal(state.receipt.paymentCount, 1); assert.equal(state.payments.length, 1);
+  assert.equal(state.receipt.paidAmount.toFixed(2), "20.00");
 });

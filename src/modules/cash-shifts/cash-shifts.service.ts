@@ -62,8 +62,8 @@ function parseMoney(value: unknown, field: string) {
   }
 
   const raw = String(value).trim();
-  if (!/^\d{1,10}(\.\d{1,2})?$/.test(raw)) {
-    throw new HttpError(400, `${field} phải có tối đa 2 chữ số thập phân và không vượt quá 9.999.999.999,99.`);
+  if (!/^\d{1,12}(\.\d{1,2})?$/.test(raw)) {
+    throw new HttpError(400, `${field} phải có tối đa 2 chữ số thập phân và không vượt quá 999.999.999.999,99.`);
   }
   return new Prisma.Decimal(raw);
 }

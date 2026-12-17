@@ -164,6 +164,8 @@ const AUDIT_ITEM_SELECT = {
   rejectionReason: true,
   rejectedAt: true,
   rejectedBy: true,
+  resolvedCountSource: true,
+  resolvedCountUserId: true,
   createdBy: true,
   variant: {
     select: {
@@ -249,7 +251,13 @@ const person = (user: { id: string; fullName: string } | null | undefined) =>
 function resolveCountAgreement(
   item: {
     secondCounterUserId: string | null;
-    counts: { countedQty: number; countedDamagedQty: number; submittedAt: Date | null }[];
+    counts: {
+      countedQty: number;
+      countedDamagedQty: number;
+      newLotExpirationDate?: Date | null;
+      newLotManufacturingDate?: Date | null;
+      submittedAt: Date | null;
+    }[];
   },
 ): CountAgreement {
   if (!item.secondCounterUserId) return "SINGLE";
@@ -265,7 +273,19 @@ function resolveCountAgreement(
   // different amount of broken goods have not settled the row.
   const sameUsable = first.countedQty === second.countedQty;
   const sameBroken = first.countedDamagedQty === second.countedDamagedQty;
-  return sameUsable && sameBroken ? "AGREED" : "CONFLICT";
+  // The lot's dates are part of the count too: two counters who corrected a date differently
+  // have not settled the row, so the owner has to choose which count (and which dates) is official.
+  const sameDates =
+    sameDayValue(first.newLotExpirationDate, second.newLotExpirationDate) &&
+    sameDayValue(first.newLotManufacturingDate, second.newLotManufacturingDate);
+  return sameUsable && sameBroken && sameDates ? "AGREED" : "CONFLICT";
+}
+
+/** True when two optional dates are the same day (both empty counts as the same). */
+function sameDayValue(a: Date | null | undefined, b: Date | null | undefined) {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return toDay(a) === toDay(b);
 }
 
 /**
@@ -377,6 +397,9 @@ function formatAuditItem(item: AuditItemRow, viewerId?: string | null, viewerIsO
     rejectionReason: item.rejectionReason,
     rejectedBy: person(item.rejectedByUser),
     rejectedAt: item.rejectedAt,
+    // Which counter's number the owner made official when the two counts disagreed.
+    resolvedCountSource: item.resolvedCountSource ?? null,
+    resolvedCountUserId: item.resolvedCountUserId ?? null,
   };
 }
 
@@ -678,11 +701,11 @@ function readIdList(value: unknown): string[] {
 }
 
 /**
- * Scrap orders that still keep a lot out of an audit: one waiting for the Owner, and one the
- * Owner rejected. Both mean the lot's fate is still open. An approved (COMPLETED) or closed
- * (CANCELLED) order is settled, so its lot can be counted again.
+ * Scrap orders that still keep a lot out of an audit: only one waiting for the Owner. A
+ * rejected order counts as settled, the same as an approved (COMPLETED) or closed (CANCELLED)
+ * one, so its lot can be counted again.
  */
-const AUDIT_BLOCKING_SCRAP_STATUSES = ["PENDING", "REJECTED"] as const;
+const AUDIT_BLOCKING_SCRAP_STATUSES = ["PENDING"] as const;
 
 /**
  * A lot whose scrap decision is still open must not enter an audit: adding the row locks the
@@ -2061,14 +2084,13 @@ class AuditService {
       throw new HttpError(400, "Bắt buộc nhập lý do chênh lệch.");
     }
 
-    // Broken goods are documented with photos, so the owner can see what was found.
+    // Every count is the evidence of the row, so it must carry at least one photo: the owner
+    // judges what the counter saw from it. A photo of an earlier count does not count, the
+    // photos belong to this save.
     const preparedImages = imageService.prepareImages(files);
 
-    if (countedDamagedQty > 0 && preparedImages.length === 0) {
-      throw new HttpError(
-        400,
-        "Khi phát hiện hàng hỏng, bắt buộc có ít nhất một ảnh bằng chứng.",
-      );
+    if (preparedImages.length === 0) {
+      throw new HttpError(400, "Bắt buộc có ít nhất một ảnh bằng chứng cho mỗi lần đếm.");
     }
 
     // Each employee's count lives in their own row, so the other counter never sees it.
@@ -2167,7 +2189,14 @@ class AuditService {
         lotItemId: true,
         secondCounterUserId: true,
         counts: {
-          select: { counterUserId: true, countedQty: true, countedDamagedQty: true, submittedAt: true },
+          select: {
+            counterUserId: true,
+            countedQty: true,
+            countedDamagedQty: true,
+            newLotExpirationDate: true,
+            newLotManufacturingDate: true,
+            submittedAt: true,
+          },
         },
       },
     });
@@ -2178,7 +2207,12 @@ class AuditService {
       if (!own) return;
       await db.stockAuditItem.update({
         where: { id: itemId },
-        data: { countedQty: own.countedQty, countedDamagedQty: own.countedDamagedQty },
+        data: {
+          countedQty: own.countedQty,
+          countedDamagedQty: own.countedDamagedQty,
+          ...(own.newLotExpirationDate ? { newLotExpirationDate: own.newLotExpirationDate } : {}),
+          ...(own.newLotManufacturingDate ? { newLotManufacturingDate: own.newLotManufacturingDate } : {}),
+        },
       });
       return;
     }
@@ -2188,10 +2222,18 @@ class AuditService {
     const [first, second] = item.counts;
     if (first.countedQty !== second.countedQty) return;
     if (first.countedDamagedQty !== second.countedDamagedQty) return;
+    // The lot's dates are part of the count, so a different correction is not an agreement.
+    if (!sameDayValue(first.newLotExpirationDate, second.newLotExpirationDate)) return;
+    if (!sameDayValue(first.newLotManufacturingDate, second.newLotManufacturingDate)) return;
 
     await db.stockAuditItem.update({
       where: { id: itemId },
-      data: { countedQty: first.countedQty, countedDamagedQty: first.countedDamagedQty },
+      data: {
+        countedQty: first.countedQty,
+        countedDamagedQty: first.countedDamagedQty,
+        ...(first.newLotExpirationDate ? { newLotExpirationDate: first.newLotExpirationDate } : {}),
+        ...(first.newLotManufacturingDate ? { newLotManufacturingDate: first.newLotManufacturingDate } : {}),
+      },
     });
   }
 
@@ -2412,8 +2454,30 @@ class AuditService {
     }
 
     if (needsTwoCounters && !agree) {
-      // The two numbers differ: the row stays in progress until the owner sends it back.
-      await this.syncAgreedCount(prisma, businessId, itemId, user.id);
+      // The two numbers differ: the row goes to the owner, who decides which number is official.
+      // Neither counter can settle it, and the row is no longer waiting for either of them.
+      const primary =
+        counters.find((c) => c.counterUserId === item.assignedToUserId) ?? counters[0];
+      const primaryRow = primary
+        ? await prisma.stockAuditItemCount.findUnique({
+            where: { itemId_counterUserId: { itemId, counterUserId: primary.counterUserId } },
+            select: { countedQty: true, countedDamagedQty: true, discrepancyReason: true },
+          })
+        : null;
+      await prisma.stockAuditItem.update({
+        where: { id: itemId },
+        data: {
+          itemStatus: "PENDING_APPROVAL",
+          submittedAt: new Date(),
+          submittedBy: user.id,
+          countedQty: primaryRow?.countedQty ?? 0,
+          countedDamagedQty: primaryRow?.countedDamagedQty ?? 0,
+          discrepancyReason: primaryRow?.discrepancyReason ?? null,
+          rejectionReason: null,
+          rejectedAt: null,
+          rejectedBy: null,
+        },
+      });
       return getFormattedItem(prisma, itemId, user.id, false);
     }
 
@@ -2574,6 +2638,8 @@ class AuditService {
             counterUserId: true,
             countedQty: true,
             countedDamagedQty: true,
+            newLotExpirationDate: true,
+            newLotManufacturingDate: true,
             submittedAt: true,
           },
         },
@@ -2587,11 +2653,16 @@ class AuditService {
     }
 
     // Only a row whose two counters actually disagree needs a recount. The broken goods count as a
-    // difference too: they change the stock the owner approves.
+    // difference too: they change the stock the owner approves. A different correction of the
+    // lot's dates is a difference as well: the lot would be written with one of them.
     const submitted = item.counts.filter((c) => c.submittedAt);
     const sameUsable = submitted[0]?.countedQty === submitted[1]?.countedQty;
     const sameBroken = submitted[0]?.countedDamagedQty === submitted[1]?.countedDamagedQty;
-    if (submitted.length < 2 || (sameUsable && sameBroken)) {
+    const sameDates =
+      submitted.length >= 2 &&
+      sameDayValue(submitted[0]?.newLotExpirationDate, submitted[1]?.newLotExpirationDate) &&
+      sameDayValue(submitted[0]?.newLotManufacturingDate, submitted[1]?.newLotManufacturingDate);
+    if (submitted.length < 2 || (sameUsable && sameBroken && sameDates)) {
       throw new HttpError(409, "Hai người kiểm kê đang có cùng số liệu nên không cần kiểm kê lại.");
     }
 
@@ -2602,7 +2673,15 @@ class AuditService {
     // for the new one.
     await prisma.stockAuditItemCount.updateMany({
       where: { itemId },
-      data: { submittedAt: null, countedQty: 0, countedDamagedQty: 0 },
+      data: {
+        submittedAt: null,
+        countedQty: 0,
+        countedDamagedQty: 0,
+        // The old date corrections belong to the old count, so they must not be applied as if
+        // they were part of the new one.
+        newLotExpirationDate: null,
+        newLotManufacturingDate: null,
+      },
     });
 
     await prisma.stockAuditItem.update({
@@ -2617,6 +2696,9 @@ class AuditService {
         countedQty: 0,
         countedDamagedQty: 0,
         discrepancyReason: null,
+        // Both counters start over, so the dates they corrected before must be corrected again.
+        newLotExpirationDate: null,
+        newLotManufacturingDate: null,
       },
     });
 
@@ -2628,6 +2710,7 @@ class AuditService {
     authUserId: string,
     auditId: string,
     itemId: string,
+    body: { countSource?: unknown } = {},
   ) {
     const user = await resolveUser(authUserId);
 
@@ -2657,10 +2740,24 @@ class AuditService {
         discrepancyReason: true,
         itemStatus: true,
         assignedToUserId: true,
+        secondCounterUserId: true,
         submittedAt: true,
         submittedBy: true,
         approvedAt: true,
         approvedBy: true,
+        newLotExpirationDate: true,
+        newLotManufacturingDate: true,
+        lotItem: { select: { expirationDate: true, manufacturingDate: true } },
+        counts: {
+          select: {
+            counterUserId: true,
+            countedQty: true,
+            countedDamagedQty: true,
+            newLotExpirationDate: true,
+            newLotManufacturingDate: true,
+            submittedAt: true,
+          },
+        },
       },
     });
 
@@ -2668,8 +2765,67 @@ class AuditService {
       throw new HttpError(404, "Không tìm thấy dòng kiểm kê.");
     }
 
-    if (item.itemStatus !== "PENDING_APPROVAL") {
+    if (item.itemStatus !== "PENDING_APPROVAL" && item.itemStatus !== "IN_PROGRESS") {
+      throw new HttpError(409, "Chỉ có thể approve item đang ở trạng thái PENDING_APPROVAL hoặc IN_PROGRESS.");
+    }
+
+    // When the two counters disagreed, the owner has to say which number is official before the
+    // row can be approved. Neither number is preferred: the owner decides.
+    const submitted = item.counts.filter((c) => c.submittedAt);
+    const agreement = resolveCountAgreement(item);
+    if (item.itemStatus === "IN_PROGRESS" && agreement !== "CONFLICT") {
       throw new HttpError(409, "Chỉ có thể approve item đang ở trạng thái PENDING_APPROVAL.");
+    }
+    const countSource = typeof body.countSource === "string" ? body.countSource.trim() : "";
+    let resolved: {
+      resolvedCountSource: string;
+      resolvedCountUserId: string;
+      countedQty: number;
+      countedDamagedQty: number;
+      newLotExpirationDate: Date | null;
+      newLotManufacturingDate: Date | null;
+    } | null = null;
+    if (agreement === "CONFLICT") {
+      if (countSource !== "FIRST_COUNTER" && countSource !== "SECOND_COUNTER") {
+        throw new HttpError(409, "Hai người kiểm kê cho số liệu khác nhau. Hãy chọn số đếm của người thứ nhất hoặc người thứ hai trước khi duyệt.");
+      }
+      // The first count sent is the first counter's, the other is the second counter's.
+      const chosen = countSource === "FIRST_COUNTER" ? submitted[0] : submitted[1];
+      resolved = {
+        resolvedCountSource: countSource,
+        resolvedCountUserId: chosen.counterUserId,
+        countedQty: chosen.countedQty,
+        countedDamagedQty: chosen.countedDamagedQty,
+        newLotExpirationDate: chosen.newLotExpirationDate,
+        newLotManufacturingDate: chosen.newLotManufacturingDate,
+      };
+    }
+
+    // The chosen count decides the lot's dates too, not only the numbers: the last submitter's
+    // dates must not win over the owner's choice.
+    const effectiveExpiration = resolved
+      ? resolved.newLotExpirationDate ?? item.lotItem?.expirationDate ?? null
+      : item.newLotExpirationDate ?? item.lotItem?.expirationDate ?? null;
+    const effectiveManufacturing = resolved
+      ? resolved.newLotManufacturingDate ?? item.lotItem?.manufacturingDate ?? null
+      : item.newLotManufacturingDate ?? item.lotItem?.manufacturingDate ?? null;
+    if (effectiveManufacturing && effectiveExpiration && effectiveManufacturing > effectiveExpiration) {
+      throw new HttpError(400, "Ngày sản xuất không được sau hạn sử dụng.");
+    }
+
+    if (resolved) {
+      // The chosen number becomes the row's number before the history is written, so the
+      // snapshot keeps the count that was approved.
+      await prisma.stockAuditItem.update({
+        where: { id: itemId },
+        data: {
+          countedQty: resolved.countedQty,
+          countedDamagedQty: resolved.countedDamagedQty,
+          newLotExpirationDate: resolved.newLotExpirationDate,
+          newLotManufacturingDate: resolved.newLotManufacturingDate,
+        },
+      });
+      item.countedQty = resolved.countedQty;
     }
 
     // The history is written before the row is approved, so it keeps the numbers as they were.
@@ -2682,6 +2838,7 @@ class AuditService {
         itemStatus: "APPROVED",
         approvedAt: new Date(),
         approvedBy: user.id,
+        ...(resolved ? { resolvedCountSource: resolved.resolvedCountSource, resolvedCountUserId: resolved.resolvedCountUserId } : {}),
       },
       select: {
         id: true,
@@ -3086,6 +3243,14 @@ class AuditService {
           const hasCorrection = Boolean(correctedExpiration || correctedManufacturing);
 
           const expirationDate = correctedExpiration ?? item.lotItem.expirationDate;
+          const manufacturingDate = correctedManufacturing ?? item.lotItem.manufacturingDate;
+          // Final guard: the lot is about to be written, so its dates must still make sense.
+          if (manufacturingDate && manufacturingDate > expirationDate) {
+            throw new HttpError(
+              400,
+              `Ngày sản xuất không được sau hạn sử dụng (lô ${item.lotNumber ?? item.lotItemId ?? ""}).`,
+            );
+          }
           const recalculatedStatus = lotStatusService.calculateStatus(expirationDate);
           const wasQuarantined = item.lotItem.status === "QUARANTINED";
           const wasScrapped = item.lotItem.status === "SCRAPPED";
@@ -3125,9 +3290,12 @@ class AuditService {
             where: { id: balance.id },
             data: {
               quantityOnHand: item.countedQty,
-              // The count replaced the stock, so the broken goods replace the damaged bucket too.
-              // Adding to it would count the same broken goods twice.
-              damagedQuantity: item.countedDamagedQty,
+              // The broken goods found in this count add to the ones already recorded: the
+              // existing damaged units are still in the lot until F08 scraps them, and the
+              // count only reports the ones it found. The audit share is tracked apart, so F08
+              // knows which broken units came from a count.
+              damagedQuantity: { increment: item.countedDamagedQty },
+              damagedFromAudit: { increment: item.countedDamagedQty },
               updatedAt: new Date(),
             },
           });
@@ -3139,6 +3307,7 @@ class AuditService {
               lotItemId,
               quantityOnHand: item.countedQty,
               damagedQuantity: item.countedDamagedQty,
+              damagedFromAudit: item.countedDamagedQty,
             },
           });
         }

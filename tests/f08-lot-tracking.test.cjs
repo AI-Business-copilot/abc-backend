@@ -39,6 +39,7 @@ const resetState = () => {
     sellableRows: [],
     quarantineItem: null,
     pendingScrapOrders: 0,
+    pendingDamagedGroups: [],
     variantLock: { isLockedForAudit: false },
     balanceAgg: { _sum: { quantityOnHand: 4, damagedQuantity: 2 } },
     // The lot's balance rows: 4 sellable units and 2 broken ones.
@@ -91,6 +92,11 @@ const db = {
     count: async (args) => {
       calls.push(["scrapCount", args]);
       return state.pendingScrapOrders;
+    },
+    // The expiry list subtracts the broken units already spoken for by an approved, undisposed order.
+    groupBy: async (args) => {
+      calls.push(["scrapGroupBy", args]);
+      return state.pendingDamagedGroups;
     },
   },
   productVariant: {

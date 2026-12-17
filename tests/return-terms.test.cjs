@@ -77,18 +77,18 @@ test("a line's own terms win over the policy; a stated yes without a window take
 
 test("receipt lines read optional return terms; leaving them out defers to the policy", () => {
   const base = { poItemId, receivedQty: 2, actualCost: "10", lotNumber: "L1", expirationDate: "2099-01-01" };
-  const input = receiptInput({ receiptCode: "PN-1", items: [base, { ...base, nearExpiryReturnable: true, nearExpiryRefundPct: 60, nearExpiryMinDays: 7, nearExpiryMaxDays: 20 }] });
+  const input = receiptInput({ deliveryReference: "Delivery test evidence", receiptCode: "PN-1", items: [base, { ...base, nearExpiryReturnable: true, nearExpiryRefundPct: 60, nearExpiryMinDays: 7, nearExpiryMaxDays: 20 }] });
   assert.equal(input.items[0].returnTerms, undefined);
   assert.equal(input.items[1].returnTerms.nearExpiryRefundPct.toNumber(), 60);
   assert.equal(input.items[1].returnTerms.nearExpiryMaxDays, 20);
-  assert.throws(() => receiptInput({ receiptCode: "PN-1", items: [{ ...base, nearExpiryReturnable: true }] }), (err) => err.statusCode === 400);
+  assert.throws(() => receiptInput({ deliveryReference: "Delivery test evidence", receiptCode: "PN-1", items: [{ ...base, nearExpiryReturnable: true }] }), (err) => err.statusCode === 400);
 });
 
 const receiptLine = (terms) => ({
   id: itemId, lotItemId: "lot-1", variantId: "v-1",
   nearExpiryReturnable: null, nearExpiryRefundPct: null, nearExpiryMinDays: null, nearExpiryMaxDays: null, nearExpiryMinOrderQty: null, ...terms,
   poItem: { orderedQty: 24 },
-  receipt: { id: receiptId, receiptCode: "PN-1", receivedAt: new Date("2026-11-01T03:00:00Z"), supplier: { id: supplierId, name: "NCC A", isActive: true } },
+  receipt: { id: receiptId, deliveryReference: "Delivery test evidence", receiptCode: "PN-1", receivedAt: new Date("2026-11-01T03:00:00Z"), supplier: { id: supplierId, name: "NCC A", isActive: true } },
 });
 
 test("a lot's terms come from its latest receipt line, else the supplier's current policy, else nothing", async () => {

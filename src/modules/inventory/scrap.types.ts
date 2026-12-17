@@ -1,16 +1,5 @@
 // Types for the F08 disposal dossier (Nghị định 320/2025/NĐ-CP and Thông tư 20/2026/TT-BTC).
-// The dossier is the set of documents a business must keep to deduct a loss of expired or
-// damaged goods from its corporate income tax.
-
-/**
- * The legal basis the dossier states. Nghị định 320/2025/NĐ-CP replaced Thông tư 78/2014 and
- * Thông tư 96/2015 for the deductible loss of goods (Điều 9, khoản 2, điểm i7),
- * Thông tư 20/2026/TT-BTC khoản 9 Điều 3 điểm g lists the documents the dossier must hold, and
- * Thông tư 173/2013/TT-BTC lists the disposal methods.
- */
-export const TAX_LEGISLATION =
-  "Nghị định 320/2025/NĐ-CP Điều 9 khoản 2 điểm i7; Thông tư 20/2026/TT-BTC khoản 9 Điều 3 điểm g; " +
-  "Thông tư 173/2013/TT-BTC Điều 4";
+// The dossier is the set of documents a business must keep for a loss of expired or damaged goods.
 
 /**
  * The cause of the loss as stated in the dossier. EXPIRED is the natural biochemical change the tax
@@ -82,7 +71,7 @@ export function disposalMethodText(method: string | null | undefined): string {
 }
 
 /** The minimum number of witnesses the council must have. */
-export const MIN_DISPOSAL_WITNESSES = 2;
+export const MIN_DISPOSAL_WITNESSES = 3;
 
 /** One row of the bảng kê xuất nhập tồn that the tax dossier must carry. */
 export interface DossierLedgerLine {
@@ -102,6 +91,8 @@ export interface DisposalDossierReport {
   step1_council: {
     leader: string;
     accountant: string | null;
+    /** The second counter who independently counted the order. */
+    supervisor: string | null;
     createdDate: string | null;
   };
   step2_inspection: {
@@ -123,7 +114,6 @@ export interface DisposalDossierReport {
     /** The method of the order. It may be one the shop can no longer pick, if the order was
      * raised before that method was taken off the list. */
     disposalMethod: AnyDisposalMethod | null;
-    disposalLocation: string | null;
     approvedBy: string | null;
     approvedDate: string | null;
     witnesses: string[];
@@ -141,13 +131,7 @@ export interface DisposalDossierReport {
   tax_fields: {
     /** The tax code of the business that owns the order. Null when it was never recorded. */
     businessTaxCode: string | null;
-    totalLossValue: number;
-    compensatedAmount: number;
-    /** The provision already set aside for this loss. The whole amount is subtracted. */
-    provisionAmount: number;
-    /** The loss that may be written off for tax: the loss, minus the compensation and the
-     * provision that was already deducted before. */
-    deductibleLoss: number;
-    taxLegislation: string;
+    /** Only the Owner sees it (F10). */
+    totalLossValue?: number;
   };
 }

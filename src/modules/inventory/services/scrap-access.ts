@@ -38,7 +38,7 @@ export function assertUuid(value: unknown, label: string, status = 404): string 
   return value;
 }
 
-export type LockedScrapOrder = { id: string; status: string; created_by: string };
+export type LockedScrapOrder = { id: string; status: string; created_by: string; second_counter_user_id: string | null; second_counter_status: string };
 
 type VariantLockReader = Pick<Prisma.TransactionClient, "productVariant">;
 
@@ -104,7 +104,7 @@ export async function lockScrapOrder(
   scrapOrderId: string,
 ): Promise<LockedScrapOrder> {
   const rows = await tx.$queryRaw<LockedScrapOrder[]>`
-    SELECT id, status, created_by
+    SELECT id, status, created_by, second_counter_user_id, second_counter_status
     FROM scrap_orders
     WHERE id = ${scrapOrderId}::uuid AND business_id = ${businessId}::uuid
     FOR UPDATE

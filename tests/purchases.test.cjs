@@ -9,6 +9,11 @@ let order;
 let receipt;
 let orders;
 const db = {
+  $queryRaw: async () => [
+    { table_name: "suppliers", column_name: "payment_policy" }, { table_name: "suppliers", column_name: "max_payments" },
+    { table_name: "purchase_orders", column_name: "payment_policy" }, { table_name: "purchase_orders", column_name: "max_payments" },
+    { table_name: "purchase_receipts", column_name: "payment_count" },
+  ],
   purchaseOrder: {
     findFirst: async (args) => { calls.push(["order", args]); return order; },
     findMany: async (args) => { calls.push(["orders", args]); return orders; },
@@ -79,7 +84,7 @@ test("list queries scope rows AND counts to business and retain filters", async 
 
 test("PO totals preserve decimals, partial receipts and cancelled history", async () => {
   order = {
-    id, purchaseOrderItems: [{ orderedQty: 10, receivedQty: 4, unitPrice: money("0.10") }],
+    id, purchaseOrderItems: [{ id, variantId: id, orderedQty: 10, receivedQty: 4, unitPrice: money("0.10") }],
     purchaseReceipts: [
       { status: "RECEIVED", totalAmount: money("0.30"), paidAmount: money("0.10") },
       { status: "RECEIVED", totalAmount: money("0.10"), paidAmount: money("0.10") },
@@ -87,6 +92,8 @@ test("PO totals preserve decimals, partial receipts and cancelled history", asyn
     ],
   };
   const result = await service.getOrder(businessId, id);
+  assert.equal(result.paymentPolicyAvailable, true);
+  await require("../src/modules/purchases/purchase-policy-schema.ts").requirePurchasePolicySchema();
   assert.deepEqual(result.totals, { orderedQty: 10, receivedQty: 4, orderedAmount: "1.00", receivedAmount: "0.40", paidAmount: "0.20", debtAmount: "0.20" });
   assert.equal(result.purchaseOrderItems[0].remainingQty, 6);
   assert.equal(result.purchaseReceipts.length, 3);
@@ -97,8 +104,8 @@ test("summary lists retain exact package/loose totals and exclude cancelled rece
   order = {
     id, poCode: 'PO-SUMMARY', supplier: { id, name: 'Supplier' },
     purchaseOrderItems: [
-      { orderedQty: 17, receivedQty: 7, unitPrice: money('14.29'), purchaseQty: 2, purchasePrice: money(100), extraQty: 3, extraPrice: money('14.29') },
-      { orderedQty: 3, receivedQty: 1, unitPrice: money('0.10') },
+      { id: "line-a", variantId: id, orderedQty: 17, receivedQty: 7, unitPrice: money('14.29'), purchaseQty: 2, purchasePrice: money(100), extraQty: 3, extraPrice: money('14.29') },
+      { id: "line-b", variantId: id, orderedQty: 3, receivedQty: 1, unitPrice: money('0.10') },
     ],
     purchaseReceipts: [
       { status: 'RECEIVED', totalAmount: money('100.10'), paidAmount: money('40.05') },
@@ -124,7 +131,7 @@ test("summary lists retain exact package/loose totals and exclude cancelled rece
 
 test("PO and receipt reads return exact purchase totals rather than rounded base-price products", async () => {
   const units = { purchaseUnit: "Thùng", purchaseQty: 2, unitsPerPurchase: 7, purchasePrice: money(100) };
-  order = { id, purchaseOrderItems: [{ orderedQty: 14, receivedQty: 7, unitPrice: money("14.29"), ...units }], purchaseReceipts: [] };
+  order = { id, purchaseOrderItems: [{ id, variantId: id, orderedQty: 14, receivedQty: 7, unitPrice: money("14.29"), ...units }], purchaseReceipts: [] };
   const po = await service.getOrder(businessId, id);
   assert.equal(po.totals.orderedAmount, "200.00");
   assert.equal(po.purchaseOrderItems[0].subtotal, "200.00");

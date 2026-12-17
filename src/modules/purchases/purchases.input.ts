@@ -2,15 +2,13 @@ import { Prisma } from "@prisma/client";
 import { HttpError } from "../../shared/http/http-error";
 import { uuid } from "./purchases.query";
 import { parseReturnTerms } from "./return-terms";
+import { actualTime, optionalText, requiredText } from "./purchase-evidence";
+import { parsePhotoManifest } from "./receipt-photo-manifest";
+export { requiredText } from "./purchase-evidence";
 
 export function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new HttpError(400, "JSON object required.");
   return value as Record<string, unknown>;
-}
-
-export function requiredText(value: unknown, name: string, max: number): string {
-  if (typeof value !== "string" || !value.trim() || value.trim().length > max) throw new HttpError(400, `Invalid ${name} (1-${max} characters).`);
-  return value.trim();
 }
 
 export function quantity(value: unknown): number {
@@ -110,6 +108,11 @@ export function orderInput(value: unknown) {
 
 export function receiptInput(value: unknown) {
   const body = object(value);
+  const receivedAt = body.receivedAt === undefined ? new Date() : actualTime(body.receivedAt, "receivedAt");
+  const deliveryReference = optionalText(body.deliveryReference, "căn cứ giao nhận", 255);
+  const photoManifest = parsePhotoManifest(body.photoManifest);
+  if (!deliveryReference && !photoManifest.length) throw new HttpError(400, "Đính kèm ảnh giao nhận hoặc nhập mã phiếu giao hàng / người giao.");
+  const deliveryNote = optionalText(body.deliveryNote, "deliveryNote", 1000);
   const lines = items(body.items).map((item) => {
     const { qty, price, ...units } = purchaseLine(item, "receivedQty", "actualCost");
     const manufacturingDate = date(item.manufacturingDate, "manufacturingDate");
@@ -127,5 +130,5 @@ export function receiptInput(value: unknown) {
   money(totalAmount.toFixed(2), "totalAmount", 14);
   const paidAmount = money(body.paidAmount ?? 0, "paidAmount", 14);
   if (paidAmount.gt(totalAmount)) throw new HttpError(400, "Payment cannot exceed receipt total.");
-  return { receiptCode: requiredText(body.receiptCode, "receiptCode", 50), paidAmount, totalAmount, items: lines };
+  return { receiptCode: requiredText(body.receiptCode, "receiptCode", 50), receivedAt, deliveryReference, deliveryNote, photoManifest, paidAmount, totalAmount, items: lines };
 }

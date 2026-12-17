@@ -39,6 +39,15 @@ export function createFo4Document() {
     }
   }
   const schemas: Record<string, Schema> = {};
+  schemas.BankTransferStatus = object({ configured: { type: "boolean" }, ownerNotified: { type: "boolean" }, payment: { type: "object", nullable: true, properties: { qrCode: text(1000), amount: money, reference: text(25) } } });
+  schemas.BankTransferConfirm = object({ confirmed: { type: "boolean", enum: [true], description: "Thu ngân đã kiểm tra ngân hàng và xác nhận nhận đủ tiền. QR không tự chứng minh thanh toán thành công." } }, ["confirmed"]);
+  Object.assign(schemas.BankTransferStatus.properties as Record<string, Schema>, {
+    completed: { type: "boolean", description: "Chỉ true khi đơn đã hoàn tất sau xác minh thanh toán." },
+    status: { type: "string", nullable: true },
+    reason: { type: "string", nullable: true, enum: ["BANK_MISSING", "CONNECTION_REQUIRED", "LEGACY_QR", null] },
+    reconciliationRequired: { type: "boolean" },
+  });
+  schemas.PayosStatus = object({ configured: { type: "boolean" }, status: { type: "string", nullable: true, enum: ["PENDING", "PROCESSING", "PAID", "CANCELLED", "EXPIRED", null] }, payment: { type: "object", nullable: true, additionalProperties: true, description: "QR, link thanh toán, số tiền và tài khoản nhận từ PayOS. Không chứa khóa API." } });
   for (const name of ["Login", "Session", "Error", "Pagination", "ShiftInput", "Shift"]) schemas[name] = base.components.schemas[name];
   const customer = "02. Khách hàng", shift = "03. Ca bán hàng", order = "04. Đơn bán", payment = "05. Xác nhận thanh toán";
   Object.assign(schemas, {
@@ -72,7 +81,7 @@ export function createFo4Document() {
     Customers: object({ items: { type: "array", items: ref("Customer") }, pagination: ref("Pagination") }),
   });
   return {
-    openapi: "3.0.3", info: { title: "fo4", version: "1.0.0", description: "F04 — Bán hàng tại quầy và thanh toán. Đăng nhập → lấy SKU → mở ca → tạo đơn DRAFT → áp dụng tự động một khuyến mãi phù hợp nhất → xác nhận thanh toán → đối chiếu đơn/kho/ledger. Đơn nháp không giữ chỗ hoặc giảm tồn; FEFO và giới hạn lượt khuyến mãi được kiểm tra lại khi thanh toán. Đơn được giảm 100% có thể hoàn tất mà không ghi nhận dòng tiền. Thanh toán thực tế chưa tích hợp ngân hàng/webhook. Token chỉ lưu trong bộ nhớ trang. Swagger chuẩn bị/đối chiếu kho cần thêm inventory.read." },
+    openapi: "3.0.3", info: { title: "fo4", version: "1.0.0", description: "F04 — Bán hàng tại quầy và thanh toán. Đăng nhập → lấy SKU → mở ca → tạo đơn DRAFT → áp dụng tự động một khuyến mãi phù hợp nhất → xác nhận thanh toán → đối chiếu đơn/kho/ledger. Đơn nháp không giữ chỗ hoặc giảm tồn; FEFO và giới hạn lượt khuyến mãi được kiểm tra lại khi thanh toán. Đơn được giảm 100% có thể hoàn tất mà không ghi nhận dòng tiền. Chuyển khoản dùng QR ngân hàng riêng theo cửa hàng; tự xác minh tiền qua kết nối PayOS riêng theo cửa hàng. Giao dịch PayOS cũ vẫn yêu cầu trạng thái PAID. Xác minh bằng API và webhook có chữ ký. Token chỉ lưu trong bộ nhớ trang. Swagger chuẩn bị/đối chiếu kho cần thêm inventory.read." },
     servers: [{ url: "/api" }], security: [{ bearerAuth: [] }], components: { securitySchemes: base.components.securitySchemes, schemas },
     tags: ["00. Đăng nhập", "01. Chuẩn bị và đối chiếu", customer, shift, order, payment].map(name => ({ name })),
     paths: {
@@ -86,6 +95,17 @@ export function createFo4Document() {
       "/sales/orders": { get: op("fo4Orders", order, "Danh sách đơn bán", { anyOf: [ref("Orders"), ref("CompactOrders")] }, { parameters: [...paging, query("compact", { type: "boolean", default: false, description: "true: chỉ tải dữ liệu dùng cho danh sách, bỏ các dòng sản phẩm chi tiết. Giữ tên khách, tên sản phẩm tóm tắt, phương thức thanh toán và thống kê." }), query("status", { type: "string", enum: ["DRAFT", "COMPLETED", "CANCELLED"] }), query("from", { type: "string", format: "date" }), query("to", { type: "string", format: "date" }), query("sort", { type: "string", enum: ["createdAt_desc", "createdAt_asc", "code_asc", "code_desc", "amount_desc", "amount_asc"], default: "createdAt_desc" })] }), post: op("fo4CreateOrder", order, "Tạo đơn nháp, kiểm tra tồn, chưa trừ kho", ref("Order"), { input: "OrderInput", write: true, status: 201 }) },
       "/sales/orders/{id}": { get: op("fo4Order", order, "Chi tiết đơn, thanh toán và ledger xuất bán", ref("OrderDetail"), { parameters: [...id, query("includeLedger", { type: "boolean", default: true, description: "false: tải bill cùng khách hàng, thanh toán và đổi/trả trong một truy vấn; inventoryLedger trả mảng rỗng. Chỉ bật true khi đối chiếu xuất kho." })] }) },
       "/sales/orders/{id}/payments": { post: op("fo4Pay", payment, "Xác nhận thu đủ tiền, FEFO và hoàn tất đơn", ref("Order"), { input: "PaymentInput", parameters: id, write: true }) },
+      "/sales/orders/{id}/bank-transfer": {
+        get: op("fo4BankTransferStatus", payment, "Xem QR của đơn, không trả cấu hình ngân hàng riêng", ref("BankTransferStatus"), { parameters: id, write: true }),
+        post: op("fo4CreateBankTransfer", payment, "Tạo QR theo ngân hàng cửa hàng, hoặc gửi thông báo yêu cầu chủ bổ sung", ref("BankTransferStatus"), { parameters: id, write: true }),
+      },
+      "/sales/orders/{id}/bank-transfer/confirm": { post: op("fo4ConfirmBankTransfer", payment, "Chủ cửa hàng đối soát QR thủ công cũ, không dùng cho luồng tự động", object({ completed: { type: "boolean" } }), { input: "BankTransferConfirm", parameters: id, write: true }) },
+      "/sales/orders/{id}/bank-transfer/check": { post: op("fo4AutomaticBankTransfer", payment, "Tự xác minh nhận đủ tiền từ PayOS, hoàn tất đơn và xuất kho đúng một lần; không nhận xác nhận thanh toán từ client", ref("BankTransferStatus"), { parameters: id, write: true }) },
+      "/sales/orders/{id}/payos": {
+        get: op("fo4PayosStatus", payment, "Kiểm tra trạng thái PayOS, không ghi nhận thanh toán", ref("PayosStatus"), { parameters: id, write: true }),
+        post: op("fo4CreatePayos", payment, "Khôi phục QR/link PayOS cho giao dịch cũ đã có mã; không tạo giao dịch mới bằng cấu hình chung", ref("PayosStatus"), { parameters: id, write: true }),
+      },
+      "/sales/orders/{id}/payos/confirm": { post: op("fo4ConfirmPayos", payment, "Xác minh PayOS nhận đủ tiền rồi hoàn tất đơn và xuất kho", object({ completed: { type: "boolean" } }), { parameters: id, write: true }) },
       "/sales/orders/{id}/cancel": { post: op("fo4Cancel", order, "Hủy đơn nháp chưa thanh toán", ref("Order"), { parameters: id, write: true }) },
     },
   };

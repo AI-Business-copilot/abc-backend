@@ -9,6 +9,8 @@ let order;
 const calls = [];
 const databasePath = require.resolve("../src/shared/infrastructure/database/prisma.client.ts");
 require.cache[databasePath] = { id: databasePath, filename: databasePath, loaded: true, exports: { prisma: {
+  user: { findUnique: async () => ({ id, status: "ACTIVE" }) },
+  businessMembership: { findFirst: async () => ({ id }) },
   purchaseOrder: { findFirst: async ({ where }) => { calls.push(where); return order; } },
   productVariant: { findMany: async () => [{ id, isActive: true, isLockedForAudit: false, template: { hasLotTracking: false } }] },
 } } };
@@ -25,7 +27,7 @@ beforeEach(() => {
 });
 
 test("preview returns signed client-held draft and only reads the database", async () => {
-  const result = await service.preview(businessId, "auth", id, { receiptCode: "PR-1", items: [{ poItemId: id, receivedQty: 4, actualCost: "10" }] });
+  const result = await service.preview(businessId, "auth", id, { deliveryReference: "Delivery test evidence", receiptCode: "PR-1", items: [{ poItemId: id, receivedQty: 4, actualCost: "10" }] });
   assert.equal(result.status, "DRAFT"); assert.equal(result.persisted, false); assert.equal(result.totalAmount, "40.00");
   const draft = verifyDraft(result.draftToken, businessId, "auth", id);
   assert.equal(draft.receipt.items[0].actualCost, "10.00");
@@ -35,7 +37,7 @@ test("preview returns signed client-held draft and only reads the database", asy
 
 test("package draft round-trip retains exact price and conversion without applying it twice", async () => {
   order.purchaseOrderItems[0].orderedQty = 30;
-  const result = await service.preview(businessId, "auth", id, { receiptCode: "PR-PACK", items: [{ poItemId: id, purchaseUnit: "Hộp", purchaseQty: 2, unitsPerPurchase: 13, purchasePrice: "100" }] });
+  const result = await service.preview(businessId, "auth", id, { deliveryReference: "Delivery test evidence", receiptCode: "PR-PACK", items: [{ poItemId: id, purchaseUnit: "Hộp", purchaseQty: 2, unitsPerPurchase: 13, purchasePrice: "100" }] });
   assert.equal(result.totalAmount, "200.00");
   const draft = verifyDraft(result.draftToken, businessId, "auth", id);
   assert.equal(draft.receipt.items[0].receivedQty, 26);
@@ -82,7 +84,7 @@ test("draft rejects over-counted or foreign PO lines", async () => {
   for (const items of [
     [{ poItemId: id, receivedQty: 11, actualCost: "10" }],
     [{ poItemId: businessId, receivedQty: 1, actualCost: "10" }],
-  ]) await assert.rejects(service.preview(businessId, "auth", id, { receiptCode: "PR-1", items }), (err) => err.statusCode === 400);
+  ]) await assert.rejects(service.preview(businessId, "auth", id, { deliveryReference: "Delivery test evidence", receiptCode: "PR-1", items }), (err) => err.statusCode === 400);
 });
 
 test("order fingerprint changes when quantity/price changes, ignores input line order", () => {
@@ -93,4 +95,34 @@ test("order fingerprint changes when quantity/price changes, ignores input line 
   const two = orderFingerprint(order);
   order.purchaseOrderItems.reverse();
   assert.equal(orderFingerprint(order), two);
+});
+
+test("signed receipt preview preserves the actual delivery time and supplier document reference", async () => {
+  const receivedAt = "2026-10-01T08:15:00+07:00";
+  const result = await service.preview(businessId, "auth", id, {
+    receiptCode: "PR-EVIDENCE", receivedAt, deliveryReference: "PG-NCC-002", deliveryNote: "Six units still pending",
+    items: [{ poItemId: id, receivedQty: 4, actualCost: "10" }],
+  });
+  const draft = verifyDraft(result.draftToken, businessId, "auth", id);
+  assert.equal(draft.receipt.deliveryReference, "PG-NCC-002");
+  assert.equal(draft.receipt.receivedAt, new Date(receivedAt).toISOString());
+  assert.equal(draft.receipt.deliveryNote, "Six units still pending");
+});
+
+test("a photo-only receipt preview signs the exact photo manifest without requiring handwritten reference", async () => {
+  const photoManifest = [{ name: "delivery.png", size: 100, sha256: "a".repeat(64) }];
+  const preview = await service.preview(businessId, "auth", id, { receiptCode: "PR-PHOTO", photoManifest, items: [{ poItemId: id, receivedQty: 1, actualCost: "10" }] });
+  const draft = verifyDraft(preview.draftToken, businessId, "auth", id);
+  assert.equal(draft.receipt.deliveryReference, null);
+  assert.deepEqual(draft.receipt.photoManifest, photoManifest);
+});
+
+test("receipt previews enforce full-payment agreements and bind the policy into the signed fingerprint", async () => {
+  Object.assign(order, { paymentPolicy: "FULL_ON_RECEIPT", maxPayments: null });
+  const receipt = { receiptCode: "PR-FULL", deliveryReference: "PG-FULL", paidAmount: "0", items: [{ poItemId: id, receivedQty: 4, actualCost: "10" }] };
+  await assert.rejects(service.preview(businessId, "auth", id, receipt), err => err.statusCode === 409);
+  const preview = await service.preview(businessId, "auth", id, { ...receipt, paidAmount: "40" });
+  const signed = verifyDraft(preview.draftToken, businessId, "auth", id);
+  Object.assign(order, { paymentPolicy: "INSTALLMENTS", maxPayments: 2 });
+  assert.notEqual(signed.orderFingerprint, orderFingerprint(order));
 });

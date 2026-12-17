@@ -4,14 +4,16 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import { HttpError } from "../../shared/http/http-error";
 import { filters, pagination, text, uuid, type PurchaseQuery } from "./purchases.query";
-import { receiptDocumentInclude } from "./receipt-document";
+import { receiptDocumentInclude, legacyReceiptDocumentInclude } from "./receipt-document";
+import { purchasePolicySchemaReady, purchasePolicySchemaState } from "./purchase-policy-schema";
 import { purchaseAmount } from "./purchases.input";
 import { listPolicies } from "./return-policy";
+import { orderFingerprint } from "./purchases-fingerprint";
 
 const ORDER_STATUSES = ["DRAFT", "ORDERED", "PARTIALLY_RECEIVED", "COMPLETED", "CLOSED_SHORT", "CANCELLED"];
 const RECEIPT_STATUSES = ["RECEIVED", "CANCELLED"];
 const creator = { select: { id: true, fullName: true } } as const;
-const supplier = { select: { id: true, name: true, phone: true, contactPerson: true } } as const;
+const supplier = { select: { id: true, name: true, phone: true, contactPerson: true, paymentTerms: true, paymentDueDays: true, paymentPolicy: true, maxPayments: true } } as const;
 const variant = {
   select: {
     id: true, sku: true, barcode: true,
@@ -19,10 +21,16 @@ const variant = {
   },
 } as const;
 const receiptInclude = { supplier, createdByUser: creator } as const;
+const legacySupplier = { select: { id: true, name: true, phone: true, contactPerson: true, paymentTerms: true, paymentDueDays: true } } as const;
+const legacyReceiptInclude = { supplier: legacySupplier, createdByUser: creator } as const;
 const orderInclude = {
   supplier, createdByUser: creator,
   purchaseOrderItems: { orderBy: { id: "asc" }, include: { variant } },
   purchaseReceipts: { orderBy: [{ receivedAt: "asc" }, { id: "asc" }], include: receiptInclude },
+} satisfies Prisma.PurchaseOrderInclude;
+const legacyOrderInclude = {
+  ...orderInclude, supplier: legacySupplier,
+  purchaseReceipts: { ...orderInclude.purchaseReceipts, omit: { paymentCount: true }, include: legacyReceiptInclude },
 } satisfies Prisma.PurchaseOrderInclude;
 
 const orderSummarySelect = {
@@ -53,15 +61,19 @@ function orderTotals(row: OrderTotalsSource) {
   };
 }
 
-function orderResult(row: Prisma.PurchaseOrderGetPayload<{ include: typeof orderInclude }>) {
+function orderResult(row: Prisma.PurchaseOrderGetPayload<{ include: typeof orderInclude }>, ready = true) {
   return {
     ...row,
+    ...purchasePolicySchemaState(ready),
+    ...(!ready ? { paymentPolicy: null, maxPayments: null } : {}),
+    supplier: { ...row.supplier, ...(!ready ? { paymentPolicy: null, maxPayments: null } : {}) },
+    approvalFingerprint: orderFingerprint(row),
     purchaseOrderItems: row.purchaseOrderItems.map((item) => ({
       ...item,
       subtotal: purchaseAmount(item, item.orderedQty, item.unitPrice).toFixed(2),
       remainingQty: Math.max(0, item.orderedQty - item.receivedQty),
     })),
-    purchaseReceipts: row.purchaseReceipts.map(receiptResult),
+    purchaseReceipts: row.purchaseReceipts.map(receipt => ({ ...receiptResult(receipt), ...(!ready ? { paymentCount: null } : {}) })),
     totals: orderTotals(row),
   };
 }
@@ -100,21 +112,26 @@ export class PurchasesService {
         pagination: pagination(f.page, f.pageSize, total),
       };
     }
+    const ready = await purchasePolicySchemaReady();
     const [rows, total] = await prisma.$transaction([
-      prisma.purchaseOrder.findMany({ where, include: orderInclude, orderBy: [{ orderDate: "desc" }, { createdAt: { sort: "desc", nulls: "last" } }, { id: "desc" }], skip: f.skip, take: f.pageSize }),
+      prisma.purchaseOrder.findMany({ where, omit: ready ? undefined : { paymentPolicy: true, maxPayments: true }, include: ready ? orderInclude : legacyOrderInclude, orderBy: [{ orderDate: "desc" }, { createdAt: { sort: "desc", nulls: "last" } }, { id: "desc" }], skip: f.skip, take: f.pageSize }),
       prisma.purchaseOrder.count({ where }),
     ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
-    return { items: rows.map(orderResult), pagination: pagination(f.page, f.pageSize, total) };
+    return { items: rows.map(row => orderResult(row as Prisma.PurchaseOrderGetPayload<{ include: typeof orderInclude }>, ready)), pagination: pagination(f.page, f.pageSize, total), ...purchasePolicySchemaState(ready) };
   }
 
   async getOrder(businessId: string, id: string) {
-    const row = await prisma.purchaseOrder.findFirst({ where: { id: uuid(id, "id"), businessId }, include: orderInclude });
+    const orderId = uuid(id, "id");
+    const ready = await purchasePolicySchemaReady();
+    const row = await prisma.purchaseOrder.findFirst({ where: { id: orderId, businessId }, omit: ready ? undefined : { paymentPolicy: true, maxPayments: true }, include: ready ? orderInclude : legacyOrderInclude });
     if (!row) throw new HttpError(404, "Purchase order not found.");
-    return orderResult(row);
+    // The compatibility query retains all existing business data, and only omits the five not-yet-deployed fields.
+    return orderResult(row as Prisma.PurchaseOrderGetPayload<{ include: typeof orderInclude }>, ready);
   }
 
   async listReceipts(businessId: string, query: PurchaseQuery) {
     const f = filters(query, RECEIPT_STATUSES);
+    const ready = await purchasePolicySchemaReady();
     const where: Prisma.PurchaseReceiptWhereInput = {
       businessId, supplierId: f.supplierId, poId: f.poId, status: f.status, receivedAt: f.dateRange,
       ...(f.search ? { OR: [
@@ -126,20 +143,21 @@ export class PurchasesService {
     };
     const [rows, total] = await prisma.$transaction([
       prisma.purchaseReceipt.findMany({
-        where, include: { ...receiptInclude, po: { select: { id: true, poCode: true } } },
+        where, omit: ready ? undefined : { paymentCount: true }, include: { ...(ready ? receiptInclude : legacyReceiptInclude), po: { select: { id: true, poCode: true } } },
         orderBy: [{ receivedAt: "desc" }, { id: "desc" }], skip: f.skip, take: f.pageSize,
       }),
       prisma.purchaseReceipt.count({ where }),
     ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
-    return { items: rows.map(receiptResult), pagination: pagination(f.page, f.pageSize, total) };
+    return { items: rows.map(row => ({ ...receiptResult(row), ...purchasePolicySchemaState(ready), ...(!ready ? { paymentCount: null } : {}) })), pagination: pagination(f.page, f.pageSize, total), ...purchasePolicySchemaState(ready) };
   }
 
   async getReceipt(businessId: string, id: string) {
     const receiptId = uuid(id, "id");
+    const ready = await purchasePolicySchemaReady();
     return prisma.$transaction(async (tx) => {
       const row = await tx.purchaseReceipt.findFirst({
         where: { id: receiptId, businessId },
-        include: receiptDocumentInclude,
+        omit: ready ? undefined : { paymentCount: true }, include: ready ? receiptDocumentInclude : legacyReceiptDocumentInclude,
       });
       if (!row) throw new HttpError(404, "Purchase receipt not found.");
       const ledger = await tx.inventoryLedger.findMany({
@@ -165,6 +183,9 @@ export class PurchasesService {
         : [];
       return {
         ...receiptResult(row),
+        ...purchasePolicySchemaState(ready),
+        ...(!ready ? { paymentCount: null, po: row.po ? { ...row.po, paymentPolicy: null, maxPayments: null } : null } : {}),
+        payableAmount: Prisma.Decimal.max(0, row.totalAmount.minus(row.paidAmount).minus(vendorReturns.filter(vr => vr.status === "COMPLETED").reduce((sum, vr) => sum.plus(vr.totalReturnValue), new Prisma.Decimal(0)))).toFixed(2),
         purchaseReceiptItems: row.purchaseReceiptItems.map((item) => ({
           ...item,
           lot: item.lotItem ? {
@@ -198,6 +219,7 @@ export class PurchasesService {
 
   async listSuppliers(businessId: string, query: PurchaseQuery) {
     const f = filters(query, []);
+    const ready = await purchasePolicySchemaReady();
     // ?focus=<supplier id>: open the list on the page that holds that supplier (a link from a lot alert points at it).
     const focusId = query.focus === undefined || query.focus === "" ? undefined : uuid(query.focus, "focus");
     let focus: { supplierId: string; found: boolean; page?: number } | undefined;
@@ -224,13 +246,15 @@ export class PurchasesService {
     const [items, total] = await prisma.$transaction([
       prisma.supplier.findMany({
         where, orderBy: [{ name: "asc" }, { id: "asc" }], skip: f.skip, take: f.pageSize,
+        omit: ready ? undefined : { paymentPolicy: true, maxPayments: true },
         // How many near-expiry return policies the supplier has, so the list can say whether they were entered.
         include: { _count: { select: { returnPolicies: true } } },
       }),
       prisma.supplier.count({ where }),
     ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
     return {
-      items: items.map(({ _count, ...item }) => ({ ...item, returnPolicyCount: _count.returnPolicies })),
+      items: items.map(({ _count, ...item }) => ({ ...item, ...purchasePolicySchemaState(ready), ...(!ready ? { paymentPolicy: null, maxPayments: null } : {}), returnPolicyCount: _count.returnPolicies })),
+      ...purchasePolicySchemaState(ready),
       pagination: pagination(f.page, f.pageSize, total),
       ...(focus ? { focus } : {}),
     };

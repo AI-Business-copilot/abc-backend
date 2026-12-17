@@ -373,7 +373,6 @@ async function main() {
       causeCode: "DAMAGED",
       causeDetail: "Bị chuột gặm, móp vỏ",
       disposalMethod: "INCINERATION",
-      disposalLocation: "Khu xử lý môi trường Quận 1",
     },
     [{ buffer: SAMPLE_IMAGE_BUFFER }],
   );

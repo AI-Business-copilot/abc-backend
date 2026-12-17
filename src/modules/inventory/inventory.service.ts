@@ -825,10 +825,10 @@ class InventoryService {
       include: {
         lot: { select: { id: true, lotNumber: true } },
         inventoryBalances: { select: { quantityOnHand: true, damagedQuantity: true, heldQuantity: true } },
-        // Only orders that keep the lot out of an audit: one waiting for the Owner, and one the
-        // Owner rejected. An approved or closed order is settled, so its lot can be counted.
+        // Only an order waiting for the Owner keeps the lot out of an audit. A rejected or
+        // cancelled order is settled, so its lot can be counted.
         scrapOrders: {
-          where: { status: { in: ["PENDING", "REJECTED"] } },
+          where: { status: "PENDING" },
           select: { id: true, scrapCode: true, status: true },
           orderBy: { createdAt: "desc" },
           take: 1,
@@ -925,6 +925,15 @@ class InventoryService {
           image_url: string | null;
           created_by_name: string | null;
           sheet_code: string | null;
+          sheet_status: string | null;
+          reference_doc_type: string;
+          reference_doc_id: string;
+          scrap_code: string | null;
+          scrap_status: string | null;
+          order_code: string | null;
+          order_status: string | null;
+          receipt_code: string | null;
+          receipt_status: string | null;
           attribute_text: string | null;
         }[]
       >(Prisma.sql`
@@ -941,6 +950,15 @@ class InventoryService {
                t.image_url,
                u.full_name as created_by_name,
                s.code as sheet_code,
+               s.status as sheet_status,
+               l.reference_doc_type::text as reference_doc_type,
+               l.reference_doc_id,
+               so.scrap_code,
+               so.status as scrap_status,
+               o.order_code,
+               o.status as order_status,
+               pr.receipt_code,
+               pr.status as receipt_status,
                (
                  select string_agg(av.value, ' · ' order by a.name)
                    from variant_attribute_values vav
@@ -954,6 +972,16 @@ class InventoryService {
           left join users u on u.id = l.created_by
           left join opening_stock_sheets s
                  on s.id = l.reference_doc_id and l.reference_doc_type = 'OPENING_STOCK_SHEET'
+                and s.business_id = l.business_id
+          left join scrap_orders so
+                 on so.id = l.reference_doc_id and l.reference_doc_type = 'SCRAP_ORDER'
+                and so.business_id = l.business_id
+          left join orders o
+                 on o.id = l.reference_doc_id and l.reference_doc_type in ('ORDER', 'ORDER_CANCEL')
+                and o.business_id = l.business_id
+          left join purchase_receipts pr
+                 on pr.id = l.reference_doc_id and l.reference_doc_type in ('PURCHASE_RECEIPT', 'PURCHASE_RECEIPT_CORRECTION')
+                and pr.business_id = l.business_id
          where ${whereSql}
          order by l.created_at desc, l.id desc
          limit ${pageSize} offset ${(page - 1) * pageSize}
@@ -978,6 +1006,7 @@ class InventoryService {
           left join users u on u.id = l.created_by
           left join opening_stock_sheets s
                  on s.id = l.reference_doc_id and l.reference_doc_type = 'OPENING_STOCK_SHEET'
+                and s.business_id = l.business_id
          where ${whereSql}
       `),
     ]);
@@ -1002,11 +1031,42 @@ class InventoryService {
         const reference = row.sheet_code
           ? row.sheet_code
           : `#${row.transaction_type.slice(0, 4)}-${row.id.slice(0, 8).toUpperCase()}`;
+        // The ledger only stores a loose reference, so the document identity is resolved here.
+        // A scrap order only counts as a document once it is approved; before that the row is
+        // a plain movement with nothing to open.
+        const doc = (() => {
+          switch (row.reference_doc_type) {
+            case "OPENING_STOCK_SHEET":
+              return row.sheet_code
+                ? { docType: "OPENING_STOCK_SHEET", docCode: row.sheet_code, docStatus: row.sheet_status }
+                : null;
+            case "SCRAP_ORDER":
+              return row.scrap_code
+                ? { docType: "SCRAP_ORDER", docCode: row.scrap_code, docStatus: row.scrap_status }
+                : null;
+            case "ORDER":
+            case "ORDER_CANCEL":
+              return row.order_code
+                ? { docType: "ORDER", docCode: row.order_code, docStatus: row.order_status }
+                : null;
+            case "PURCHASE_RECEIPT":
+            case "PURCHASE_RECEIPT_CORRECTION":
+              return row.receipt_code
+                ? { docType: "PURCHASE_RECEIPT", docCode: row.receipt_code, docStatus: row.receipt_status }
+                : null;
+            default:
+              return null;
+          }
+        })();
         return {
           id: row.id,
           createdAt: row.created_at,
           reference,
-          sheetCode: row.sheet_code || reference,
+          sheetCode: row.sheet_code,
+          docType: doc?.docType ?? null,
+          docId: doc ? row.reference_doc_id : null,
+          docCode: doc?.docCode ?? null,
+          docStatus: doc?.docStatus ?? null,
           type: row.transaction_type,
           transactionType: row.transaction_type,
           typeLabel: LEDGER_LABELS[row.transaction_type] ?? row.transaction_type,

@@ -8,11 +8,14 @@ import { generateLotItemBarcode } from "../inventory/services/lot-code";
 import { money, object, orderInput, purchaseToday, receiptInput, purchaseAmount } from "./purchases.input";
 import { uuid } from "./purchases.query";
 import { recordSupplierPayment } from "./purchases-payments.service";
-import { actor, atomic, supplierInBusiness, changeDebt } from "./purchases-transaction";
+import { actor, atomic, supplierInBusiness, changeDebt, ownerActor, isPurchaseOwner } from "./purchases-transaction";
 import { orderFingerprint } from "./purchases-fingerprint";
 import { receiptDocumentInclude, receiptDocumentSnapshot } from "./receipt-document";
 import { lineTerms, parseReturnTerms, RETURN_TERM_FIELDS, supplierPolicies } from "./return-terms";
 import { parsePolicyList, replacePolicies } from "./return-policy";
+import { actualTime, optionalText, orderEvent, purchaseDateOf } from "./purchase-evidence";
+import { assertInstallment, assertReceiptPayment } from "./purchase-payment-policy";
+import type { ReceiptPhoto } from "./receipt-photos";
 
 export class PurchasesWriteService {
   /**
@@ -24,6 +27,10 @@ export class PurchasesWriteService {
     const data = supplierInput(rest);
     const policies = returnPolicies === undefined ? undefined : parsePolicyList(returnPolicies);
     return atomic(async (tx) => {
+      if (data.paymentTerms !== undefined || data.paymentDueDays !== undefined || data.paymentPolicy !== undefined || data.maxPayments !== undefined) {
+        if (!authUserId) throw new HttpError(403, "Chủ cửa hàng cần đăng nhập để lưu điều kiện thanh toán.");
+        await ownerActor(tx, businessId, authUserId);
+      }
       const supplier = await tx.supplier.create({ data: { ...data, businessId, name: data.name! } });
       if (!policies?.length) return supplier;
       const userId = authUserId ? await actor(tx, authUserId) : null;
@@ -38,6 +45,10 @@ export class PurchasesWriteService {
     const data = Object.keys(rest).length || returnPolicies === undefined ? supplierInput(rest, true) : {};
     const policies = returnPolicies === undefined ? undefined : parsePolicyList(returnPolicies);
     return atomic(async tx => {
+      if (data.paymentTerms !== undefined || data.paymentDueDays !== undefined || data.paymentPolicy !== undefined || data.maxPayments !== undefined) {
+        if (!authUserId) throw new HttpError(403, "Chủ cửa hàng cần đăng nhập để lưu điều kiện thanh toán.");
+        await ownerActor(tx, businessId, authUserId);
+      }
       await supplierInBusiness(tx, businessId, supplierId);
       if (data.isActive === false) await tx.supplierProduct.updateMany({ where: { businessId, supplierId, isPreferred: true }, data: { isPreferred: false } });
       const supplier = Object.keys(data).length ? await tx.supplier.update({ where: { id: supplierId }, data }) : await supplierInBusiness(tx, businessId, supplierId);
@@ -57,11 +68,11 @@ export class PurchasesWriteService {
     });
   }
 
-  async createOrder(businessId: string, authUserId: string, value: unknown, status: "ORDERED" | "DRAFT" = "ORDERED") {
+  async createOrder(businessId: string, authUserId: string, value: unknown, status: "ORDERED" | "DRAFT" = "DRAFT") {
     return atomic((tx) => this.createOrderInTransaction(tx, businessId, authUserId, value, status));
   }
 
-  async createOrderInTransaction(tx: Prisma.TransactionClient, businessId: string, authUserId: string, value: unknown, status: "ORDERED" | "DRAFT" = "ORDERED") {
+  async createOrderInTransaction(tx: Prisma.TransactionClient, businessId: string, authUserId: string, value: unknown, status: "ORDERED" | "DRAFT" = "DRAFT") {
     const input = orderInput(value);
     if (input.orderDate.toISOString().slice(0, 10) < purchaseToday()) {
       throw new HttpError(400, "Ngày đặt không được trước hôm nay.");
@@ -72,16 +83,22 @@ export class PurchasesWriteService {
     if (variants.length !== input.items.length) throw new HttpError(404, "An active SKU was not found in this business.");
     const { items, ...data } = input;
     return tx.purchaseOrder.create({
-      data: { ...data, businessId, createdBy, status, purchaseOrderItems: { create: items } },
+      data: { ...data, businessId, createdBy, status, lifecycleHistory: await orderEvent(tx, [], createdBy, "CREATED", { status }), purchaseOrderItems: { create: items } },
       include: { purchaseOrderItems: true },
     });
   }
 
-  async receiveOrder(businessId: string, authUserId: string, orderId: string, value: unknown, expectedOrderFingerprint?: string) {
+  async receiveOrder(businessId: string, authUserId: string, orderId: string, value: unknown, expectedOrderFingerprint?: string, evidencePhotos: ReceiptPhoto[] = []) {
     const id = uuid(orderId, "orderId");
     const input = receiptInput(value);
+    // Only the multipart draft confirmation can supply server-verified, uploaded photos.
+    if (input.photoManifest.length !== evidencePhotos.length || input.photoManifest.some((photo, index) => photo.sha256 !== evidencePhotos[index].sha256 || photo.size !== evidencePhotos[index].size)) {
+      throw new HttpError(400, "Ảnh giao nhận phải được tải lên qua bước xác nhận phiếu nhận.");
+    }
     return atomic(async (tx) => {
       const createdBy = await actor(tx, authUserId);
+      const owner = await isPurchaseOwner(tx, businessId, createdBy);
+      if (!owner && input.paidAmount.gt(0)) throw new HttpError(403, "Nhân viên chỉ ghi nhận hàng. Khoản chi NCC phải được chủ cửa hàng kiểm tra và xác nhận riêng.");
       const order = await tx.purchaseOrder.findFirst({ where: { id, businessId }, include: { purchaseOrderItems: true } });
       if (!order) throw new HttpError(404, "Purchase order not found.");
       if (expectedOrderFingerprint) {
@@ -89,12 +106,15 @@ export class PurchasesWriteService {
         if (actual !== expectedOrderFingerprint) throw new HttpError(409, "Purchase order changed since counting. Preview again.");
       }
       if (!["ORDERED", "PARTIALLY_RECEIVED"].includes(order.status)) throw new HttpError(409, "Purchase order is no longer open for receiving.");
+      assertReceiptPayment(order, input.totalAmount, input.paidAmount);
+      if (order.orderDate && purchaseDateOf(input.receivedAt) < order.orderDate.toISOString().slice(0, 10)) throw new HttpError(400, "Thời điểm nhận hàng không được trước ngày đặt.");
       await supplierInBusiness(tx, businessId, order.supplierId);
       const poItems = new Map(order.purchaseOrderItems.map((item) => [item.id, item]));
       const incoming = new Map<string, number>();
       for (const line of input.items) {
         const item = poItems.get(line.poItemId);
         if (!item) throw new HttpError(400, "Receipt line does not belong to this purchase order.");
+        if (!owner && (!line.actualCost.eq(item.unitPrice) || (line.purchasePrice != null && !line.purchasePrice.mul(item.unitsPerPurchase ?? 1).eq((item.purchasePrice ?? item.unitPrice).mul(line.unitsPerPurchase ?? 1))))) throw new HttpError(403, "Giá thực nhận khác đơn đã duyệt. Chủ cửa hàng cần đối chiếu và ghi nhận đợt hàng này.");
         const quantity = (incoming.get(item.id) ?? 0) + line.receivedQty;
         if (quantity + item.receivedQty > item.orderedQty) throw new HttpError(400, "Received quantity exceeds remaining ordered quantity.");
         incoming.set(item.id, quantity);
@@ -109,7 +129,8 @@ export class PurchasesWriteService {
       const policies = await supplierPolicies(tx, businessId, order.supplierId, input.items.map((line) => poItems.get(line.poItemId)!.variantId));
       const receipt = await tx.purchaseReceipt.create({ data: {
         businessId, poId: id, supplierId: order.supplierId, createdBy, receiptCode: input.receiptCode,
-        totalAmount: input.totalAmount, paidAmount: input.paidAmount, status: "RECEIVED",
+        totalAmount: input.totalAmount, paidAmount: input.paidAmount, paymentCount: input.paidAmount.gt(0) ? 1 : 0, status: "RECEIVED",
+        receivedAt: input.receivedAt, deliveryReference: input.deliveryReference, deliveryNote: input.deliveryNote,
       } });
       await recordSupplierPayment(tx, businessId, createdBy, receipt.id, input.paidAmount, object(value).shiftId);
       // Stable SKU order reduces deadlocks when different POs share SKUs.
@@ -199,7 +220,7 @@ export class PurchasesWriteService {
       const document = await tx.purchaseReceipt.findUniqueOrThrow({ where: { id: receipt.id }, include: receiptDocumentInclude });
       return tx.purchaseReceipt.update({
         where: { id: receipt.id },
-        data: { documentSnapshot: receiptDocumentSnapshot(document) },
+        data: { documentSnapshot: receiptDocumentSnapshot(document, evidencePhotos) },
         include: { purchaseReceiptItems: true },
       });
     });
@@ -231,17 +252,34 @@ export class PurchasesWriteService {
 
   async updatePayment(businessId: string, authUserId: string, receiptId: string, value: unknown) {
     const id = uuid(receiptId, "receiptId");
-    // Absolute cumulative payment makes repeating the same request harmless.
-    const paidAmount = money(object(value).paidAmount, "paidAmount", 14);
+    const body = object(value);
+    const paidAmount = money(body.paidAmount, "paidAmount", 14);
+    const expectedPaidAmount = money(body.expectedPaidAmount, "expectedPaidAmount", 14);
+    const paymentRequestId = uuid(body.paymentRequestId, "paymentRequestId");
+    const paidAt = actualTime(body.paidAt, "paidAt");
+    if (body.paymentMethod !== "CASH") throw new HttpError(400, "Luồng chi từ ca hiện chỉ ghi nhận tiền mặt (CASH).");
+    const paymentReference = optionalText(body.paymentReference, "paymentReference", 255);
+    const amount = paidAmount.minus(expectedPaidAmount);
+    if (amount.lte(0)) throw new HttpError(400, "Số tiền trả lần này phải lớn hơn 0.");
     return atomic(async (tx) => {
-      const createdBy = await actor(tx, authUserId);
-      const receipt = await tx.purchaseReceipt.findFirst({ where: { id, businessId } });
+      const createdBy = await ownerActor(tx, businessId, authUserId);
+      const receipt = await tx.purchaseReceipt.findFirst({ where: { id, businessId }, include: { po: { select: { paymentPolicy: true, maxPayments: true } } } });
       if (!receipt) throw new HttpError(404, "Purchase receipt not found.");
       if (receipt.status !== "RECEIVED") throw new HttpError(409, "Only received documents can be paid.");
-      if (paidAmount.lt(receipt.paidAmount) || paidAmount.gt(receipt.totalAmount)) throw new HttpError(400, "paidAmount must be between the amount already paid and receipt total.");
-      await recordSupplierPayment(tx, businessId, createdBy, id, paidAmount.minus(receipt.paidAmount), object(value).shiftId);
+      const prior = await tx.cashTransaction.findFirst({ where: { businessId, paymentRequestId } });
+      if (prior) {
+        if (prior.refDocId !== id || !prior.amount.eq(amount) || prior.createdBy !== createdBy || prior.paidAt?.getTime() !== paidAt.getTime() || prior.paymentReference !== paymentReference) throw new HttpError(409, "Mã lần trả đã được dùng cho nội dung khác.");
+        return { ...receipt, debtAmount: receipt.totalAmount.minus(receipt.paidAmount).toFixed(2), repeated: true };
+      }
+      if (!receipt.paidAmount.eq(expectedPaidAmount)) throw new HttpError(409, "Số tiền đã trả đã thay đổi. Tải lại phiếu và kiểm tra khoản trả trước khi xác nhận.");
+      const returns = await tx.vendorReturn.aggregate({ where: { businessId, receiptId: id, status: "COMPLETED" }, _sum: { totalReturnValue: true } });
+      const payableTotal = receipt.totalAmount.minus(returns._sum.totalReturnValue ?? 0);
+      if (paidAmount.gt(payableTotal)) throw new HttpError(400, "Khoản trả vượt số nợ thực còn mở sau giảm trừ trả hàng.");
+      assertInstallment(receipt.po ?? {}, receipt.paymentCount, paidAmount, payableTotal);
+      if (receipt.receivedAt && paidAt.getTime() < Math.floor(receipt.receivedAt.getTime() / 60_000) * 60_000) throw new HttpError(400, "Ngày thực trả không được trước thời điểm nhận hàng.");
+      await recordSupplierPayment(tx, businessId, createdBy, id, amount, body.shiftId, { paymentRequestId, paidAt, paymentMethod: "CASH", paymentReference });
       await changeDebt(tx, businessId, receipt.supplierId, receipt.paidAmount.minus(paidAmount));
-      const updated = await tx.purchaseReceipt.update({ where: { id }, data: { paidAmount } });
+      const updated = await tx.purchaseReceipt.update({ where: { id }, data: { paidAmount, paymentCount: receipt.paymentCount == null ? null : receipt.paymentCount + 1 } });
       return { ...updated, debtAmount: updated.totalAmount.minus(updated.paidAmount).toFixed(2) };
     });
   }
