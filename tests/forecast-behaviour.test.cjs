@@ -107,3 +107,39 @@ test("a product without a reaction of its own takes its category's, read on the 
   assert.equal(segments.shirt.gift.source, "NONE");
   assert.equal(segments["lip-0"].tet.segment, null);
 });
+
+test("a category speaks only for products whose own sales do not lean another way, and only when its products react alike", () => {
+  const none = { reaction: null, lift: null, occasions: 0, expected: 0, actual: 0, baselineUnits: 0 };
+  const behaviour = (gift) => ({ PROMOTION: none, tet: none, gift, shopping_day: none, school: none });
+  // Over two gift seasons a lipstick sold twice its usual, sure of it; the cleanser in the same category sold as usual,
+  // close to but not yet sure of "no change"; a new product has no gift days at all.
+  const lipstick = { reaction: "STRONG_UP", lift: 1.926, occasions: 2, expected: 50, actual: 100, baselineUnits: 350 };
+  const cleanser = { reaction: null, lift: 1, occasions: 2, expected: 50, actual: 50, baselineUnits: 350 };
+  const mixed = segmentsOf([
+    { variantId: "lipstick", categoryPath: ["beauty"], behaviour: behaviour(lipstick) },
+    { variantId: "cleanser", categoryPath: ["beauty"], behaviour: behaviour(cleanser) },
+    { variantId: "new", categoryPath: ["beauty"], behaviour: behaviour(none) },
+  ]);
+  // Pooled, the category sold 1.5 times its usual: "sells much more", carried by the lipstick alone.
+  assert.equal(mixed.lipstick.gift.source, "OWN_HISTORY");
+  assert.deepEqual(mixed.cleanser.gift, { segment: null, source: "NONE", reaction: null, lift: 1, occasions: 2, declined: "OWN_DIFFERS" });
+  // Half the category's expected units disagree with it: it speaks for no one, so the new product stays with the shop.
+  assert.deepEqual(mixed.new.gift, { segment: null, source: "NONE", reaction: null, lift: null, occasions: 0, declined: "CATEGORY_MIXED" });
+
+  // Three lipsticks and a small cleanser: the category reacts alike, the new product takes its reaction, the cleanser still does not.
+  const alike = segmentsOf([
+    ...["a", "b", "c"].map((id) => ({ variantId: id, categoryPath: ["beauty"], behaviour: behaviour(lipstick) })),
+    { variantId: "cleanser", categoryPath: ["beauty"], behaviour: behaviour({ ...cleanser, expected: 20, actual: 20, baselineUnits: 200 }) },
+    { variantId: "new", categoryPath: ["beauty"], behaviour: behaviour(none) },
+  ]);
+  assert.equal(alike.new.gift.source, "CATEGORY");
+  assert.equal(alike.new.gift.segment, "gift:STRONG_UP");
+  assert.equal(alike.cleanser.gift.source, "NONE");
+  assert.equal(alike.cleanser.gift.declined, "OWN_DIFFERS");
+  // A product too thin to lean any way still takes its category's reaction.
+  const thin = segmentsOf([
+    ...["a", "b"].map((id) => ({ variantId: id, categoryPath: ["beauty"], behaviour: behaviour(lipstick) })),
+    { variantId: "thin", categoryPath: ["beauty"], behaviour: behaviour({ reaction: null, lift: 1, occasions: 2, expected: 2, actual: 2, baselineUnits: 30 }) },
+  ]);
+  assert.equal(thin.thin.gift.segment, "gift:STRONG_UP");
+});

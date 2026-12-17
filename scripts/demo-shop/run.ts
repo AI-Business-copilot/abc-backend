@@ -312,6 +312,12 @@ class DemoShop {
     const orders = plan.filter((order) => (!isToday || atShop(iso, order.minute) < this.cutoff) && (!resumeAfter || atShop(iso, order.minute) > resumeAfter));
 
     if (!resumeAfter) {
+      // The weekly analysis, at 2 in the morning like the shop's nightly job: it reads the days up to yesterday, before
+      // anything of today is sold, so its forecasts are judged from today on whole. Today's is the run's last analysis.
+      if (analysisOn(day, this.firstDay) && !isToday) {
+        this.at(day, hm(2));
+        await this.analyse();
+      }
       // Before opening: goods that arrive today, the stock count, new products and promotions.
       await this.launch(day);
       this.at(day, hm(6, 30));
@@ -358,10 +364,6 @@ class DemoShop {
     this.at(day, hm(21, 10));
     await this.paySuppliers(day);
     await this.closeShift(day);
-    if (analysisOn(day, this.firstDay)) {
-      this.at(day, hm(22));
-      await this.analyse();
-    }
   }
 
   // --- The till ---------------------------------------------------------------------------------------------------

@@ -3,7 +3,8 @@ import { Prisma } from "@prisma/client";
 import { HttpError } from "../../shared/http/http-error";
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import { fetchPriceResponse } from "../ai-forecast/forecast-client";
-import { toV2Variant } from "../ai-forecast/forecast-client-v2";
+import { toV2Variant, type PriceResponse, type V2Variant } from "../ai-forecast/forecast-client-v2";
+import type { ForecastAdjustments } from "../ai-forecast/forecast";
 import { loadPromotionContext } from "../ai-forecast/forecast-context";
 import { aiInsightsService } from "../ai-insights/ai-insights.service";
 import { addDays, buildSnapshot, businessToday } from "../ai-insights/snapshot/build-snapshot";
@@ -299,6 +300,26 @@ export async function simulateProfit(businessId: string, body: unknown) {
 export const PRICE_RESPONSE_DISCOUNTS = [0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5];
 const round1 = (value: number) => Math.round(value * 10) / 10;
 
+/**
+ * The corrections the SKU's served forecast was made with, so a discount scenario sells what that forecast says when the
+ * price is kept: the shop's factors (only a model forecast takes them) and the level the forecast was scaled by.
+ */
+export function servedCorrections(result: unknown): { adjustments?: ForecastAdjustments; scale: number } {
+  const details = isObject(result) && isObject(result.details) ? result.details : null;
+  if (!details) return { scale: 1 };
+  const raw = Number(details.calibrationScale);
+  const scale = Number.isFinite(raw) && raw > 0 ? Math.min(1.5, Math.max(0.5, raw)) : 1;
+  const adjustments = details.selectionReason === "MODEL" && isObject(details.adjustments) && Object.keys(details.adjustments).length
+    ? details.adjustments as ForecastAdjustments : undefined;
+  return { ...(adjustments ? { adjustments } : {}), scale };
+}
+
+/** The price-response answer at the forecast's level: the service applies the shop's factors, not the product's scale. */
+export function scaledAnswer(answer: PriceResponse, scale: number): PriceResponse {
+  if (answer.status !== "OK" || scale === 1) return answer;
+  return { ...answer, levels: answer.levels.map((level) => ({ ...level, units: level.units * scale, low: level.low * scale, high: level.high * scale })) };
+}
+
 /** What a price-response request needs: the fresh forecast checks done and the product read once. Null reason means it is ready. */
 async function priceContext(businessId: string, id: string) {
   const today = await businessToday();
@@ -315,8 +336,9 @@ async function priceContext(businessId: string, id: string) {
   const variant = snapshot.variants[0];
   if (!variant) throw new HttpError(404, "Không tìm thấy SKU trong cửa hàng.");
   const [settings, promotions] = await Promise.all([aiInsightsService.getSettings(businessId), loadPromotionContext(businessId, snapshot.asOf)]);
-  const payload = toV2Variant(variant, snapshot.asOf, settings, promotions);
-  return { ok: true as const, today, asOf: snapshot.asOf, payload, variant };
+  const served = servedCorrections(forecast!.result);
+  const payload: V2Variant = { ...toV2Variant(variant, snapshot.asOf, settings, promotions), ...(served.adjustments ? { adjustments: served.adjustments } : {}) };
+  return { ok: true as const, today, asOf: snapshot.asOf, payload, variant, scale: served.scale };
 }
 
 const NO_PRICE_RESPONSE = "Chưa đủ dữ liệu bán ổn định để ước lượng theo mức giảm giá.";
@@ -330,7 +352,7 @@ export async function getPriceResponse(businessId: string, query: Record<string,
   const days = horizon(Number(query.days));
   const context = await priceContext(businessId, id);
   if (!context.ok) return { status: "UNAVAILABLE" as const, reason: context.reason };
-  const answer = await fetchPriceResponse(context.payload, context.asOf, days, PRICE_RESPONSE_DISCOUNTS);
+  const answer = scaledAnswer(await fetchPriceResponse(context.payload, context.asOf, days, PRICE_RESPONSE_DISCOUNTS), context.scale);
   if (answer.status !== "OK") return { status: "UNAVAILABLE" as const, reason: NO_PRICE_RESPONSE };
   return {
     status: "READY" as const, start: addDays(context.today, 1), days, model: answer.model, selectionReason: answer.selectionReason, clipped: answer.clipped,
@@ -436,7 +458,7 @@ export async function getLotSimulation(businessId: string, query: Record<string,
   if (!context.ok) return unavailable(context.reason);
   let answers;
   try {
-    answers = await Promise.all(([7, 14, 28] as const).map((days) => fetchPriceResponse(context.payload, context.asOf, days, PRICE_RESPONSE_DISCOUNTS)));
+    answers = await Promise.all(([7, 14, 28] as const).map((days) => fetchPriceResponse(context.payload, context.asOf, days, PRICE_RESPONSE_DISCOUNTS).then((answer) => scaledAnswer(answer, context.scale))));
   } catch (error) {
     if (error instanceof HttpError) return unavailable(error.message);
     throw error;

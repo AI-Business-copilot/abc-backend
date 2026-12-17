@@ -230,6 +230,42 @@ test("a product's factors are sent with it and kept beside its forecast", async 
   assert.equal(result.variants[1].forecast.details.adjustments, undefined);
 });
 
+test("the shop's calibration of the expected range moves a model forecast's range and keeps the service's beside it", async (t) => {
+  const saved = Object.fromEntries(["FORECAST_RESEARCH_URL", "FORECAST_RESEARCH_TOKEN", "FORECAST_SERVICE_API"].map((key) => [key, process.env[key]]));
+  process.env.FORECAST_RESEARCH_URL = "http://127.0.0.1:8001";
+  process.env.FORECAST_RESEARCH_TOKEN = "token";
+  delete process.env.FORECAST_SERVICE_API;
+  t.after(() => { for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value; });
+  t.mock.method(global, "fetch", async (url, init) => {
+    const request = JSON.parse(init.body);
+    const payload = envelope([okResult("a")]);
+    payload.request_id = request.request_id;
+    payload.as_of = request.as_of;
+    return new Response(JSON.stringify(payload), { status: 200 });
+  });
+  const variant = {
+    variantId: "a", category: null, ageDays: 400, grossDailySales: Array(60).fill(2), forecastStockoutDays: Array(60).fill(false),
+    historyDiscount: Array(60).fill(0), productTemplateId: "t", categoryId: null, basePrice: 1000,
+  };
+  const wider = { p05: 1.5, p10: 1.5, p25: 1.5, p75: 1.5, p90: 1.5, p95: 1.5 };
+  const intervals = {
+    ORDINARY: { status: "NOT_HELPFUL", weeks: 100, scales: wider, coverage80: 0.8, check: null },
+    SPECIAL: { status: "READY", weeks: 100, scales: wider, coverage80: 0.6, check: null },
+  };
+  // From 01/02/2026 every window reaches the days before Tet (17/02), so each is calibrated as a special week.
+  const result = await attachForecasts({ asOf: "2026-01-31", today: "2026-02-01", variants: [variant] },
+    { forecast: { minSeriesDays: 28, closedRanges: [] } }, { promotions: contextOf(), intervals });
+  const details = result.variants[0].forecast.details;
+  assert.deepEqual(details.intervalStrata, { d7: "SPECIAL", d14: "SPECIAL", d28: "SPECIAL" });
+  assert.equal(details.serviceQuantiles.d7.p90, 7 * 1.4);
+  assert.equal(details.quantiles.d7.p50, details.serviceQuantiles.d7.p50);
+  assert.ok(Math.abs(details.quantiles.d7.p90 - (7 + 1.5 * (7 * 1.4 - 7))) < 1e-9);
+  // Without a calibration that passed its check nothing moves and nothing extra is kept.
+  const plain = await attachForecasts({ asOf: "2026-01-31", today: "2026-02-01", variants: [variant] },
+    { forecast: { minSeriesDays: 28, closedRanges: [] } }, { promotions: contextOf(), intervals: { ...intervals, SPECIAL: { ...intervals.SPECIAL, status: "WAITING" } } });
+  assert.equal(plain.variants[0].forecast.details.serviceQuantiles, undefined);
+});
+
 test("the past weeks' corrections are sent, and dropped once when an older service refuses them", async (t) => {
   const saved = Object.fromEntries(["FORECAST_RESEARCH_URL", "FORECAST_RESEARCH_TOKEN", "FORECAST_SERVICE_API"].map((key) => [key, process.env[key]]));
   process.env.FORECAST_RESEARCH_URL = "http://127.0.0.1:8001";
@@ -269,6 +305,40 @@ test("the past weeks' corrections are sent, and dropped once when an older servi
   assert.ok(refused[1].variants.every((item) => !("backtest_corrections" in item)));
   assert.equal(refused[1].request_id, refused[0].request_id);
   assert.equal(result.variants[0].forecast.status, "OK");
+  assert.equal(warn.mock.callCount(), 1);
+});
+
+test("an older service that refuses the promotion-inside-event factors gets the request again without them", async (t) => {
+  const saved = Object.fromEntries(["FORECAST_RESEARCH_URL", "FORECAST_RESEARCH_TOKEN", "FORECAST_SERVICE_API"].map((key) => [key, process.env[key]]));
+  process.env.FORECAST_RESEARCH_URL = "http://127.0.0.1:8001";
+  process.env.FORECAST_RESEARCH_TOKEN = "token";
+  delete process.env.FORECAST_SERVICE_API;
+  t.after(() => { for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value; });
+  const variant = (variantId) => ({
+    variantId, category: null, ageDays: 400, grossDailySales: Array(60).fill(2), forecastStockoutDays: Array(60).fill(false),
+    historyDiscount: Array(60).fill(0), productTemplateId: "t", categoryId: null, basePrice: 1000,
+  });
+  const adjustments = new Map([
+    ["a", { promotion: 1.2, overlaps: { gift: { buildup: 1.1 } } }],
+    ["b", { overlaps: { tet: { after: 0.9 } } }],
+  ]);
+  const requests = [];
+  t.mock.method(global, "fetch", async (url, init) => {
+    const request = JSON.parse(init.body);
+    requests.push(request);
+    if (request.variants.some((item) => item.adjustments?.overlaps)) return new Response("{}", { status: 422 });
+    const payload = envelope([okResult("a"), okResult("b")]);
+    payload.request_id = request.request_id;
+    payload.as_of = request.as_of;
+    return new Response(JSON.stringify(payload), { status: 200 });
+  });
+  const warn = t.mock.method(console, "warn", () => {});
+  const result = await attachForecasts({ asOf: "2026-01-31", today: "2026-02-01", variants: [variant("a"), variant("b")] },
+    { forecast: { minSeriesDays: 28, closedRanges: [] } }, { promotions: contextOf(), adjustments });
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[1].variants.map((item) => item.adjustments), [{ promotion: 1.2 }, undefined]);
+  assert.equal(result.variants[0].forecast.status, "OK");
+  assert.deepEqual(result.variants[0].forecast.details.adjustments, { promotion: 1.2 });
   assert.equal(warn.mock.callCount(), 1);
 });
 
@@ -414,8 +484,9 @@ test("parses each scored week, newest first, one per counted week", () => {
 
 test("each past week is sent with the corrections of its own time, never learned from that week", () => {
   const { pastCorrections } = require("../src/modules/ai-forecast/forecast-backtest-corrections");
-  // Every past week sold half again what the model said; a week counts once it has ended by the cut day.
-  const windows = new Map([["v", ["2026-02-21", "2026-02-14", "2026-02-07", "2026-01-31"].map((asOf) => ({ asOf, actual: 15, predicted: 10, rawPredicted: 10 }))]]);
+  // Every past week sold half again what the model said, at a volume where that is beyond chance; a week counts once it
+  // has ended by the cut day.
+  const windows = new Map([["v", ["2026-02-21", "2026-02-14", "2026-02-07", "2026-01-31"].map((asOf) => ({ asOf, actual: 150, predicted: 100, rawPredicted: 100 }))]]);
   const evidence = { measuredAt: "2026-02-28", days: [], behaviour: undefined };
   const result = pastCorrections("2026-03-01", evidence, windows, ["v", "w"]).get("v");
   // Cut 22/02 knows the weeks of 14/02, 07/02 and 31/01; 15/02 knows two; 08/02 only one, too few; 01/02 none.

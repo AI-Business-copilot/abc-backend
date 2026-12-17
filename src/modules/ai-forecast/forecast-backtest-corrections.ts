@@ -1,6 +1,6 @@
 import { addDays } from "../ai-insights/snapshot/build-snapshot";
 import type { ForecastAdjustments } from "./forecast";
-import { computeCorrection, type AccuracyWindow } from "./forecast-accuracy";
+import { computeCorrection, type CorrectionWindow } from "./forecast-accuracy";
 import { adjustmentsOf } from "./forecast-factors";
 import { factorsAsOf, type FactorEvidence } from "./forecast-factors.service";
 
@@ -21,7 +21,7 @@ export interface PastCorrection {
  * never saw, the same weeks the model alone and the simple methods are scored on.
  */
 export function pastCorrections(
-  asOf: string, evidence: FactorEvidence, windows: ReadonlyMap<string, readonly AccuracyWindow[]>, variantIds: readonly string[],
+  asOf: string, evidence: FactorEvidence, windows: ReadonlyMap<string, readonly CorrectionWindow[]>, variantIds: readonly string[],
 ): Map<string, PastCorrection[]> {
   const result = new Map<string, PastCorrection[]>(variantIds.map((id) => [id, []]));
   for (let step = 1; step <= BACKTEST_WINDOWS; step++) {
