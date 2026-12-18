@@ -1,3 +1,4 @@
+import { assertOpeningStockAllowed, lockCostVariants, postInventoryCost } from "./inventory-cost";
 import { Prisma, StockTransactionType } from "@prisma/client";
 
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
@@ -594,7 +595,13 @@ class InventoryService {
       throw new HttpError(400, "Phiếu nạp tồn chưa có dòng SKU nào.");
     }
 
+    await lockCostVariants(tx, businessId, sheet.openingStockItems.map(item => item.variantId));
+    for (const variantId of new Set(sheet.openingStockItems.map(item => item.variantId))) {
+      await assertOpeningStockAllowed(tx, businessId, variantId);
+    }
     for (const item of sheet.openingStockItems) {
+      await postInventoryCost(tx, { businessId, variantId: item.variantId, quantityChanged: item.quantity,
+        valueChanged: item.unitCost.mul(item.quantity), referenceDocType: "OPENING_STOCK_SHEET", referenceDocId: sheet.id, createdBy: userId });
       const lotItemId = item.lotItemId || null;
       let balance = await tx.inventoryBalance.findFirst({
         where: lotItemId
@@ -633,7 +640,7 @@ class InventoryService {
           quantityChanged: item.quantity,
           balanceAfter: total._sum.quantityOnHand ?? updated.quantityOnHand,
           unitCost: item.unitCost,
-          totalCostValue: new Prisma.Decimal(num(item.unitCost) * item.quantity),
+          totalCostValue: item.unitCost.mul(item.quantity),
           referenceDocType: "OPENING_STOCK_SHEET",
           referenceDocId: sheet.id,
           createdBy: userId,

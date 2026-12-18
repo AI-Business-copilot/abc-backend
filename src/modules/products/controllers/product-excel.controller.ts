@@ -61,9 +61,9 @@ export class ProductExcelController {
         parseMapping(req.body?.productMapping, "sản phẩm"),
         parseMapping(req.body?.unitMapping, "đơn vị quy đổi"),
         req.body?.digest,
-        { finance },
+        { finance, authUserId: String(req.identity?.id || "") },
       );
-      return res.json({ ...result, costPriceApplied: finance });
+      return res.json({ ...result, costPriceApplied: false });
     } catch (err: any) {
       console.error(err);
       return res.status(err.status || err.statusCode || 500).json({ message: err.message || "Lỗi hệ thống" });

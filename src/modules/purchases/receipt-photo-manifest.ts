@@ -1,10 +1,11 @@
 import { HttpError } from "../../shared/http/http-error";
 
 export type PhotoManifest = { name: string; size: number; sha256: string };
+export const MAX_RECEIPT_PHOTOS = 10;
 
 export function parsePhotoManifest(value: unknown): PhotoManifest[] {
   if (value === undefined || value === null) return [];
-  if (!Array.isArray(value) || value.length > 10) throw new HttpError(400, "Mỗi phiếu nhận được đính kèm tối đa 10 ảnh.");
+  if (!Array.isArray(value) || value.length > MAX_RECEIPT_PHOTOS) throw new HttpError(400, "Mỗi phiếu nhận được đính kèm tối đa 10 ảnh.");
   return value.map(photo => {
     if (!photo || typeof photo !== "object" || Array.isArray(photo)
       || typeof photo.name !== "string" || !photo.name.trim() || photo.name.length > 150

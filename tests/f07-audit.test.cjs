@@ -298,7 +298,10 @@ const db = {
       for (const row of state.countImages) Object.assign(row, args?.data ?? {});
     },
   },
+  inventoryCostEvent: { create: async ({ data }) => { calls.push(["costEvent", data]); return data; } },
   productVariant: {
+    findFirst: async ({ where }) => ({ id: where.id, costPrice: state.audit.stockAuditItems.find(item => item.variantId === where.id)?.variant.costPrice ?? 0 }),
+    update: async ({ data }) => data,
     findMany: async (args) => {
       calls.push(["variantFindMany", args]);
       return state.variants;
@@ -362,6 +365,7 @@ const db = {
   inventoryBalance: {
     findFirst: async (args) => {
       calls.push(["balanceFindFirst", args]);
+      if (state.applyBalanceByVariant) return args.where.variantId === VARIANT ? { id: "apply-balance", quantityOnHand: 5, damagedQuantity: 0 } : null;
       return state.balance;
     },
     create: async (args) => {
@@ -795,6 +799,7 @@ test("approving the last pending row applies the audit automatically", async () 
       },
     ],
   };
+  state.balance = { id: "audit-balance", quantityOnHand: 5, damagedQuantity: 0 };
   const applied = await auditService.approveAuditItem(BUSINESS, "auth", AUDIT, ITEM);
   assert.equal(applied.auditAutoApplied, true);
   assert.equal(call("auditUpdate")[1].data.status, "DONE");
@@ -856,6 +861,7 @@ test("applying an audit sets balances and writes a ledger row only when the coun
     ],
   };
   state.balance = null;
+  state.applyBalanceByVariant = true;
 
   const result = await auditService.applyAudit(BUSINESS, "auth", AUDIT);
 
@@ -872,9 +878,9 @@ test("applying an audit sets balances and writes a ledger row only when the coun
   assert.equal(ledger[0].totalCostValue.toFixed(2), "30.00");
 
   const created = calls.filter(([key]) => key === "balanceCreate").map(([, args]) => args.data);
-  assert.equal(created.length, 2);
-  assert.equal(created[0].quantityOnHand, 8);
-  assert.equal(created[1].quantityOnHand, 0);
+  assert.equal(created.length, 1);
+  assert.equal(created[0].quantityOnHand, 0);
+  assert.equal(call("balanceUpdate")[1].data.quantityOnHand, 8);
 
   assert.equal(call("variantUpdateMany")[1].data.isLockedForAudit, false);
   assert.equal(call("auditUpdate")[1].data.status, "DONE");
@@ -909,6 +915,7 @@ test("applying corrections unlocks a re-audit lot and preserves manual quarantin
     ],
   };
 
+  state.balance = { id: "audit-balance", quantityOnHand: 3, damagedQuantity: 0 };
   await auditService.applyAudit(BUSINESS, "auth", AUDIT);
 
   const update = call("lotItemUpdate")[1];
@@ -956,6 +963,7 @@ test("a re-audit keeps an expired lot quarantined and never revives a scrapped o
     stockAuditItems: [expiredItem("QUARANTINED")],
   };
 
+  state.balance = { id: "audit-balance", quantityOnHand: 2, damagedQuantity: 0 };
   await auditService.applyAudit(BUSINESS, "auth", AUDIT);
 
   const quarantined = call("lotItemUpdate")[1];
@@ -971,6 +979,7 @@ test("a re-audit keeps an expired lot quarantined and never revives a scrapped o
   state.audit.stockAuditItems = [
     { ...expiredItem("SCRAPPED"), lotItem: { ...expiredItem("SCRAPPED").lotItem, expirationDate: new Date("2099-01-01") } },
   ];
+  state.balance = { id: "audit-balance", quantityOnHand: 2, damagedQuantity: 0 };
   await auditService.applyAudit(BUSINESS, "auth", AUDIT);
 
   const scrapped = call("lotItemUpdate")[1];

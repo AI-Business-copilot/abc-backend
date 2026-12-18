@@ -45,7 +45,7 @@ function loadAccessUser(where: Prisma.UserWhereUniqueInput) {
 }
 
 function accessContext(user: Awaited<ReturnType<typeof loadAccessUser>>) {
-  if (!user || user.status !== "ACTIVE") {
+  if (!user || user.status !== "ACTIVE" || user.deletedAt) {
     throw new HttpError(403, "This account is not active.");
   }
 

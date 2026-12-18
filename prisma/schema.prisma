@@ -25,6 +25,7 @@ model Business {
   memberships       BusinessMembership[]
   notificationReads NotificationRead[]
   paymentSettings   BusinessPaymentSettings?
+  sellingPriceDefaults BusinessSellingPricePolicy?
   paymentConnections BusinessPaymentConnection[]
   invitations       BusinessInvitation[]
   auditLogs         PlatformAuditLog[]
@@ -101,15 +102,17 @@ model Business {
 
 model User {
   id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  authUserId String    @unique(map: "uq_users_auth_user_id") @map("auth_user_id") @db.Uuid
+  authUserId String?   @unique(map: "uq_users_auth_user_id") @map("auth_user_id") @db.Uuid
   email      String    @unique(map: "uq_users_email") @db.VarChar(320)
   fullName   String    @map("full_name") @db.VarChar(150)
   status     String    @default("ACTIVE") @db.VarChar(20)
+  deletedAt  DateTime? @map("deleted_at") @db.Timestamptz(6)
   createdAt  DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
 
   memberships       BusinessMembership[]
   notificationReads NotificationRead[]
   platformRoles     PlatformUserRole[]
+  accountDeletionRequest AccountDeletionRequest?
   sentInvitations   BusinessInvitation[] @relation("business_invitations_invited_by")
   auditLogs         PlatformAuditLog[]   @relation("platform_audit_actor")
 
@@ -163,6 +166,26 @@ model User {
 
   @@map("users")
   lotQuarantineEvents LotQuarantineEvent[] @relation("lot_quarantine_events_created_by")
+}
+
+model AccountDeletionRequest {
+  userId        String    @id @map("user_id") @db.Uuid
+  id            String    @unique @db.Uuid
+  authUserId    String    @unique @map("auth_user_id") @db.Uuid
+  email         String?   @db.VarChar(320)
+  otpHash       String?   @map("otp_hash") @db.VarChar(64)
+  expiresAt     DateTime  @map("expires_at") @db.Timestamptz(6)
+  sentAt        DateTime  @map("sent_at") @db.Timestamptz(6)
+  windowStart   DateTime  @map("window_start") @db.Timestamptz(6)
+  sendsInWindow Int       @default(1) @map("sends_in_window")
+  attempts      Int       @default(0)
+  state         String    @db.VarChar(20)
+  nextAttemptAt DateTime  @default(now()) @map("next_attempt_at") @db.Timestamptz(6)
+  completedAt   DateTime? @map("completed_at") @db.Timestamptz(6)
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([nextAttemptAt], where: raw("(state = 'REQUESTED')"), map: "idx_account_deletion_retry")
+  @@map("account_deletion_requests")
 }
 
 model AssistantConversation {
@@ -458,7 +481,7 @@ model ProductVariant {
   /// SQL CHECK (base_price >= 0); can ap dung bang SQL rieng.
   basePrice        Decimal   @map("base_price") @db.Decimal(12, 2)
   /// SQL CHECK (cost_price >= 0); can ap dung bang SQL rieng.
-  costPrice        Decimal   @default(0) @map("cost_price") @db.Decimal(12, 2)
+  costPrice        Decimal   @default(0) @map("cost_price") @db.Decimal(24, 12)
   /// SQL CHECK (lead_time_days >= 0); can ap dung bang SQL rieng.
   leadTimeDays     Int       @default(3) @map("lead_time_days")
   /// SQL CHECK (review_period_days > 0); can ap dung bang SQL rieng.
@@ -483,6 +506,9 @@ model ProductVariant {
   variantAttributeValues VariantAttributeValue[] @relation("variant_attribute_values_variant_id")
   productLotItems        ProductLotItem[]        @relation("product_lot_items_variant_id")
   inventoryBalances      InventoryBalance[]      @relation("inventory_balances_variant_id")
+  costEvents             InventoryCostEvent[]
+  sellingPricePolicy     ProductSellingPricePolicy?
+  sellingPriceEvents     ProductSellingPriceEvent[]
   inventoryLedger        InventoryLedger[]       @relation("inventory_ledger_variant_id")
   openingStockItems      OpeningStockItem[]      @relation("opening_stock_items_variant_id")
   purchaseOrderItems     PurchaseOrderItem[]     @relation("purchase_order_items_variant_id")
@@ -512,6 +538,54 @@ model ProductVariant {
 /// Mot don vi tinh cua san pham (mau cha). Don vi co so co factor = 1; cac don vi lon hon
 /// quy doi ve don vi co so bang factor (vd 1 thung = 100 tuýp thi factor = 100).
 /// Gia ban va barcode nam o ProductVariantUnit vi chung khac nhau theo tung bien the.
+model BusinessSellingPricePolicy {
+  businessId String @id @map("business_id") @db.Uuid
+  config Json
+  version Int @default(1)
+  updatedBy String @map("updated_by") @db.Uuid
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@map("business_selling_price_policies")
+}
+
+model ProductSellingPricePolicy {
+  variantId String @id @map("variant_id") @db.Uuid
+  businessId String @map("business_id") @db.Uuid
+  config Json
+  version Int @default(1)
+  updatedBy String @map("updated_by") @db.Uuid
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+  variant ProductVariant @relation(fields: [businessId, variantId], references: [businessId, id], onDelete: Cascade, onUpdate: Cascade, map: "selling_price_policy_variant_fkey")
+
+  @@unique([businessId, variantId], map: "selling_price_policy_tenant_variant_unique")
+  @@map("product_selling_price_policies")
+}
+
+model ProductSellingPriceEvent {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  sequence BigInt @default(autoincrement())
+  businessId String @map("business_id") @db.Uuid
+  variantId String @map("variant_id") @db.Uuid
+  sourceType String @map("source_type") @db.VarChar(30)
+  sourceId String @map("source_id")
+  policyVersion Int @map("policy_version")
+  policy Json
+  decision Json
+  expectedFingerprint String @map("expected_fingerprint") @db.VarChar(64)
+  status String @db.VarChar(20)
+  createdBy String? @map("created_by") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  reviewedBy String? @map("reviewed_by") @db.Uuid
+  reviewedAt DateTime? @map("reviewed_at") @db.Timestamptz(6)
+  variant ProductVariant @relation(fields: [businessId, variantId], references: [businessId, id], onDelete: Cascade, onUpdate: Cascade, map: "selling_price_event_variant_fkey")
+
+  @@unique([businessId, variantId, sourceType, sourceId], map: "selling_price_event_source_unique")
+  @@index([businessId, variantId, sequence(sort: Desc)], map: "selling_price_events_history_idx")
+  @@index([businessId, variantId, status], map: "selling_price_events_pending_idx")
+  @@map("product_selling_price_events")
+}
+
 model ProductUnit {
   id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   businessId String    @map("business_id") @db.Uuid
@@ -822,7 +896,7 @@ model InventoryLedger {
   quantityChanged  Int                  @map("quantity_changed")
   balanceAfter     Int                  @map("balance_after")
   /// SQL CHECK (unit_cost >= 0); can ap dung bang SQL rieng.
-  unitCost         Decimal              @map("unit_cost") @db.Decimal(12, 2)
+  unitCost         Decimal              @map("unit_cost") @db.Decimal(24, 12)
   totalCostValue   Decimal              @map("total_cost_value") @db.Decimal(14, 2)
   referenceDocType String               @map("reference_doc_type") @db.VarChar(50)
   referenceDocId   String               @map("reference_doc_id") @db.Uuid
@@ -992,7 +1066,67 @@ model PurchaseReceipt {
   vendorReturns        VendorReturn[]        @relation("vendor_returns_receipt_id")
 
   @@unique([businessId, receiptCode], map: "uq_receipt_tenant_code")
+  @@unique([businessId, supplierId, id], map: "uq_receipt_supplier_id")
+  @@index([businessId, supplierId, status], map: "idx_receipt_supplier_statement")
   @@map("purchase_receipts")
+}
+
+/// Canonical supplier payment. Cash/Bank projections reference this event; legacy evidence stays unknown.
+model SupplierPayment {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId String @map("business_id") @db.Uuid
+  supplierId String @map("supplier_id") @db.Uuid
+  receiptId String @map("receipt_id") @db.Uuid
+  paymentRequestId String @unique @map("payment_request_id") @db.Uuid
+  amount Decimal @db.Decimal(14, 2)
+  paymentMethod String? @map("payment_method") @db.VarChar(20)
+  paidAt DateTime? @map("paid_at") @db.Timestamptz(6)
+  paymentReference String? @map("payment_reference") @db.VarChar(255)
+  recipient String? @db.VarChar(255)
+  bankSource String? @map("bank_source") @db.VarChar(255)
+  evidence Json @default("[]") @db.JsonB
+  status String @default("POSTED") @db.VarChar(20)
+  legacy Boolean @default(false)
+  createdBy String @map("created_by") @db.Uuid
+  createdAt DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
+  cashTransactionId String? @unique @map("cash_transaction_id") @db.Uuid
+  cashVoucherId String? @unique @map("cash_voucher_id") @db.Uuid
+  reversedAt DateTime? @map("reversed_at") @db.Timestamptz(6)
+  reversedBy String? @map("reversed_by") @db.Uuid
+  reversalReason String? @map("reversal_reason") @db.VarChar(1000)
+  reversalCashTransactionId String? @unique @map("reversal_cash_transaction_id") @db.Uuid
+
+  @@index([businessId, receiptId, createdAt])
+  @@map("supplier_payments")
+}
+
+/// Explicit use of excess credit from one receipt on another receipt of the same supplier.
+model SupplierCreditTransfer {
+  id String @id @db.Uuid
+  businessId String @map("business_id") @db.Uuid
+  supplierId String @map("supplier_id") @db.Uuid
+  sourceReceiptId String @map("source_receipt_id") @db.Uuid
+  targetReceiptId String @map("target_receipt_id") @db.Uuid
+  amount Decimal @db.Decimal(14, 2)
+  reason String @db.VarChar(1000)
+  createdBy String @map("created_by") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([businessId, supplierId])
+  @@map("supplier_credit_transfers")
+}
+
+model SupplierDebtAudit {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId String @map("business_id") @db.Uuid
+  supplierId String @map("supplier_id") @db.Uuid
+  action String @db.VarChar(50)
+  detail Json @db.JsonB
+  createdBy String @map("created_by") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([businessId, supplierId, createdAt])
+  @@map("supplier_debt_audits")
 }
 
 model PurchaseReceiptItem {
@@ -1052,6 +1186,7 @@ model VendorReturn {
   vendorReturnItems VendorReturnItem[] @relation("vendor_return_items_return_id")
 
   @@unique([businessId, returnCode], map: "uq_vendor_return_tenant_code")
+  @@index([businessId, receiptId, status], map: "idx_vendor_returns_receipt_debt")
   @@map("vendor_returns")
 }
 
@@ -1065,7 +1200,7 @@ model VendorReturnItem {
   /// SQL CHECK (return_unit_price >= 0); can ap dung bang SQL rieng.
   returnUnitPrice Decimal @map("return_unit_price") @db.Decimal(12, 2)
   /// The cost of one returned unit when the slip was made (lot receipt cost, else SKU cost). NULL on older slips.
-  unitCost        Decimal? @map("unit_cost") @db.Decimal(12, 2)
+  unitCost        Decimal? @map("unit_cost") @db.Decimal(24, 12)
 
   return  VendorReturn    @relation("vendor_return_items_return_id", fields: [returnId], references: [id], onDelete: Cascade, onUpdate: NoAction)
   variant ProductVariant  @relation("vendor_return_items_variant_id", fields: [variantId], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -1144,7 +1279,7 @@ model CashVoucher {
   categoryDescription String?   @map("category_description") @db.VarChar(255)
   recipientOrPayer    String?   @map("recipient_or_payer") @db.VarChar(255)
   phone               String?   @db.VarChar(20)
-  amount              Decimal   @db.Decimal(12, 2)
+  amount              Decimal   @db.Decimal(14, 2)
   notes               String?   @db.Text
   status              String    @default("COMPLETED") @db.VarChar(20)
   createdBy           String    @map("created_by") @db.Uuid
@@ -1316,7 +1451,7 @@ model OrderItem {
   /// SQL CHECK (unit_price >= 0); can ap dung bang SQL rieng.
   unitPrice      Decimal @map("unit_price") @db.Decimal(12, 2)
   /// SQL CHECK (unit_cost >= 0); can ap dung bang SQL rieng.
-  unitCost       Decimal @map("unit_cost") @db.Decimal(12, 2)
+  unitCost       Decimal @map("unit_cost") @db.Decimal(24, 12)
   /// SQL CHECK (discount_amount >= 0); can ap dung bang SQL rieng.
   discountAmount Decimal @default(0) @map("discount_amount") @db.Decimal(12, 2)
   /// SQL CHECK (subtotal >= 0); can ap dung bang SQL rieng.
@@ -1613,7 +1748,7 @@ model ScrapOrder {
   /// SQL CHECK (scrap_qty > 0); can ap dung bang SQL rieng.
   scrapQty            Int       @map("scrap_qty")
   /// SQL CHECK (unit_cost >= 0); can ap dung bang SQL rieng.
-  unitCost            Decimal   @map("unit_cost") @db.Decimal(12, 2)
+  unitCost            Decimal   @map("unit_cost") @db.Decimal(24, 12)
   /// Plain nullable column in the live database (not generated). Set to scrap_qty * unit_cost when the order is approved.
   totalLossValue      Decimal?  @default(dbgenerated()) @map("total_loss_value") @db.Decimal(14, 2)
   /// SQL CHECK (scrap_source IN ('DAMAGED_STOCK', 'SELLABLE_STOCK')); can ap dung bang SQL rieng.
@@ -2435,4 +2570,28 @@ model LotQuarantineEvent {
 
   @@index([lotItemId, createdAt(sort: Desc)], map: "idx_lot_quarantine_events_lot")
   @@map("lot_quarantine_events")
+}
+
+/// New movements only. Existing cost/stock form the opening baseline; historical sales are never rewritten.
+model InventoryCostEvent {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  sequence BigInt @default(autoincrement())
+  businessId String @map("business_id") @db.Uuid
+  variantId String @map("variant_id") @db.Uuid
+  quantityBefore Int @map("quantity_before")
+  quantityChanged Int @map("quantity_changed")
+  quantityAfter Int @map("quantity_after")
+  valueBefore Decimal @map("value_before") @db.Decimal(24, 2)
+  valueChanged Decimal @map("value_changed") @db.Decimal(24, 2)
+  valueAfter Decimal @map("value_after") @db.Decimal(24, 2)
+  costBefore Decimal @map("cost_before") @db.Decimal(24, 12)
+  costAfter Decimal @map("cost_after") @db.Decimal(24, 12)
+  referenceDocType String @map("reference_doc_type") @db.VarChar(60)
+  referenceDocId String @map("reference_doc_id") @db.Uuid
+  createdBy String? @map("created_by") @db.Uuid
+  reason String?
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  variant ProductVariant @relation(fields: [businessId, variantId], references: [businessId, id], onDelete: Restrict, map: "inventory_cost_events_variant_fkey")
+  @@index([businessId, variantId, sequence])
+  @@map("inventory_cost_events")
 }

@@ -12,6 +12,7 @@ import { ProductListController } from "../controllers/product-list.controller";
 import { ProductTemplatesController } from "../controllers/product-templates.controller";
 import { ProductUnitsController } from "../controllers/product-units.controller";
 import { ProductVariantsController } from "../controllers/product-variants.controller";
+import sellingPriceRoutes from "./selling-price.routes";
 
 const router = Router();
 const templatesCtrl = new ProductTemplatesController();
@@ -41,6 +42,7 @@ const workbook = (req: Request, res: Response, next: NextFunction) => {
 // Mọi endpoint sản phẩm đều phải đăng nhập và chỉ thao tác trên cửa hàng của chính mình.
 router.use(requireSupabaseIdentity);
 router.use(requireBusinessScope);
+router.use(sellingPriceRoutes);
 
 router.get("/list", requirePermission("products.read"), listCtrl.list.bind(listCtrl));
 

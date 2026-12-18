@@ -1,3 +1,4 @@
+import { inventoryCostRouter } from "./inventory-cost.routes";
 import { Router } from "express";
 
 import { requireBusinessScope } from "../../shared/auth/business-scope.middleware";
@@ -11,6 +12,7 @@ const controller = new InventoryController();
 
 router.use(requireSupabaseIdentity);
 router.use(requireBusinessScope);
+router.use(inventoryCostRouter);
 
 router.get("/opening-sheets", requirePermission("inventory.read"), controller.listSheets.bind(controller));
 router.get("/opening-sheets/next-code", requirePermission("inventory.read"), controller.nextCode.bind(controller));

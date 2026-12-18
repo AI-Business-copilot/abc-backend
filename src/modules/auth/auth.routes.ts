@@ -8,7 +8,7 @@ import {
 } from "../../shared/auth/system-admin-bootstrap.service";
 import { ensureUserProfile } from "../../shared/auth/user-profile.service";
 import { HttpError } from "../../shared/http/http-error";
-import { prisma } from "../../shared/infrastructure/database/prisma.client";
+import { confirmAccountDeletion } from "./account-deletion.service";
 
 const router = Router();
 
@@ -45,6 +45,13 @@ router.get("/me", requireSupabaseIdentity, async (req, res) => {
       : null,
     platformRoles: access.platformRoles,
     permissions: access.permissionCodes,
+    canDeleteAccount:
+      req.identity.emailVerified &&
+      !isConfiguredSystemAdminEmail(access.user.email) &&
+      access.platformRoles.length === 0 &&
+      access.membership?.role.code === "OWNER" &&
+      access.membership.status === "ACTIVE" &&
+      access.membership.business.status === "ACTIVE",
     canManageSystemAdmins:
       req.identity.emailVerified &&
       isConfiguredSystemAdminEmail(user.email) &&
@@ -58,15 +65,9 @@ router.delete("/me", requireSupabaseIdentity, async (req, res) => {
   if (!req.identity) {
     throw new HttpError(401, "Authentication is required.");
   }
-  const user = await ensureUserProfile(req.identity);
-  await prisma.user.update({
-    where: { id: user.id },
-    data: { status: "INACTIVE" },
-  });
-  await prisma.businessMembership.deleteMany({
-    where: { userId: user.id },
-  });
-  res.json({ success: true, message: "Tài khoản người dùng đã được vô hiệu hóa và xóa thành công." });
+  const result = await confirmAccountDeletion(req.identity);
+  res.setHeader("Cache-Control", "no-store");
+  res.status(result.status === "deleted" ? 200 : 202).json(result);
 });
 
 export default router;

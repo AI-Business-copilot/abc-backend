@@ -4,6 +4,7 @@ import dotenv from "dotenv";
 import { prisma } from "./shared/infrastructure/database/prisma.client";
 import { updateLotStatusesCron } from "./cron/update-lot-statuses.cron";
 import { aiInsightsCron } from "./cron/ai-insights.cron";
+import { retryAccountDeletions } from "./modules/auth/account-deletion.service";
 
 dotenv.config();
 
@@ -34,6 +35,8 @@ function startLotStatusJob() {
 
   // 02:00 every day, Vietnam time: refresh inventory insights once the previous sales day is complete.
   cron.schedule("0 2 * * *", () => void aiInsightsCron(), { timezone: "Asia/Ho_Chi_Minh" });
+  cron.schedule("* * * * *", () => void retryAccountDeletions());
+  void retryAccountDeletions();
 
   // Dev only: every 10 seconds for testing
   // cron.schedule("*/10 * * * * *", () => void updateLotStatusesCron(), { timezone: "Asia/Ho_Chi_Minh" });

@@ -1,14 +1,18 @@
+import { lockCostVariants, postInventoryCost } from "../inventory/inventory-cost";
 import { Prisma } from "@prisma/client";
 import { HttpError } from "../../shared/http/http-error";
 import { money, object, quantity, purchaseLine, purchaseAmount, samePurchaseUnits } from "./purchases.input";
 import { uuid } from "./purchases.query";
 import { ownerActor, atomic, changeDebt } from "./purchases-transaction";
 import { assertCorrectedDebt } from "./purchase-payment-policy";
+import { lockSupplier } from "./supplier-debt";
 
 export class PurchasesCorrectionService {
   async correctReceipt(businessId: string, authUserId: string, receiptId: string, value: unknown) {
     const id = uuid(receiptId, "receiptId");
     const body = object(value);
+    const reason = typeof body.reason === "string" ? body.reason.trim() : "";
+    if (!reason || reason.length > 1000) throw new HttpError(400, "Cần ghi lý do điều chỉnh phiếu nhận (tối đa 1000 ký tự).");
     const expectedTotal = money(body.expectedTotalAmount, "expectedTotalAmount", 14);
     if (!Array.isArray(body.items) || !body.items.length || body.items.length > 500) throw new HttpError(400, "items must contain 1-500 receipt line corrections.");
     const items = body.items.map((raw) => {
@@ -24,6 +28,8 @@ export class PurchasesCorrectionService {
       const createdBy = await ownerActor(tx, businessId, authUserId);
       const receipt = await tx.purchaseReceipt.findFirst({ where: { id, businessId }, include: { purchaseReceiptItems: true } });
       if (!receipt) throw new HttpError(404, "Purchase receipt not found.");
+      await lockSupplier(tx, businessId, receipt.supplierId);
+      if (await tx.supplierCreditTransfer.count({ where: { businessId, OR: [{ sourceReceiptId: id }, { targetReceiptId: id }] } })) throw new HttpError(409, "Phiếu đã bù trừ công nợ; cần đối chiếu trước khi điều chỉnh hàng/giá.");
       if (receipt.status !== "RECEIVED" || !receipt.poId) throw new HttpError(409, "Only received PO receipts can be corrected.");
       if (!receipt.totalAmount.eq(expectedTotal)) throw new HttpError(409, "Receipt changed since it was loaded. Reload before correcting.");
       if (await tx.vendorReturn.count({ where: { businessId, receiptId: id, status: { not: "CANCELLED" } } })) throw new HttpError(409, "Receipt has vendor returns and cannot be corrected directly.");
@@ -54,6 +60,7 @@ export class PurchasesCorrectionService {
         const item = order.purchaseOrderItems.find((row) => row.id === poItemId);
         if (!item || item.receivedQty + delta < 0 || item.receivedQty + delta > item.orderedQty) throw new HttpError(400, "Corrected quantity exceeds ordered quantity.");
       }
+      await lockCostVariants(tx, businessId, [...variantChanges.keys()]);
       for (const [variantId, group] of [...variantChanges].sort(([a], [b]) => a.localeCompare(b))) {
         const variant = await tx.productVariant.findFirst({ where: { id: variantId, businessId } });
         if (!variant || variant.isLockedForAudit) throw new HttpError(409, "SKU unavailable or locked for stock audit.");
@@ -64,10 +71,9 @@ export class PurchasesCorrectionService {
         const onHand = total._sum.quantityOnHand ?? 0;
         const nextQuantity = onHand + group.quantity;
         if (onHand !== (history._sum.quantityChanged ?? 0) || nextQuantity < 0 || nextQuantity > 2_147_483_647) throw new HttpError(409, "Inventory no longer matches ledger or corrected stock is out of range.");
-        const nextValue = variant.costPrice.mul(onHand).plus(group.value);
-        if (nextValue.lt(0)) throw new HttpError(409, "Correction would create negative inventory value. A valuation adjustment is required.");
-        const costPrice = nextQuantity > 0 ? nextValue.div(nextQuantity).toDecimalPlaces(2) : new Prisma.Decimal(0);
-        money(costPrice.toFixed(2), "costPrice");
+        await postInventoryCost(tx, { businessId, variantId, quantityChanged: group.quantity, valueChanged: group.value,
+          referenceDocType: "PURCHASE_RECEIPT_CORRECTION", referenceDocId: id, createdBy,
+          reason });
         let runningBalance = onHand;
         for (const change of group.lines) {
           const balance = await tx.inventoryBalance.findFirst({ where: { businessId, variantId, lotItemId: change.old.lotItemId } });
@@ -86,7 +92,6 @@ export class PurchasesCorrectionService {
             referenceDocType: "PURCHASE_RECEIPT_CORRECTION", referenceDocId: id,
           } });
         }
-        await tx.productVariant.update({ where: { id: variantId }, data: { costPrice, updatedAt: new Date() } });
       }
       for (const [poItemId, delta] of poDelta) await tx.purchaseOrderItem.update({ where: { id: poItemId }, data: { receivedQty: { increment: delta } } });
       const completed = order.purchaseOrderItems.every((item) => item.receivedQty + (poDelta.get(item.id) ?? 0) === item.orderedQty);
