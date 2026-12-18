@@ -1,3 +1,6 @@
+import { randomUUID } from "node:crypto";
+import { assertOpeningStockAllowed, lockCostVariants, postInventoryCost } from "../../inventory/inventory-cost";
+import { actor } from "../../purchases/purchases-transaction";
 import { createHash } from "node:crypto";
 
 import { Prisma, StockTransactionType } from "@prisma/client";
@@ -389,105 +392,6 @@ export async function previewProductImport(
   });
 }
 
-/**
- * Ghi so luong ton hien co tu file vao dong ton khong theo lo cua bien the.
- * Cot de trong (stockQuantity = null) giu nguyen ton hien co, khong ghi de ve 0.
- * Chenh lech duoc ghi vao the kho de con truy vet.
- */
-async function applyStock(
-  tx: Prisma.TransactionClient,
-  businessId: string,
-  variantId: string,
-  quantity: number | null,
-) {
-  if (quantity === null) return;
-  const target = Math.max(0, Math.round(quantity));
-  const current = await tx.inventoryBalance.findFirst({
-    where: { businessId, variantId, lotItemId: null },
-    select: { id: true, quantityOnHand: true },
-  });
-  const before = current?.quantityOnHand ?? 0;
-  const delta = target - before;
-  if (current) {
-    await tx.inventoryBalance.update({
-      where: { id: current.id },
-      data: { quantityOnHand: target, updatedAt: new Date() },
-    });
-  } else {
-    await tx.inventoryBalance.create({
-      data: {
-        businessId,
-        variantId,
-        lotItemId: null,
-        quantityOnHand: target,
-        damagedQuantity: 0,
-      },
-    });
-  }
-  if (delta !== 0) {
-    await tx.inventoryLedger.create({
-      data: {
-        businessId,
-        variantId,
-        lotItemId: null,
-        transactionType: StockTransactionType.OPENING_STOCK,
-        quantityChanged: delta,
-        balanceAfter: target,
-        unitCost: new Prisma.Decimal(0),
-        totalCostValue: new Prisma.Decimal(0),
-        referenceDocType: "PRODUCT_EXCEL_IMPORT",
-        referenceDocId: variantId,
-      },
-    });
-  }
-}
-
-/**
- * Cong them ton ban dau cho mot bien the (khong theo lo). Dung khi file chi dinh
- * "Ton ban dau" theo tung don vi quy doi thay vi tong ton theo don vi co so.
- */
-async function addOpeningStock(
-  tx: Prisma.TransactionClient,
-  businessId: string,
-  variantId: string,
-  quantity: number,
-) {
-  const amount = Math.round(quantity);
-  if (!Number.isFinite(amount) || amount <= 0) return;
-  const balance = await tx.inventoryBalance.findFirst({
-    where: { businessId, variantId, lotItemId: null },
-    select: { id: true },
-  });
-  const updated = balance
-    ? await tx.inventoryBalance.update({
-        where: { id: balance.id },
-        data: { quantityOnHand: { increment: amount }, updatedAt: new Date() },
-      })
-    : await tx.inventoryBalance.create({
-        data: {
-          businessId,
-          variantId,
-          lotItemId: null,
-          quantityOnHand: amount,
-          damagedQuantity: 0,
-        },
-      });
-  await tx.inventoryLedger.create({
-    data: {
-      businessId,
-      variantId,
-      lotItemId: null,
-      transactionType: StockTransactionType.OPENING_STOCK,
-      quantityChanged: amount,
-      balanceAfter: updated.quantityOnHand,
-      unitCost: new Prisma.Decimal(0),
-      totalCostValue: new Prisma.Decimal(0),
-      referenceDocType: "PRODUCT_EXCEL_IMPORT",
-      referenceDocId: variantId,
-    },
-  });
-}
-
 async function syncAttributes(
   tx: Prisma.TransactionClient,
   businessId: string,
@@ -517,7 +421,7 @@ export async function confirmProductImport(
   productMapping: unknown,
   unitMapping: unknown,
   expectedDigest: unknown,
-  options: { finance: boolean },
+  options: { finance: boolean; authUserId?: string },
 ) {
   if (typeof expectedDigest !== "string" || !/^[a-f0-9]{64}$/.test(expectedDigest)) {
     throw new HttpError(400, "Hãy xem trước file trước khi nhập.");
@@ -529,6 +433,16 @@ export async function confirmProductImport(
     if (planned.digest !== expectedDigest) throw new HttpError(409, "Dữ liệu đã thay đổi. Vui lòng xem trước lại.");
     if (!planned.valid) throw new HttpError(400, "Vui lòng sửa toàn bộ lỗi trong file trước khi nhập.");
 
+    await lockCostVariants(tx, businessId, planned.items.flatMap(item => item.variantId ? [item.variantId] : []));
+    const opening = new Map<string, { quantity: number; unitCost: Prisma.Decimal }>();
+    const collectOpening = (variantId: string, quantity: number, unitCost: string, provided: boolean, hasLotTracking: boolean) => {
+      if (!quantity) return;
+      if (!provided) throw new HttpError(400, "Nhập tồn đầu cần có đơn giá tồn đầu rõ ràng (có thể bằng 0 cho hàng miễn phí).");
+      if (hasLotTracking) throw new HttpError(400, "SKU quản lý lô cần nạp tồn qua phiếu tồn đầu có mã lô và hạn sử dụng.");
+      if (!options.finance) throw new HttpError(403, "Nhập tồn đầu qua Excel cần quyền xem và xác nhận giá vốn.");
+      const current = opening.get(variantId);
+      opening.set(variantId, { quantity: (current?.quantity ?? 0) + quantity, unitCost: money(unitCost) });
+    };
     // 1) Tao cac mau san pham moi, moi mau kem don vi co so.
     const newGroups = new Map<string, { name: string; baseUnit: string; categoryId: string | null; hasLotTracking: boolean; code: string }>();
     for (const item of planned.items) {
@@ -582,8 +496,6 @@ export async function confirmProductImport(
           where: { id: item.variantId },
           data: {
             barcode: item.barcode || undefined,
-            // F10: chi Owner (co `finance.read`) moi duoc dat gia von.
-            ...(options.finance ? { costPrice: money(item.costPrice) } : {}),
             basePrice: money(item.basePrice),
             safetyStockQty: item.safetyStockQty,
             isActive: item.isActive,
@@ -592,7 +504,7 @@ export async function confirmProductImport(
         });
         await syncAttributes(tx, businessId, item.variantId, item.attributes);
         // Ton kho trong file la tong theo don vi co so; ap dung sau khi cap nhat thuoc tinh.
-        await applyStock(tx, businessId, item.variantId, item.stockQuantity);
+        collectOpening(item.variantId, item.stockQuantity ?? 0, item.costPrice, item.costPriceProvided, item.hasLotTracking);
         variantIdBySku.set(item.sku.toLowerCase(), item.variantId);
         variantsUpdated++;
         continue;
@@ -606,8 +518,7 @@ export async function confirmProductImport(
           sku: item.sku,
           barcode,
           basePrice: money(item.basePrice),
-          // F10: chi Owner (co `finance.read`) moi duoc dat gia von.
-          costPrice: options.finance ? money(item.costPrice) : new Prisma.Decimal(0),
+          costPrice: new Prisma.Decimal(0),
           safetyStockQty: item.safetyStockQty,
           isActive: item.isActive,
         },
@@ -624,7 +535,7 @@ export async function confirmProductImport(
         },
       });
       await unitsService.ensureVariantUnits(tx, businessId, templateId, [variant.id]);
-      await applyStock(tx, businessId, variant.id, item.stockQuantity);
+      collectOpening(variant.id, item.stockQuantity ?? 0, item.costPrice, item.costPriceProvided, item.hasLotTracking);
       variantIdBySku.set(item.sku.toLowerCase(), variant.id);
       variantsCreated++;
     }
@@ -712,16 +623,47 @@ export async function confirmProductImport(
             `Dòng ${unit.row}: SKU ${unit.sku} đã có cột "Tồn kho" nên "Tồn ban đầu" của đơn vị "${unit.unitName}" được bỏ qua.`,
           );
         } else {
-          await addOpeningStock(tx, businessId, variantId, unit.initialQuantity * unit.factor);
+          const source = planned.items.find(item => item.sku.toLowerCase() === unit.sku.toLowerCase());
+          if (!source) throw new HttpError(400, "SKU nhập tồn đầu cần có dòng sản phẩm và đơn giá tồn đầu tương ứng.");
+          collectOpening(variantId, unit.initialQuantity * unit.factor, source.costPrice, source.costPriceProvided, source.hasLotTracking);
           openingStockApplied++;
         }
       }
     }
 
+    let openingSheetId: string | null = null;
+    if (opening.size) {
+      const createdBy = await actor(tx, options.authUserId ?? "");
+      await lockCostVariants(tx, businessId, [...opening.keys()]);
+      for (const variantId of opening.keys()) {
+        await assertOpeningStockAllowed(tx, businessId, variantId);
+        if (await tx.inventoryLedger.findFirst({ where: { businessId, variantId }, select: { id: true } })) {
+          throw new HttpError(409, "Excel chỉ nạp tồn đầu cho SKU chưa có biến động kho. Hãy để trống cột tồn khi cập nhật danh mục.");
+        }
+        const balance = await tx.inventoryBalance.aggregate({ where: { businessId, variantId }, _sum: { quantityOnHand: true, damagedQuantity: true, heldQuantity: true } });
+        if ((balance._sum.quantityOnHand ?? 0) + (balance._sum.damagedQuantity ?? 0) + (balance._sum.heldQuantity ?? 0)) throw new HttpError(409, "SKU đã có tồn. Hãy dùng chứng từ điều chỉnh thay vì nhập đè từ Excel.");
+      }
+      openingSheetId = randomUUID();
+      await tx.openingStockSheet.create({ data: { id: openingSheetId, businessId, createdBy,
+        code: `EXCEL-${openingSheetId.slice(0, 12)}`, note: `Tồn đầu từ Excel: ${file.originalname}`, status: "APPLIED", appliedAt: new Date(),
+        openingStockItems: { create: [...opening].map(([variantId, row]) => ({ variantId, quantity: row.quantity, unitCost: row.unitCost })) } } });
+      for (const [variantId, row] of [...opening].sort(([a], [b]) => a.localeCompare(b))) {
+        const valuation = await postInventoryCost(tx, { businessId, variantId, quantityChanged: row.quantity, valueChanged: row.unitCost.mul(row.quantity),
+          referenceDocType: "OPENING_STOCK_SHEET", referenceDocId: openingSheetId, createdBy });
+        const balance = await tx.inventoryBalance.findFirst({ where: { businessId, variantId, lotItemId: null } });
+        if (balance) await tx.inventoryBalance.update({ where: { id: balance.id }, data: { quantityOnHand: { increment: row.quantity }, updatedAt: new Date() } });
+        else await tx.inventoryBalance.create({ data: { businessId, variantId, lotItemId: null, quantityOnHand: row.quantity } });
+        await tx.inventoryLedger.create({ data: { businessId, variantId, transactionType: StockTransactionType.OPENING_STOCK,
+          quantityChanged: row.quantity, balanceAfter: valuation.quantityAfter, unitCost: row.unitCost, totalCostValue: valuation.valueChanged,
+          referenceDocType: "OPENING_STOCK_SHEET", referenceDocId: openingSheetId, createdBy } });
+      }
+    }
+    if (planned.items.some(item => item.variantId)) warnings.push("Giá vốn SKU hiện có được giữ nguyên; cột đơn giá chỉ dùng cho chứng từ tồn đầu.");
     // Bien the mới luôn có sẵn dòng đơn vị do ensureVariantUnits sinh; dòng vừa cập nhật ở trên
     // đã ghi đè đúng barcode/giá/trạng thái của file.
 
     return {
+      openingSheetId,
       templatesCreated: newGroups.size,
       variantsCreated,
       variantsUpdated,

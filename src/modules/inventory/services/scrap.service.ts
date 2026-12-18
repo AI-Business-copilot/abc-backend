@@ -1,3 +1,4 @@
+import { lockCostVariants, postInventoryCost } from "../inventory-cost";
 import { randomUUID } from "node:crypto";
 
 import { Prisma } from "@prisma/client";
@@ -555,7 +556,7 @@ export class ScrapService {
                     quantityChanged: -shelfTake,
                     balanceAfter: variantTotal._sum.quantityOnHand ?? 0,
                     unitCost,
-                    totalCostValue: new Prisma.Decimal(unitCost).mul(shelfTake),
+                    totalCostValue: new Prisma.Decimal(0),
                     referenceDocType: "SCRAP_ORDER",
                     referenceDocId: orderId,
                     createdBy: actor.userId,
@@ -606,7 +607,7 @@ export class ScrapService {
                   quantityChanged: -scrapQty,
                   balanceAfter: variantTotal._sum.quantityOnHand ?? 0,
                   unitCost,
-                  totalCostValue: new Prisma.Decimal(unitCost).mul(scrapQty),
+                  totalCostValue: new Prisma.Decimal(0),
                   referenceDocType: "SCRAP_ORDER",
                   referenceDocId: orderId,
                   createdBy: actor.userId,
@@ -1011,6 +1012,7 @@ export class ScrapService {
         }
       }
 
+      await lockCostVariants(tx, businessId, [order.variantId]);
       const { balance } = await this.availableFor(tx, businessId, order.variantId, order.lotItemId);
 
       // The order covers the whole stock of the lot item, so the write-off may span both pools:
@@ -1020,6 +1022,8 @@ export class ScrapService {
       // bucket instead: those units already left the sellable count when the order was raised.
       // The units that were already off the shelf when the order was raised: they left the sellable
       // count then, so this row only writes off what the order still holds in the buckets.
+      const valuation = await postInventoryCost(tx, { businessId, variantId: order.variantId, quantityChanged: -effectiveQty,
+        referenceDocType: "SCRAP_ORDER", referenceDocId: scrapOrderId, createdBy: actor.userId });
       const heldBefore = balance.heldQuantity ?? 0;
       // When the Owner picks the smaller count, the held units above that count go back
       // on the shelf instead of being written off.
@@ -1060,7 +1064,7 @@ export class ScrapService {
             quantityChanged: excessHeld,
             balanceAfter: afterReturn._sum.quantityOnHand ?? 0,
             unitCost: order.unitCost,
-            totalCostValue: new Prisma.Decimal(order.unitCost).mul(excessHeld),
+            totalCostValue: new Prisma.Decimal(0),
             referenceDocType: "SCRAP_ORDER",
             referenceDocId: scrapOrderId,
             createdBy: actor.userId,
@@ -1216,7 +1220,7 @@ export class ScrapService {
         where: { businessId, variantId: order.variantId },
         _sum: { quantityOnHand: true },
       });
-      const totalCost = new Prisma.Decimal(order.unitCost).mul(effectiveQty);
+      const totalCost = valuation.valueChanged;
       await tx.inventoryLedger.create({
         data: {
           businessId,
@@ -1232,7 +1236,7 @@ export class ScrapService {
               ? 0
               : -effectiveQty,
           balanceAfter: variantTotal._sum.quantityOnHand ?? 0,
-          unitCost: order.unitCost,
+          unitCost: valuation.unitCost,
           totalCostValue: totalCost,
           referenceDocType: "SCRAP_ORDER",
           referenceDocId: scrapOrderId,
@@ -1250,8 +1254,9 @@ export class ScrapService {
           transactionType: "SCRAP_PHYSICALLY_DISPOSED",
           quantityChanged: disposalQty > 0 ? -disposalQty : 0,
           balanceAfter: variantTotal._sum.quantityOnHand ?? 0,
-          unitCost: order.unitCost,
-          totalCostValue: new Prisma.Decimal(order.unitCost).mul(disposalQty),
+          unitCost: valuation.unitCost,
+          // The approval ledger row already records the full inventory value written off.
+          totalCostValue: new Prisma.Decimal(0),
           referenceDocType: "SCRAP_ORDER",
           referenceDocId: scrapOrderId,
           createdBy: actor.userId,
@@ -1325,7 +1330,8 @@ export class ScrapService {
           // day of the physical disposal.
           disposalDate: new Date(),
           // In this database total_loss_value is a plain column (not generated), so the loss is stored here.
-          totalLossValue: totalCost,
+          totalLossValue: totalCost.negated(),
+          unitCost: valuation.unitCost,
           witnessNames: councilNames.join(", "),
         },
         include: orderInclude,
@@ -1335,7 +1341,7 @@ export class ScrapService {
         scrapOrder: formatScrapOrder(completed),
         // A damage order writes its broken units off in the disposal step, not off the shelf.
         inventoryReduced: order.scrapScope === "DEFECTIVE_UNITS" ? 0 : effectiveQty,
-        lossAmount: Number(totalCost),
+        lossAmount: Number(totalCost.negated()),
         lotScrapped,
         ledgerCreated: true,
       };
@@ -1409,7 +1415,7 @@ export class ScrapService {
         quantityChanged: heldQty,
         balanceAfter: variantTotal._sum.quantityOnHand ?? 0,
         unitCost: order.unitCost,
-        totalCostValue: new Prisma.Decimal(order.unitCost).mul(heldQty),
+        totalCostValue: new Prisma.Decimal(0),
         referenceDocType: "SCRAP_ORDER",
         referenceDocId: order.id,
         createdBy: actor.userId,

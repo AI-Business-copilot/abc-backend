@@ -152,10 +152,12 @@ const db = {
       return state.lossAggregate;
     },
   },
+  inventoryCostEvent: { create: async ({ data }) => { calls.push(["costEvent", data]); return data; } },
   productVariant: {
+    update: async ({ data }) => Object.assign(state.lotItem.variant, data),
     findFirst: async (args) => {
       calls.push(["variantFindFirst", args]);
-      return state.variantLock;
+      return { id: VARIANT, costPrice: state.lotItem.variant.costPrice, ...state.variantLock };
     },
   },
   productLotItem: {
@@ -220,6 +222,7 @@ const db = {
     },
     aggregate: async (args) => {
       calls.push(["balanceAggregate", args]);
+      if (args?._sum?.heldQuantity) return { _sum: { quantityOnHand: state.balance.quantityOnHand, damagedQuantity: state.balance.damagedQuantity ?? 0, heldQuantity: state.balance.heldQuantity ?? 0 } };
       return args?.where?.lotItemId ? state.lotStock : state.variantTotal;
     },
   },
@@ -554,7 +557,7 @@ test("approval writes off the damaged goods first and scraps a lot left with not
   assert.equal(ledger.balanceAfter, 5);
   assert.equal(ledger.referenceDocType, "SCRAP_ORDER");
   assert.equal(ledger.referenceDocId, ORDER);
-  assert.equal(ledger.totalCostValue.toFixed(2), "30.00");
+  assert.equal(ledger.totalCostValue.toFixed(2), "-30.00");
 
   assert.equal(call("lotItemUpdate")[1].data.status, "SCRAPPED");
   assert.equal(call("orderUpdate")[1].data.status, "COMPLETED");

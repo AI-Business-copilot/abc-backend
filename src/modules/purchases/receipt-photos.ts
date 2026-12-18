@@ -6,27 +6,27 @@ import { detectImageType } from "../../shared/http/upload.middleware";
 import { createSignedUrls, deleteObjects, uploadObject, STORAGE_LIMITS } from "../../shared/infrastructure/storage/supabase-storage";
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import { uuid } from "./purchases.query";
-import { type PhotoManifest } from "./receipt-photo-manifest";
+import { MAX_RECEIPT_PHOTOS, type PhotoManifest } from "./receipt-photo-manifest";
 
 export type ReceiptPhoto = PhotoManifest & { id: string; storagePath: string; mimeType: string; uploadedAt: string };
-const MAX_PHOTOS = 10;
 
 // Draft tokens can be up to 90 KB. The generic image middleware only permits 2 KB fields.
 const receiptPhotoUploader = multer({
   storage: multer.memoryStorage(),
-  limits: { files: MAX_PHOTOS, fileSize: STORAGE_LIMITS.maxBytes, fields: 1, fieldSize: 100_000 },
-}).array("files", MAX_PHOTOS);
+  limits: { files: MAX_RECEIPT_PHOTOS, fileSize: STORAGE_LIMITS.maxBytes, fields: 2, fieldSize: 100_000 },
+}).array("files", MAX_RECEIPT_PHOTOS);
 
 export const uploadReceiptPhotos: RequestHandler = (req, res, next) => receiptPhotoUploader(req, res, error => {
   if (error instanceof multer.MulterError) {
     return next(new HttpError(error.code === "LIMIT_FILE_SIZE" ? 413 : 400,
-      error.code === "LIMIT_FILE_SIZE" ? "Mỗi ảnh giao nhận không được vượt quá 5 MB." : "Phiếu nhận cho phép tối đa 10 ảnh trong trường files và một mã xác nhận draftToken."));
+      error.code === "LIMIT_FILE_SIZE" ? "Mỗi ảnh giao nhận không được vượt quá 5 MB." : "Mỗi phiếu nhận được đính kèm tối đa 10 ảnh. Xóa ảnh cũ trước khi thêm ảnh mới."));
   }
   next(error);
 });
 
 /** Verify every file before uploading anything. A signed preview binds the exact reviewed bytes. */
 export async function saveReceiptPhotos(businessId: string, orderId: string, manifest: PhotoManifest[], files: Express.Multer.File[]): Promise<ReceiptPhoto[]> {
+  if (manifest.length > MAX_RECEIPT_PHOTOS || files.length > MAX_RECEIPT_PHOTOS) throw new HttpError(400, "Mỗi phiếu nhận được đính kèm tối đa 10 ảnh. Xóa ảnh cũ trước khi thêm ảnh mới.");
   if (manifest.length !== files.length) throw new HttpError(400, "Ảnh đã thay đổi so với bước kiểm tra. Vui lòng kiểm tra phiếu nhận lại.");
   const photos = files.map((file, index) => {
     const expected = manifest[index];

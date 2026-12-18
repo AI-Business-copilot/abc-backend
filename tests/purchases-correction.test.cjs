@@ -14,6 +14,8 @@ function clone(v) {
   return v;
 }
 const tx = {
+  $queryRaw: async () => [{ id }],
+  supplierCreditTransfer: { count: async () => 0 },
   businessMembership: { findFirst: async () => state.owner === false ? null : { id } },
   user: { findUnique: async () => ({ id, status: "ACTIVE" }) },
   purchaseReceipt: {
@@ -25,6 +27,7 @@ const tx = {
   purchaseOrderItem: { update: async ({ data }) => { state.order.purchaseOrderItems[0].receivedQty += data.receivedQty.increment; } },
   vendorReturn: { count: async () => state.returnCount },
   supplier: { findFirst: async () => state.supplier, update: async ({ data }) => Object.assign(state.supplier, data) },
+  inventoryCostEvent: { create: async ({ data }) => { (state.costEvents ??= []).push(data); return data; } },
   productVariant: { findFirst: async () => clone(state.variant), update: async ({ data }) => Object.assign(state.variant, data) },
   inventoryBalance: {
     aggregate: async () => ({ _sum: { quantityOnHand: state.balance.quantityOnHand } }),
@@ -43,7 +46,7 @@ require.cache[databasePath] = { id: databasePath, filename: databasePath, loaded
 } } };
 const { PurchasesCorrectionService } = require("../src/modules/purchases/purchases-correction.service.ts");
 const service = new PurchasesCorrectionService();
-const input = (receivedQty = 3, actualCost = "12") => ({ expectedTotalAmount: "40", items: [{ id, receivedQty, actualCost, expectedReceivedQty: 4, expectedActualCost: "10" }] });
+const input = (receivedQty = 3, actualCost = "12") => ({ reason: "Đối chiếu biên bản nhận hàng", expectedTotalAmount: "40", items: [{ id, receivedQty, actualCost, expectedReceivedQty: 4, expectedActualCost: "10" }] });
 beforeEach(() => {
   calls.length = 0;
   state = {
@@ -77,7 +80,7 @@ test("package corrections use exact old and new purchase values instead of round
   state.receipt.totalAmount = D(100); state.supplier.debtAmount = D(90);
   state.order.purchaseOrderItems[0] = { id, orderedQty: 30, receivedQty: 7 };
   state.balance.quantityOnHand = 7; state.ledgerQuantity = 7; state.variant.costPrice = D("14.29");
-  const result = await service.correctReceipt(businessId, "auth", id, { expectedTotalAmount: "100", items: [{ id, expectedReceivedQty: 7, expectedActualCost: "14.29", purchaseUnit: "Hộp", purchaseQty: 2, unitsPerPurchase: 7, purchasePrice: "100" }] });
+  const result = await service.correctReceipt(businessId, "auth", id, { reason: "Sửa quy cách theo chứng từ", expectedTotalAmount: "100", items: [{ id, expectedReceivedQty: 7, expectedActualCost: "14.29", purchaseUnit: "Hộp", purchaseQty: 2, unitsPerPurchase: 7, purchasePrice: "100" }] });
   assert.equal(result.totalAmount.toFixed(2), "200.00");
   assert.equal(state.balance.quantityOnHand, 14);
   assert.equal(state.ledger[0].totalCostValue.toFixed(2), "100.00");
@@ -128,7 +131,7 @@ test("staff cannot amend financial receipt values after the owner's approval", a
 
 test("receipt corrections cannot create new debt after the agreed payment limit is exhausted", async () => {
   state.receipt.paidAmount = D(40); state.receipt.paymentCount = 1;
-  for (const policy of [{ paymentPolicy: "FULL_ON_RECEIPT", maxPayments: null }, { paymentPolicy: "INSTALLMENTS", maxPayments: 1 }]) {
+  for (const policy of [{ paymentPolicy: "INSTALLMENTS", maxPayments: 1 }]) {
     Object.assign(state.order, policy);
     await assert.rejects(service.correctReceipt(businessId, "auth", id, input(4, "11")), err => err.statusCode === 409);
     assert.equal(state.receipt.totalAmount.toFixed(2), "40.00"); assert.equal(state.ledger.length, 0);

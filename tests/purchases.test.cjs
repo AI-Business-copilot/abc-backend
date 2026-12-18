@@ -9,6 +9,8 @@ let order;
 let receipt;
 let orders;
 const db = {
+  vendorReturn: { findMany: async () => [] },
+  supplierCreditTransfer: { findMany: async () => [] },
   $queryRaw: async () => [
     { table_name: "suppliers", column_name: "payment_policy" }, { table_name: "suppliers", column_name: "max_payments" },
     { table_name: "purchase_orders", column_name: "payment_policy" }, { table_name: "purchase_orders", column_name: "max_payments" },
@@ -79,22 +81,22 @@ test("list queries scope rows AND counts to business and retain filters", async 
   assert.deepEqual(calls[3][1].where, calls[2][1].where);
   await service.listSuppliers(businessId, { search: "vendor" });
   assert.equal(calls[4][1].where.businessId, businessId);
-  assert.deepEqual(calls[5][1].where, calls[4][1].where);
+  assert.deepEqual(calls.find(([n]) => n === "supplierCount")[1].where, calls[4][1].where);
 });
 
 test("PO totals preserve decimals, partial receipts and cancelled history", async () => {
   order = {
     id, purchaseOrderItems: [{ id, variantId: id, orderedQty: 10, receivedQty: 4, unitPrice: money("0.10") }],
     purchaseReceipts: [
-      { status: "RECEIVED", totalAmount: money("0.30"), paidAmount: money("0.10") },
-      { status: "RECEIVED", totalAmount: money("0.10"), paidAmount: money("0.10") },
-      { status: "CANCELLED", totalAmount: money("50"), paidAmount: money("20") },
+      { id: require("node:crypto").randomUUID(), status: "RECEIVED", totalAmount: money("0.30"), paidAmount: money("0.10") },
+      { id: require("node:crypto").randomUUID(), status: "RECEIVED", totalAmount: money("0.10"), paidAmount: money("0.10") },
+      { id: require("node:crypto").randomUUID(), status: "CANCELLED", totalAmount: money("50"), paidAmount: money("20") },
     ],
   };
   const result = await service.getOrder(businessId, id);
   assert.equal(result.paymentPolicyAvailable, true);
   await require("../src/modules/purchases/purchase-policy-schema.ts").requirePurchasePolicySchema();
-  assert.deepEqual(result.totals, { orderedQty: 10, receivedQty: 4, orderedAmount: "1.00", receivedAmount: "0.40", paidAmount: "0.20", debtAmount: "0.20" });
+  assert.deepEqual(result.totals, { orderedQty: 10, receivedQty: 4, orderedAmount: "1.00", receivedAmount: "0.40", paidAmount: "0.20", debtAmount: "0.20", creditAmount: "0.00", netDebtAmount: "0.20", returnCreditAmount: "0.00", creditAppliedAmount: "0.00", creditTransferredAmount: "0.00" });
   assert.equal(result.purchaseOrderItems[0].remainingQty, 6);
   assert.equal(result.purchaseReceipts.length, 3);
   assert.deepEqual(calls[0][1].where, { id, businessId });
@@ -108,8 +110,8 @@ test("summary lists retain exact package/loose totals and exclude cancelled rece
       { id: "line-b", variantId: id, orderedQty: 3, receivedQty: 1, unitPrice: money('0.10') },
     ],
     purchaseReceipts: [
-      { status: 'RECEIVED', totalAmount: money('100.10'), paidAmount: money('40.05') },
-      { status: 'CANCELLED', totalAmount: money(999), paidAmount: money(999) },
+      { id: require('node:crypto').randomUUID(), status: 'RECEIVED', totalAmount: money('100.10'), paidAmount: money('40.05') },
+      { id: require('node:crypto').randomUUID(), status: 'CANCELLED', totalAmount: money(999), paidAmount: money(999) },
     ],
   };
   orders = [order];

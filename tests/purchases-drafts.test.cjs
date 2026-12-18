@@ -117,12 +117,30 @@ test("a photo-only receipt preview signs the exact photo manifest without requir
   assert.deepEqual(draft.receipt.photoManifest, photoManifest);
 });
 
-test("receipt previews enforce full-payment agreements and bind the policy into the signed fingerprint", async () => {
+test("receipt previews permit deferred payments under the revised policy and bind it into the signed fingerprint", async () => {
   Object.assign(order, { paymentPolicy: "FULL_ON_RECEIPT", maxPayments: null });
   const receipt = { receiptCode: "PR-FULL", deliveryReference: "PG-FULL", paidAmount: "0", items: [{ poItemId: id, receivedQty: 4, actualCost: "10" }] };
-  await assert.rejects(service.preview(businessId, "auth", id, receipt), err => err.statusCode === 409);
-  const preview = await service.preview(businessId, "auth", id, { ...receipt, paidAmount: "40" });
+  const unpaid = await service.preview(businessId, "auth", id, receipt);
+  assert.equal(unpaid.debtAmount, "40.00");
+  const preview = await service.preview(businessId, "auth", id, { ...receipt, paidAmount: "40", initialPayment: { paidAt: new Date().toISOString(), paymentReference: "BR-FULL" } });
   const signed = verifyDraft(preview.draftToken, businessId, "auth", id);
   Object.assign(order, { paymentPolicy: "INSTALLMENTS", maxPayments: 2 });
   assert.notEqual(signed.orderFingerprint, orderFingerprint(order));
+});
+
+test("preview signs a 5.6-million carton receipt paid five million with 600k debt, rejecting below-threshold amounts", async () => {
+  Object.assign(order, { paymentPolicy: "FULL_ON_RECEIPT", maxPayments: null });
+  order.purchaseOrderItems[0].orderedQty = 100;
+  const input = {
+    receiptCode: "PR-PARTIAL", deliveryReference: "PG-PARTIAL", paidAmount: "5000000",
+    initialPayment: { paidAt: new Date().toISOString(), paymentReference: "TEST-CASH" },
+    items: [{ poItemId: id, purchaseUnit: "Thùng", purchaseQty: 2, unitsPerPurchase: 20, purchasePrice: "2800000" }],
+  };
+  for (const paidAmount of ["1000", "10000", "20000", "499999"]) {
+    await assert.rejects(service.preview(businessId, "auth", id, { ...input, paidAmount }), e => e.statusCode === 400);
+  }
+  const preview = await service.preview(businessId, "auth", id, input);
+  assert.equal(preview.totalAmount, "5600000.00");
+  assert.equal(preview.debtAmount, "600000.00");
+  assert.equal(verifyDraft(preview.draftToken, businessId, "auth", id).receipt.paidAmount, "5000000.00");
 });
