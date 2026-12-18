@@ -35,6 +35,8 @@ export interface SupplyEvaluation {
   hasOverdueOrder: boolean;
   /** The stock over the next days; null without a forecast or sales average to walk with. */
   projection: StockProjection | null;
+  /** The days the replenishment rule looks ahead (lead time plus review period); null without supplier terms. */
+  coverDays: number | null;
 }
 
 /** Sales-based facts a live stock check does not read; they come from the stored alert instead. */
@@ -92,5 +94,6 @@ export function evaluateSupply(
     onOrder: incoming.reduce((sum, po) => sum + po.qty, 0),
     hasOverdueOrder: incoming.some((po) => po.overdue),
     projection: buildStockProjection(v, today, suggestion),
+    coverDays: v.supply ? v.supply.leadTimeDays + v.supply.reviewPeriodDays : null,
   };
 }

@@ -204,6 +204,27 @@ test("the alert list follows the live stock: worse first, covered last, and the 
   assert.deepEqual(critical.items.map((item) => item.id), ["urgent"]);
 });
 
+test("an alert names the product's base unit, and only the Owner sees what the suggested order would cost", async (t) => {
+  rows = [stockRow("urgent", "v-urgent", { variant: { sku: "urgent", template: { name: "Son", category: null, units: [{ name: "Thỏi" }] } } })];
+  t.mock.method(liveSupply, "loadLiveSupply", async () => new Map([["v-urgent", liveOf(variant({ variantId: "v-urgent" }))]]));
+  const [owner] = (await aiInsightsService.list(BUSINESS, { pageSize: "10" })).items;
+  assert.equal(owner.unitName, "Thỏi");
+  assert.ok(owner.supply.suggestion.amount > 0);
+  assert.equal(owner.supply.coverDays, 12, "5 days to deliver + 7 until the next order");
+  const [staff] = (await aiInsightsService.list(BUSINESS, { pageSize: "10" }, false)).items;
+  assert.equal(staff.supply.suggestion.amount, null);
+  assert.equal(staff.supply.suggestion.unitCost, null);
+  assert.equal(staff.supply.suggestion.qty, owner.supply.suggestion.qty);
+
+  rows = [stockRow("plain", "v-urgent")];
+  assert.equal((await aiInsightsService.list(BUSINESS, { pageSize: "10" })).items[0].unitName, null);
+});
+
+test("an order line tells when its date is only estimated and when part of it already came", () => {
+  const view = liveSupply.presentSupply(liveOf(variant({ incoming: [{ ...order(40, 2), estimatedArrival: true, partlyReceived: true }, order(10, 3)] })));
+  assert.deepEqual(view.incoming.map((po) => [po.estimatedArrival, po.partlyReceived]), [[true, true], [false, false]]);
+});
+
 test("the summary counts live severities and reports the covered ones on their own", async (t) => {
   rows = [stockRow("urgent", "v-urgent"), stockRow("done", "v-done")];
   t.mock.method(liveSupply, "loadLiveSupply", async () => new Map([

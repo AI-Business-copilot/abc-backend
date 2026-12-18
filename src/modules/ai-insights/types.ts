@@ -43,6 +43,10 @@ export interface IncomingSupply {
   arrivalDate: string;
   /** The expected date is already in the past but the goods are not received yet. */
   overdue: boolean;
+  /** The PO has no expected date, so `arrivalDate` is the order date plus the usual lead time. */
+  estimatedArrival?: boolean;
+  /** Part of the line was already received; `qty` is what is still to come. */
+  partlyReceived?: boolean;
 }
 
 export interface SupplyProfile {

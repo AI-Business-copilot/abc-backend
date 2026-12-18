@@ -140,7 +140,12 @@ export function presentSupply(live: LiveSupply) {
     sellableStock: live.sellableStock,
     onOrder: live.onOrder,
     hasOverdueOrder: live.hasOverdueOrder,
-    incoming: live.incoming.map((po) => ({ poId: po.poId, poCode: po.poCode, qty: po.qty, arrivalDate: po.arrivalDate, overdue: po.overdue })),
+    incoming: live.incoming.map((po) => ({
+      poId: po.poId, poCode: po.poCode, qty: po.qty, arrivalDate: po.arrivalDate, overdue: po.overdue,
+      estimatedArrival: po.estimatedArrival ?? false, partlyReceived: po.partlyReceived ?? false,
+    })),
+    /** How many days ahead "enough" was judged over: the lead time plus the days until the next order. */
+    coverDays: live.coverDays,
     dailyRate,
     daysOfCover,
     stockoutDate: text(metrics.stockoutDate) ?? suggestion?.stockoutDate ?? null,

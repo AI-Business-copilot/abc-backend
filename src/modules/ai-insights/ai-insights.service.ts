@@ -53,7 +53,11 @@ function positiveInt(value: unknown, fallback: number, max: number): number {
 }
 
 const insightInclude = {
-  variant: { select: { sku: true, template: { select: { name: true, category: { select: { name: true } } } } } },
+  variant: { select: { sku: true, template: { select: {
+    name: true, category: { select: { name: true } },
+    // The base unit names the quantities in the alert's sentences ("chai", "tuýp"); without one they say "cái".
+    units: { where: { isBase: true, isActive: true }, select: { name: true }, take: 1 },
+  } } } },
   lotItem: { select: { expirationDate: true, lot: { select: { id: true, lotNumber: true } } } },
 } satisfies Prisma.AiInsightInclude;
 
@@ -588,12 +592,15 @@ function presentInsight(row: InsightRow, freshness: Freshness, hide?: HideRow, l
     hiddenUntil: hide?.hiddenUntil ?? null,
     hideId: hide?.id ?? null,
     /** Stock-risk alerts: where the product stands now (stock, orders on the way, what is left to order); null otherwise. */
-    supply: live ? live.supply : null,
+    // F10: what an order would cost comes from the purchase price, which only the Owner may see.
+    supply: live ? (finance || !live.supply?.suggestion ? live.supply : { ...live.supply, suggestion: { ...live.supply.suggestion, amount: null, unitCost: null } }) : null,
     firstDetectedAt: row.firstDetectedAt,
     lastDetectedAt: row.lastDetectedAt,
     variantId: row.variantId,
     sku: row.variant.sku,
     productName: row.variant.template?.name ?? row.variant.sku,
+    /** The product's base unit ("chai", "tuýp"); null when it has none. */
+    unitName: row.variant.template?.units?.[0]?.name ?? null,
     category: row.variant.template?.category?.name ?? null,
     lotItemId: row.lotItemId,
     lotNumber: row.lotItem?.lot.lotNumber ?? null,

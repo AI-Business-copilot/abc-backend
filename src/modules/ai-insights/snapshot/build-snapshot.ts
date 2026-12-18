@@ -90,10 +90,11 @@ export function uncensoredAverage(sales: number[], stockoutDays: boolean[], days
 
 export async function incomingSupplyRows(db: Prisma.TransactionClient, businessId: string, variantIds?: readonly string[]) {
   const only = variantIds ? Prisma.sql`AND poi."variant_id" = ANY(${[...variantIds]}::uuid[])` : Prisma.empty;
-  return db.$queryRaw<Array<{ variantId: string; poId: string; poCode: string; qty: number; expected: string | null; orderDate: string }>>`
+  return db.$queryRaw<Array<{ variantId: string; poId: string; poCode: string; qty: number; expected: string | null; orderDate: string; partly: boolean }>>`
     SELECT poi."variant_id" AS "variantId", po."id" AS "poId", po."po_code" AS "poCode",
            (poi."ordered_qty" - poi."received_qty")::int AS "qty",
-           (po."expected_delivery_date")::text AS "expected", (po."order_date")::text AS "orderDate"
+           (po."expected_delivery_date")::text AS "expected", (po."order_date")::text AS "orderDate",
+           (poi."received_qty" > 0) AS "partly"
     FROM "purchase_order_items" poi
     JOIN "purchase_orders" po ON po."id" = poi."po_id"
     WHERE po."business_id" = ${businessId}::uuid
@@ -320,7 +321,10 @@ export async function buildSnapshot(businessId: string, today: string, options: 
     const lead = leadByVariant.get(row.variantId) ?? 3;
     const arrivalDate = row.expected ?? addDays(row.orderDate, lead);
     const list = incomingByVariant.get(row.variantId) ?? [];
-    list.push({ poId: row.poId, poCode: row.poCode, qty: row.qty, arrivalDate, overdue: arrivalDate < today });
+    list.push({
+      poId: row.poId, poCode: row.poCode, qty: row.qty, arrivalDate, overdue: arrivalDate < today,
+      estimatedArrival: row.expected === null, partlyReceived: row.partly === true,
+    });
     incomingByVariant.set(row.variantId, list);
   }
 
