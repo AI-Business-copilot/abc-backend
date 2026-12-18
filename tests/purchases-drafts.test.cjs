@@ -9,6 +9,14 @@ let order;
 const calls = [];
 const databasePath = require.resolve("../src/shared/infrastructure/database/prisma.client.ts");
 require.cache[databasePath] = { id: databasePath, filename: databasePath, loaded: true, exports: { prisma: {
+  $queryRaw: async (strings, ...parameters) => {
+    const query = strings.join('?');
+    if (query.includes('to_regclass')) return [{ ready: true }];
+    assert.match(query, /FROM (product|business)_selling_price_policies/);
+    assert.equal(parameters[0], businessId);
+    // These receipt fixtures have no SKU overrides or store-wide price policy.
+    return [];
+  },
   user: { findUnique: async () => ({ id, status: "ACTIVE" }) },
   businessMembership: { findFirst: async () => ({ id }) },
   purchaseOrder: { findFirst: async ({ where }) => { calls.push(where); return order; } },
@@ -31,6 +39,7 @@ test("preview returns signed client-held draft and only reads the database", asy
   assert.equal(result.status, "DRAFT"); assert.equal(result.persisted, false); assert.equal(result.totalAmount, "40.00");
   const draft = verifyDraft(result.draftToken, businessId, "auth", id);
   assert.equal(draft.receipt.items[0].actualCost, "10.00");
+  assert.deepEqual(draft.receipt.sellingPriceSnapshot, []);
   assert.equal(draft.orderFingerprint, orderFingerprint(order));
   assert.deepEqual(calls[0], { id, businessId });
 });

@@ -10,7 +10,12 @@ let supplier; let variants; let templates; let writes; let calls; let catalogErr
 const db = {
   supplier: { findFirst: async args => { calls.push("supplier.read"); assert.deepEqual(args.where, { businessId, id: supplierId }); return supplier; } },
   productVariant: {
-    findMany: async args => { calls.push("variants.read"); assert.equal(args.where.businessId, businessId); return variants.filter(row => args.where.sku.in.includes(row.sku)); },
+    findMany: async args => {
+      calls.push("variants.read");
+      assert.equal(args.where.businessId, businessId);
+      return variants.filter(row => args.where.sku.in.includes(row.sku))
+        .map(row => ({ ...row, basePrice: new Prisma.Decimal(row.basePrice ?? 0) }));
+    },
     createManyAndReturn: async args => {
       calls.push("variants.write"); writes.push(["variants", args]);
       const rows = args.data.map(data => ({ ...data, basePrice: typeof data.basePrice === "string" ? new Prisma.Decimal(data.basePrice) : data.basePrice, id: randomUUID(), isActive: true,
@@ -28,6 +33,26 @@ const db = {
       templates.push(...rows);
       return [...rows].reverse();
     },
+  },
+  $queryRaw: async (strings, ...parameters) => {
+    const query = strings.join('?');
+    if (query.includes('FOR UPDATE')) {
+      calls.push('variants.lock');
+      assert.match(query, /FROM product_variants WHERE business_id = \?::uuid AND id = \?::uuid FOR UPDATE/);
+      assert.equal(parameters[0], businessId);
+      const variant = variants.find(row => row.id === parameters[1]);
+      assert.ok(variant, 'Only existing SKUs in this tenant may be locked');
+      return [{ id: variant.id }];
+    }
+    if (query.includes('to_regclass')) {
+      calls.push('priceSchema.read');
+      return [{ ready: true }];
+    }
+    assert.match(query, /FROM (product|business)_selling_price_policies/);
+    assert.equal(parameters[0], businessId);
+    calls.push('pricePolicies.read');
+    // Existing import fixtures exercise the default behavior with no saved policies.
+    return [];
   },
   $executeRaw: async (strings, ...parameters) => {
     if (strings.join("?").includes("UPDATE product_variants")) {
@@ -128,7 +153,7 @@ test("mixed imports apply suggested selling prices to new and existing SKUs and 
   assert.equal(writes.length, 0);
   assert.equal(preview.items[1].currentSellingPrice, "7.50");
   assert.equal(preview.items[2].suggestedRetailPrice, null);
-  assert.deepEqual(await confirmSupplierImport(businessId, supplierId, batch, preview.mapping, preview.digest), { created: 2, linked: 3, updated: 0, total: 5 });
+  assert.deepEqual(await confirmSupplierImport(businessId, supplierId, batch, preview.mapping, preview.digest), { created: 2, linked: 3, updated: 0, total: 5, sellingPricesApplied: 3, sellingPricesPending: 0 });
   assert.equal(variants.find(v => v.sku === "NEW").basePrice.toFixed(2), "20.00");
   assert.equal(variants[0].basePrice.toFixed(2), "22.25");
   assert.equal(variants[0].template.name, "Original name");
@@ -196,7 +221,8 @@ test("500 existing SKU selling prices update in one tenant-scoped statement", as
   const preview = await previewSupplierImport(businessId, supplierId, batch);
   calls = [];
   await confirmSupplierImport(businessId, supplierId, batch, preview.mapping, preview.digest);
-  assert.equal(calls.length, 5);
+  assert.equal(calls.filter(call => call !== 'variants.lock').length, 10);
+  assert.equal(calls.filter(call => call === 'variants.lock').length, 500);
   assert.equal(calls.filter(call => call === "sellingPrices.write").length, 1);
   for (let i = 0; i < 500; i++) assert.equal(variants[i].basePrice.toFixed(2), `${i + 1}.25`);
 });
@@ -227,7 +253,7 @@ test("preview writes nothing; confirmation creates a product and tenant-scoped c
   const preview = await previewSupplierImport(businessId, supplierId, file());
   assert.equal(preview.valid, true); assert.equal(preview.items[0].action, "create"); assert.equal(writes.length, 0);
   const result = await confirmSupplierImport(businessId, supplierId, file(), preview.mapping, preview.digest);
-  assert.deepEqual(result, { created: 1, linked: 0, updated: 0, total: 1 });
+  assert.deepEqual(result, { created: 1, linked: 0, updated: 0, total: 1, sellingPricesApplied: 0, sellingPricesPending: 0 });
   assert.equal(writes.find(([key]) => key === "variants")[1].data[0].basePrice, 0);
   const catalog = writes.find(([key]) => key === "catalog")[1];
   assert.equal(catalog.businessId, businessId); assert.equal(catalog.supplierId, supplierId);
@@ -257,8 +283,8 @@ for (const count of [50, 500]) test(`${count} new SKUs use a bounded number of d
   const preview = await previewSupplierImport(businessId, supplierId, batch);
   calls = [];
   const result = await confirmSupplierImport(businessId, supplierId, batch, preview.mapping, preview.digest);
-  assert.deepEqual(result, { created: count, linked: 0, updated: 0, total: count });
-  assert.equal(calls.length, 6, "Service database operations must not grow per imported row");
+  assert.deepEqual(result, { created: count, linked: 0, updated: 0, total: count, sellingPricesApplied: 0, sellingPricesPending: 0 });
+  assert.equal(calls.length, 7, "Service database operations must not grow per imported row");
   assert.equal(templates.length, count); assert.equal(variants.length, count);
   for (let i = 0; i < count; i++) {
     const variant = variants.find(row => row.sku === `SKU-${i}`);
@@ -292,16 +318,17 @@ test("mixed imports count creates, links and updates correctly; reimports create
   ];
   const batch = csv("SKU,Name,Price,Ma hang NCC\nNEW,New product,10.10,N-1\nLINK,Supplier linked name,20.20,L-1\nUPDATE,Supplier updated name,30.30,U-1");
   const preview = await previewSupplierImport(businessId, supplierId, batch);
-  assert.deepEqual(await confirmSupplierImport(businessId, supplierId, batch, preview.mapping, preview.digest), { created: 1, linked: 1, updated: 1, total: 3 });
+  assert.deepEqual(await confirmSupplierImport(businessId, supplierId, batch, preview.mapping, preview.digest), { created: 1, linked: 1, updated: 1, total: 3, sellingPricesApplied: 0, sellingPricesPending: 0 });
   assert.equal(variants[0].template.name, "Original linked name");
   assert.equal(variants[1].supplierProducts[0].note, "Keep note");
   assert.equal(variants[1].supplierProducts[0].minOrderQty, 12);
   const second = await previewSupplierImport(businessId, supplierId, batch);
   calls = []; writes = [];
-  assert.deepEqual(await confirmSupplierImport(businessId, supplierId, batch, second.mapping, second.digest), { created: 0, linked: 0, updated: 3, total: 3 });
+  assert.deepEqual(await confirmSupplierImport(businessId, supplierId, batch, second.mapping, second.digest), { created: 0, linked: 0, updated: 3, total: 3, sellingPricesApplied: 0, sellingPricesPending: 0 });
   assert.equal(variants.length, 3); assert.equal(templates.length, 1);
   assert.deepEqual(writes.map(([key]) => key), ["catalog"]);
-  assert.equal(calls.length, 4);
+  assert.equal(calls.filter(call => call !== 'variants.lock').length, 9);
+  assert.equal(calls.filter(call => call === 'variants.lock').length, 3);
 });
 
 test("catalog failure rolls back newly created templates and variants", async () => {
@@ -314,7 +341,7 @@ test("catalog failure rolls back newly created templates and variants", async ()
 test("serialization conflicts retry the whole batch without leaving duplicate products", async () => {
   const preview = await previewSupplierImport(businessId, supplierId, file());
   catalogError = Object.assign(new Error("Serialization conflict"), { code: "P2034" });
-  assert.deepEqual(await confirmSupplierImport(businessId, supplierId, file(), preview.mapping, preview.digest), { created: 1, linked: 0, updated: 0, total: 1 });
+  assert.deepEqual(await confirmSupplierImport(businessId, supplierId, file(), preview.mapping, preview.digest), { created: 1, linked: 0, updated: 0, total: 1, sellingPricesApplied: 0, sellingPricesPending: 0 });
   assert.equal(templates.length, 1); assert.equal(variants.length, 1);
   assert.equal(calls.filter(call => call === "catalog.write").length, 2);
 });

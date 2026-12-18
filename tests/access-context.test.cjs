@@ -4,7 +4,14 @@ const assert = require('node:assert/strict');
 
 let user;
 let calls;
-const db = { user: {
+const db = {
+  $queryRaw: async (strings, ...parameters) => {
+    assert.match(strings.join('?'), /FROM account_deletion_requests/);
+    assert.deepEqual(parameters, [identity.id]);
+    calls.push(['deletion.read']);
+    return [];
+  },
+  user: {
   findUnique: async args => { calls.push(['read', args]); return user && structuredClone(user); },
   upsert: async args => {
     calls.push(['write', args]);
@@ -64,7 +71,8 @@ test('new identities retain profile creation and onboarding without inventing a 
     const result = await getIdentityAccessContext(identity);
     assert.equal(result.membership, null);
     assert.deepEqual(result.permissionCodes, []);
-    assert.equal(calls[1][1].create.authUserId, identity.id);
+    assert.deepEqual(calls.map(([kind]) => kind), ['read', 'deletion.read', 'write', 'read']);
+    assert.equal(calls.find(([kind]) => kind === 'write')[1].create.authUserId, identity.id);
   } finally { db.user.upsert = originalUpsert; }
 });
 
