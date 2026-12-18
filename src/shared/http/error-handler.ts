@@ -29,7 +29,7 @@ export const errorHandler: ErrorRequestHandler = (error, req, res, _next) => {
   }
 
   if (error instanceof Prisma.PrismaClientKnownRequestError) {
-    if (error.code === "P2022") {
+    if (error.code === "P2022" || error.code === "P2021") {
       res.status(503).json({ error: "CSDL chưa đồng bộ với phiên bản ứng dụng. Cần hoàn tất cập nhật dữ liệu trước khi thực hiện thao tác này." });
       return;
     }

@@ -20,13 +20,16 @@ const tx = {
     count: async ({ where }) => { seen.push(['customerCount', where]); return state.customer ? 1 : 0; },
     create: async ({ data }) => state.customer = { id: oid, ...data },
   },
+  inventoryCostEvent: { create: async ({ data }) => { (state.costEvents ??= []).push(data); return data; } },
   productVariant: {
+    update: async ({ data }) => Object.assign(state.variant, data),
     findFirst: async ({ where }) => where.businessId === bid && where.id === vid ? state.variant : null,
     findMany: async ({ where }) => where.businessId === bid && where.id.in.includes(vid) ? [state.variant] : [],
   },
   // SKU không theo lô bị chặn bán khi còn hàng đang cách ly.
   variantQuarantine: { findFirst: async ({ where }) => state.quarantine && where.businessId === bid && where.variantId === vid ? state.quarantine : null },
   inventoryBalance: {
+    aggregate: async () => ({ _sum: Object.fromEntries(['quantityOnHand', 'damagedQuantity', 'heldQuantity'].map(key => [key, state.balances.reduce((sum, row) => sum + (row[key] ?? 0), 0)])) }),
     findMany: async ({ where }) => { seen.push(['stock', where]); return state.balances.filter(b => where.lotItemId === null ? b.lotItemId === null : b.lotItem && b.lotItem.expirationDate >= where.lotItem.is.expirationDate.gte); },
     update: async ({ where, data }) => Object.assign(state.balances.find(b => b.id === where.id), data),
     findFirst: async ({ where }) => state.balances.find(b => where.businessId === bid && b.lotItemId === where.lotItemId) ?? null,
@@ -83,7 +86,7 @@ require.cache[dbPath] = { id: dbPath, filename: dbPath, loaded: true, exports: {
   if (conflicts-- > 0) throw Object.assign(Error('conflict'), { code: 'P2034' });
   // Copy mutable state so a failed transaction restores the fixture.
   const original = state;
-  state = { ...state, variant: { ...state.variant }, balances: state.balances.map(b => ({ ...b })), ledger: [...state.ledger], cashTransactions: [...state.cashTransactions], redemptions: [...state.redemptions], order: state.order ? { ...state.order, orderItems: [...state.order.orderItems], orderPayments: [...state.order.orderPayments] } : null };
+  state = { ...state, variant: { ...state.variant }, balances: state.balances.map(b => ({ ...b })), ledger: [...state.ledger], costEvents: [...(state.costEvents ?? [])], cashTransactions: [...state.cashTransactions], redemptions: [...state.redemptions], order: state.order ? { ...state.order, orderItems: [...state.order.orderItems], orderPayments: [...state.order.orderPayments] } : null };
   try { const result = await work(tx); if (commitConflicts-- > 0) throw Object.assign(new Error('TransactionWriteConflict'), { name: 'DriverAdapterError', cause: { originalCode: '40001', kind: 'TransactionWriteConflict' } }); return result; } catch (e) { state = original; throw e; }
 } } } };
 const { SalesService } = require('../src/modules/sales/sales.service.ts');

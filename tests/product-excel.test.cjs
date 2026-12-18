@@ -49,6 +49,10 @@ function templateView(template) {
 }
 
 const db = {
+  $queryRaw: async () => [],
+  user: { findUnique: async () => ({ id: "99999999-9999-4999-8999-999999999999", status: "ACTIVE" }) },
+  inventoryCostEvent: { create: async ({ data }) => { (state.costEvents ??= []).push(data); return data; } },
+  openingStockSheet: { create: async ({ data }) => { (state.sheets ??= []).push(data); return data; } },
   productTemplate: {
     findMany: async ({ where, include }) => {
       const rows = state.templates.filter((row) => matches(row, where));
@@ -185,6 +189,7 @@ const db = {
     },
   },
   inventoryLedger: {
+    findFirst: async ({ where }) => state.ledger.find(row => matches(row, where)) ?? null,
     create: async ({ data }) => {
       const row = { id: randomUUID(), ...data };
       state.ledger.push(row);
@@ -192,6 +197,7 @@ const db = {
     },
   },
   inventoryBalance: {
+    aggregate: async ({ where }) => ({ _sum: Object.fromEntries(["quantityOnHand", "damagedQuantity", "heldQuantity"].map(key => [key, state.balances.filter(row => matches(row, where)).reduce((sum, row) => sum + (row[key] ?? 0), 0)])) }),
     findFirst: async ({ where = {} } = {}) => {
       const row = state.balances.find(
         (balance) =>
@@ -429,7 +435,7 @@ test("export file round-trips through the importer", async () => {
 });
 
 test("preview writes nothing and confirm creates template, variant, stock and unit", async () => {
-  const input = await workbookFile([productRow()], [["KEM-001-A", "Thùng", 24, "8930000000011", 1400000, "Có"]]);
+  const input = await workbookFile([productRow({ "Theo dõi lô": "Không" })], [["KEM-001-A", "Thùng", 24, "8930000000011", 1400000, "Có"]]);
   const preview = await previewProductImport(businessId, input);
   assert.equal(preview.valid, true, JSON.stringify(preview.items));
   assert.equal(preview.summary.newTemplates, 1);
@@ -437,7 +443,7 @@ test("preview writes nothing and confirm creates template, variant, stock and un
   assert.equal(state.templates.length, 0);
   assert.equal(state.variants.length, 0);
 
-  const result = await confirmProductImport(businessId, input, preview.mapping, preview.unitMapping, preview.digest, { finance: true });
+  const result = await confirmProductImport(businessId, input, preview.mapping, preview.unitMapping, preview.digest, { finance: true, authUserId: "auth" });
   assert.equal(result.templatesCreated, 1);
   assert.equal(result.variantsCreated, 1);
   assert.equal(result.unitsCreated, 1);
@@ -456,6 +462,9 @@ test("preview writes nothing and confirm creates template, variant, stock and un
   assert.ok(variant.barcode);
   assert.equal(state.balances.length, 1);
   assert.equal(state.balances[0].quantityOnHand, 25);
+  assert.equal(state.ledger[0].totalCostValue.toFixed(2), "1000000.00");
+  assert.equal(state.ledger[0].referenceDocType, "OPENING_STOCK_SHEET");
+  assert.ok(result.openingSheetId);
   assert.equal(state.attributes[0].name, "Màu sắc");
 
   const unit = state.productUnits.find((row) => row.name === "Thùng");
@@ -466,7 +475,7 @@ test("preview writes nothing and confirm creates template, variant, stock and un
 });
 
 test("an import by someone who may not read finance leaves the cost price alone", async () => {
-  const input = await workbookFile([productRow()]);
+  const input = await workbookFile([productRow({ "Tồn kho": "" })]);
   const preview = await previewProductImport(businessId, input);
   await confirmProductImport(businessId, input, preview.mapping, preview.unitMapping, preview.digest, { finance: false });
   assert.equal(state.variants[0].costPrice.toFixed(2), "0.00", "a new SKU starts without a cost price");
@@ -479,10 +488,10 @@ test("an import by someone who may not read finance leaves the cost price alone"
 });
 
 test("generates template code when the file leaves it blank", async () => {
-  const input = await workbookFile([productRow({ "Mã sản phẩm": "" })]);
+  const input = await workbookFile([productRow({ "Mã sản phẩm": "", "Theo dõi lô": "Không" })]);
   const preview = await previewProductImport(businessId, input);
   assert.equal(preview.valid, true, JSON.stringify(preview.items));
-  const result = await confirmProductImport(businessId, input, preview.mapping, preview.unitMapping, preview.digest, { finance: true });
+  const result = await confirmProductImport(businessId, input, preview.mapping, preview.unitMapping, preview.digest, { finance: true, authUserId: "auth" });
   assert.equal(result.templatesCreated, 1);
   assert.match(state.templates[0].code, /^TMP-\d{4}-\d{4}$/);
 });
@@ -522,18 +531,20 @@ test("existing SKU updates prices and unit instead of duplicating", async () => 
   const unit = { id: randomUUID(), businessId, templateId, name: "Thùng", factor: 12, isBase: false, sortOrder: 1, isActive: true };
   state.productUnits.push(unit);
 
-  const input = await workbookFile([productRow()], [["KEM-001-A", "Thùng", 24, "8930000000011", 1400000, "Có"]]);
+  const input = await workbookFile([productRow({ "Tồn kho": "" })], [["KEM-001-A", "Thùng", 24, "8930000000011", 1400000, "Có"]]);
   const preview = await previewProductImport(businessId, input);
   assert.equal(preview.items[0].action, "update");
   assert.equal(preview.summary.newTemplates, 0);
 
-  const result = await confirmProductImport(businessId, input, preview.mapping, preview.unitMapping, preview.digest, { finance: true });
+  const result = await confirmProductImport(businessId, input, preview.mapping, preview.unitMapping, preview.digest, { finance: true, authUserId: "auth" });
   assert.equal(result.templatesCreated, 0);
   assert.equal(result.variantsUpdated, 1);
   assert.equal(result.unitsUpdated, 1);
   assert.equal(state.variants.length, 1);
+  assert.equal(state.variants[0].costPrice.toFixed(2), "30000.00");
+  assert.equal(state.ledger.length, 0);
   assert.equal(state.variants[0].basePrice.toFixed(2), "65000.00");
-  assert.equal(state.balances[0].quantityOnHand, 25);
+  assert.equal(state.balances[0].quantityOnHand, 7);
   assert.equal(state.productUnits.find((row) => row.name === "Thùng").factor, 24);
   assert.equal(state.variantUnits[0].barcode, "8930000000011");
 });
@@ -567,7 +578,7 @@ test("barcode conflicts, stale digest and invalid files block confirmation", asy
   assert.equal(preview.valid, false);
   assert.match(preview.items[0].error, /đã được dùng/);
   await assert.rejects(
-    confirmProductImport(businessId, conflict, preview.mapping, preview.unitMapping, preview.digest, { finance: true }),
+    confirmProductImport(businessId, conflict, preview.mapping, preview.unitMapping, preview.digest, { finance: true, authUserId: "auth" }),
     (error) => error.statusCode === 400,
   );
 
@@ -576,7 +587,7 @@ test("barcode conflicts, stale digest and invalid files block confirmation", asy
   assert.equal(good.valid, true);
   const changed = await workbookFile([productRow({ "Giá bán": 70000 })]);
   await assert.rejects(
-    confirmProductImport(businessId, changed, good.mapping, good.unitMapping, good.digest, { finance: true }),
+    confirmProductImport(businessId, changed, good.mapping, good.unitMapping, good.digest, { finance: true, authUserId: "auth" }),
     (error) => error.statusCode === 409,
   );
 
@@ -584,7 +595,32 @@ test("barcode conflicts, stale digest and invalid files block confirmation", asy
   const badPreview = await previewProductImport(businessId, duplicate);
   assert.equal(badPreview.valid, false);
   await assert.rejects(
-    confirmProductImport(businessId, duplicate, badPreview.mapping, badPreview.unitMapping, badPreview.digest, { finance: true }),
+    confirmProductImport(businessId, duplicate, badPreview.mapping, badPreview.unitMapping, badPreview.digest, { finance: true, authUserId: "auth" }),
     (error) => error.statusCode === 400,
   );
+});
+
+
+test("Excel refuses stock without finance permission, explicit cost, or required lot identity", async () => {
+  for (const [row, finance, status] of [
+    [productRow({ "Theo dõi lô": "Không" }), false, 403],
+    [productRow({ "Theo dõi lô": "Không", "Giá vốn": "" }), true, 400],
+    [productRow(), true, 400],
+  ]) {
+    const input = await workbookFile([row]);
+    const preview = await previewProductImport(businessId, input);
+    await assert.rejects(confirmProductImport(businessId, input, preview.mapping, preview.unitMapping, preview.digest, { finance, authUserId: "auth" }), error => error.statusCode === status);
+    assert.equal(state.variants.length, 0);
+    assert.equal(state.ledger.length, 0);
+  }
+});
+
+test("reimporting opening quantities cannot overwrite or duplicate live stock and cost", async () => {
+  const input = await workbookFile([productRow({ "Theo dõi lô": "Không" })]);
+  const preview = await previewProductImport(businessId, input);
+  await confirmProductImport(businessId, input, preview.mapping, preview.unitMapping, preview.digest, { finance: true, authUserId: "auth" });
+  const before = JSON.stringify(state);
+  const again = await previewProductImport(businessId, input);
+  await assert.rejects(confirmProductImport(businessId, input, again.mapping, again.unitMapping, again.digest, { finance: true, authUserId: "auth" }), error => error.statusCode === 409);
+  assert.equal(JSON.stringify(state), before);
 });

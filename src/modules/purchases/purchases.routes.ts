@@ -14,6 +14,13 @@ import supplierImportRoutes from "./supplier-import.routes";
 import { lookupSupplierTax } from "./supplier-tax.service";
 import { requirePurchasePolicySchema } from "./purchase-policy-schema";
 import { listReceiptPhotos, uploadReceiptPhotos } from "./receipt-photos";
+import { requireSupplierLedger } from "./supplier-debt";
+import { supplierStatementService } from "./supplier-statement.service";
+import { uploadPaymentEvidence, savePaymentEvidence, cleanPaymentEvidence, paymentEvidenceUrls } from "./payment-evidence";
+import { ownerActor } from "./purchases-transaction";
+import { prisma } from "../../shared/infrastructure/database/prisma.client";
+import { object } from "./purchases.input";
+import { HttpError } from "../../shared/http/http-error";
 
 const router = Router();
 router.use(requireSupabaseIdentity, requireBusinessScope, requirePermission("inventory.read"));
@@ -21,7 +28,7 @@ router.use(requireSupabaseIdentity, requireBusinessScope, requirePermission("inv
 router.use(requirePermission("finance.read"));
 router.use(async (req, _res, next) => {
   try {
-    if (!["GET", "HEAD", "OPTIONS"].includes(req.method)) await requirePurchasePolicySchema();
+    if (!["GET", "HEAD", "OPTIONS"].includes(req.method)) { await requirePurchasePolicySchema(); await requireSupplierLedger(); }
     next();
   } catch (error) { next(error); }
 });
@@ -76,9 +83,25 @@ router.post("/orders", requirePermission("inventory.receive"), async (req: Reque
 router.post("/orders/:id/receipts", requirePermission("inventory.receive"), async (req: Request, res: Response) => {
   res.status(201).json(await purchasesWriteService.receiveOrder(String(res.locals.businessId), req.identity!.id, String(req.params.id), req.body));
 });
-router.patch("/receipts/:id/payment", requirePermission("inventory.receive"), async (req: Request, res: Response) => {
-  res.json(await purchasesWriteService.updatePayment(String(res.locals.businessId), req.identity!.id, String(req.params.id), req.body));
+router.patch("/receipts/:id/payment", requirePermission("inventory.receive"), (req, res, next) => {
+  if (req.is("multipart/form-data")) uploadPaymentEvidence(req, res, next); else next();
+}, async (req: Request, res: Response) => {
+  const businessId = String(res.locals.businessId);
+  await ownerActor(prisma, businessId, req.identity!.id);
+  let body = req.body;
+  if (req.is("multipart/form-data")) {
+    try { body = JSON.parse(String(req.body.payload)); } catch { throw new HttpError(400, "payload thanh toán không hợp lệ."); }
+  }
+  const payload = object(body), requestId = String(payload.paymentRequestId ?? "");
+  const photos = await savePaymentEvidence(businessId, requestId, (req.files as Express.Multer.File[] | undefined) ?? []);
+  try { res.json(await purchasesWriteService.updatePayment(businessId, req.identity!.id, String(req.params.id), payload, photos)); }
+  finally { await cleanPaymentEvidence(businessId, requestId, photos); }
 });
+router.get("/payments/:id/evidence", async (req, res) => { res.json(await paymentEvidenceUrls(String(res.locals.businessId), String(req.params.id))); });
+router.post("/payments/:id/reverse", requirePermission("inventory.receive"), async (req, res) => { res.json(await purchasesPaymentsService.reverse(String(res.locals.businessId), req.identity!.id, String(req.params.id), req.body)); });
+router.get("/suppliers/:id/statement", async (req, res) => { res.json(await supplierStatementService.get(String(res.locals.businessId), String(req.params.id))); });
+router.post("/suppliers/:id/credit-transfers", requirePermission("inventory.receive"), async (req, res) => { res.json(await supplierStatementService.transfer(String(res.locals.businessId), req.identity!.id, String(req.params.id), req.body)); });
+router.post("/suppliers/:id/link-return", requirePermission("inventory.receive"), async (req, res) => { res.json(await supplierStatementService.linkReturn(String(res.locals.businessId), req.identity!.id, String(req.params.id), req.body)); });
 
 router.patch("/orders/:id", requirePermission("inventory.receive"), async (req: Request, res: Response) => {
   res.json(await purchasesLifecycleService.updateOrder(String(res.locals.businessId), req.identity!.id, String(req.params.id), req.body));

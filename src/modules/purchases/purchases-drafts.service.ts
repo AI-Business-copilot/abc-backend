@@ -1,7 +1,8 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import { HttpError } from "../../shared/http/http-error";
-import { object, receiptInput } from "./purchases.input";
+import { object, receiptInput, purchaseAmount } from "./purchases.input";
+import { previewReceiptSellingPrices } from "../products/selling-price.service";
 import { uuid } from "./purchases.query";
 import { assertUsableLot, purchasesWriteService } from "./purchases-write.service";
 import { orderFingerprint } from "./purchases-fingerprint";
@@ -10,6 +11,8 @@ import { actor, isPurchaseOwner } from "./purchases-transaction";
 import { assertReceiptPayment } from "./purchase-payment-policy";
 import { cleanFailedReceiptPhotos, saveReceiptPhotos } from "./receipt-photos";
 import { parsePhotoManifest } from "./receipt-photo-manifest";
+import { parseSupplierPayment, initialPaymentProofs } from "./purchases-payments.service";
+import type { PaymentEvidence } from "./payment-evidence";
 
 function secret() {
   const key = process.env.PURCHASE_DRAFT_SECRET;
@@ -64,6 +67,10 @@ export class PurchasesDraftsService {
     const userId = await actor(prisma, authUserId);
     const owner = await isPurchaseOwner(prisma, businessId, userId);
     if (!owner && input.paidAmount.gt(0)) throw new HttpError(403, "Chỉ chủ cửa hàng được xác nhận khoản chi NCC. Nhân viên nhận hàng với số trả ngay bằng 0.");
+    if (input.paidAmount.gt(0)) {
+      const initial = object(body.initialPayment);
+      parseSupplierPayment({ ...initial, paymentRequestId: id, paymentMethod: initial.paymentMethod ?? "CASH" }, initialPaymentProofs(initial, input.photoManifest) as PaymentEvidence[]);
+    }
     const variants = await prisma.productVariant.findMany({ where: { businessId, id: { in: order.purchaseOrderItems.map((item) => item.variantId) } }, include: { template: { select: { hasLotTracking: true } } } });
     const counts = new Map<string, number>();
     for (const line of input.items) {
@@ -86,11 +93,15 @@ export class PurchasesDraftsService {
     const lotTracked = (line: { poItemId: string }) => Boolean(variants.find((item) => item.id === variantOf(line))?.template.hasLotTracking);
     const policies = await supplierPolicies(prisma, businessId, order.supplierId, input.items.filter(lotTracked).map(variantOf));
     const orderedOf = (line: { poItemId: string }) => order.purchaseOrderItems.find((item) => item.id === line.poItemId)!.orderedQty;
+    const sellingPriceSnapshot = await previewReceiptSellingPrices(prisma, businessId, order.supplierId,
+      input.items.map(line => ({ variantId: variantOf(line), quantity: line.receivedQty, amount: purchaseAmount(line, line.receivedQty, line.actualCost) })));
     const receipt = {
       receiptCode: input.receiptCode, paidAmount: input.paidAmount.toFixed(2),
+      ...(input.paidAmount.gt(0) ? { initialPayment: body.initialPayment } : {}),
       receivedAt: input.receivedAt.toISOString(), deliveryReference: input.deliveryReference, deliveryNote: input.deliveryNote,
       ...(input.photoManifest.length ? { photoManifest: input.photoManifest } : {}),
       ...(body.shiftId === undefined ? {} : { shiftId: uuid(body.shiftId, "shiftId") }),
+      sellingPriceSnapshot,
       items: input.items.map(({ returnTerms, ...item }) => ({
         ...item, actualCost: item.actualCost.toFixed(2), purchasePrice: item.purchasePrice?.toFixed(2) ?? null, manufacturingDate: item.manufacturingDate?.toISOString().slice(0, 10), expirationDate: item.expirationDate?.toISOString().slice(0, 10),
         ...(lotTracked(item) ? returnTermsJson(lineTerms(returnTerms, policies.get(variantOf(item)), orderedOf(item))) : {}),
@@ -104,10 +115,16 @@ export class PurchasesDraftsService {
   async confirm(businessId: string, authUserId: string, orderId: string, value: unknown, files: Express.Multer.File[] = []) {
     const id = uuid(orderId, "orderId");
     const draft = verifyDraft(object(value).draftToken, businessId, authUserId, id);
+    let sellingPriceChoices = object(value).sellingPriceChoices;
+    if (typeof sellingPriceChoices === "string") {
+      try { sellingPriceChoices = JSON.parse(sellingPriceChoices); }
+      catch { throw new HttpError(400, "Lựa chọn giá bán không hợp lệ."); }
+    }
     const photos = await saveReceiptPhotos(businessId, id, parsePhotoManifest(draft.receipt.photoManifest), files);
     // Compare the preview inside the same serializable transaction that receives stock.
     try {
-      return await purchasesWriteService.receiveOrder(businessId, authUserId, id, draft.receipt, draft.orderFingerprint, photos);
+      return await purchasesWriteService.receiveOrder(businessId, authUserId, id,
+        { ...draft.receipt, ...(sellingPriceChoices === undefined ? {} : { sellingPriceChoices }) }, draft.orderFingerprint, photos);
     } catch (error) {
       await cleanFailedReceiptPhotos(businessId, String(draft.receipt.receiptCode), photos);
       throw error;

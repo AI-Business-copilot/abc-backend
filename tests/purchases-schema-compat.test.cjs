@@ -20,6 +20,7 @@ const order = { id, businessId, supplierId: businessId, supplier, poCode: "PO-OL
   purchaseReceipts: [receipt],
 };
 const db = {
+  vendorReturn: { findMany: async () => [] },
   $queryRaw: async () => [], // Policy migration has not been deployed.
   purchaseOrder: {
     findFirst: async args => { calls.push(["order", args]); return order; },
