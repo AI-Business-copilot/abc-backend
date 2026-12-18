@@ -144,15 +144,55 @@ const WAVES = [
 ];
 const WAVE_START = -161, WAVE_GAP = 5, WAVE_DAYS = 5, WAVE_PERCENT = 20, WAVE_LAST_END = -7;
 
+/**
+ * Promotions a shop runs for an occasion: 20% off over the build-up of the last two gift days and the last two shopping
+ * days of the history, on the next set of products in turn. Customers already shopping for the occasion buy more on such
+ * a promotion than the promotion and the occasion would each bring (`OCCASION_PROMOTION_LIFT`), so the forecast check has
+ * a promotion-inside-an-event context of its own to learn.
+ */
+const OCCASION_GROUPS = ["gift", "shopping_day"] as const;
+const OCCASIONS_PER_GROUP = 2;
+export const OCCASION_PROMOTION_LIFT = 1.35;
+
+function occasionPromotions(today: string): StoryPromotion[] {
+  const result: StoryPromotion[] = [];
+  const clear = (from: number, to: number) => STORY_PROMOTIONS.every((promotion) => to < promotion.from - 2 || from > promotion.to + 2)
+    && result.every((promotion) => to < promotion.from - 2 || from > promotion.to + 2);
+  for (const group of OCCASION_GROUPS) {
+    const occasions = calendarEvents(addDays(today, WAVE_START), addDays(today, WAVE_LAST_END))
+      .flatMap((event) => {
+        const spec = EVENT_SPECS[event.id];
+        if (!spec || spec.group !== group) return [];
+        const at = daysBetween(today, event.date);
+        return [{ id: event.id, from: at - spec.pre, to: at + spec.during - 1 }];
+      })
+      .filter((occasion) => occasion.from >= WAVE_START && occasion.to <= WAVE_LAST_END)
+      .sort((a, b) => b.from - a.from);
+    let taken = 0;
+    for (const occasion of occasions) {
+      if (taken === OCCASIONS_PER_GROUP) break;
+      if (!clear(occasion.from, occasion.to)) continue;
+      result.push({ key: "", name: "", products: [], percent: WAVE_PERCENT, from: occasion.from, to: occasion.to });
+      taken += 1;
+    }
+  }
+  // Numbered in time order, each on the next set of products in turn.
+  return result.sort((a, b) => a.from - b.from).map((promotion, number) => ({
+    ...promotion, key: `OCCASION${number + 1}`, name: `Ưu đãi đón dịp ${number + 1}: giảm ${WAVE_PERCENT}%`, products: WAVES[number % WAVES.length],
+  }));
+}
+
 const promotionCache = new Map<string, StoryPromotion[]>();
 /** Every promotion of the story told up to `today` (day 0). */
 export function promotionsFor(today: string): StoryPromotion[] {
   const cached = promotionCache.get(today);
   if (cached) return cached;
-  // A day next to an event or a story promotion is kept free too, so the ordinary days around a promotion stay ordinary.
+  // A day next to an event or a story or occasion promotion is kept free too, so the ordinary days around a promotion stay
+  // ordinary and the waves measure a promotion alone.
+  const occasions = occasionPromotions(today);
   const taken = (day: number) => phasesOn(addDays(today, day)).length > 0
-    || STORY_PROMOTIONS.some((promotion) => day >= promotion.from - 2 && day <= promotion.to + 2);
-  const result = [...STORY_PROMOTIONS];
+    || [...STORY_PROMOTIONS, ...occasions].some((promotion) => day >= promotion.from - 2 && day <= promotion.to + 2);
+  const result = [...STORY_PROMOTIONS, ...occasions];
   let from = WAVE_START;
   for (let number = 0; ; number++) {
     while (from + WAVE_DAYS - 1 <= WAVE_LAST_END && Array.from({ length: WAVE_DAYS }, (_, offset) => from + offset).some(taken)) from += 1;
@@ -280,6 +320,8 @@ export function demandOn(product: ProductSpec, day: number, iso: string, storeSa
   const promotion = promotionOn(product, day, addDays(iso, -day));
   if (promotion) mean *= promotion.lift ?? reactionOf(product).promotion;
   mean *= eventLift(product, iso);
+  // A promotion in the build-up of a gift or shopping day meets customers already buying for it.
+  if (promotion && phasesOn(iso).some(({ group, phase }) => phase === 0 && (group === "gift" || group === "shopping_day"))) mean *= OCCASION_PROMOTION_LIFT;
   const dow = weekday(iso);
   mean *= dow === 0 || dow === 6 ? 1.3 : dow === 1 ? 0.85 : 1;
   if (storeSale !== null && day === storeSale) mean *= 1.8;

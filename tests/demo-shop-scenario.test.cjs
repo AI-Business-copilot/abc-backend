@@ -172,6 +172,33 @@ test('events lift each group on the calendar windows the forecast model and the 
   assert.equal(scenario.eventLift(lipstick, '2026-11-04'), 1);
 });
 
+test('occasion promotions run over the build-up of the last two gift and shopping days, and sell more than both alone', () => {
+  const today = '2026-12-17';
+  const all = scenario.promotionsFor(today);
+  const occasions = all.filter((promotion) => promotion.key.startsWith('OCCASION'));
+  const groups = occasions.map((promotion) => {
+    const phases = Array.from({ length: promotion.to - promotion.from + 1 }, (_, offset) => scenario.phasesOn(scenario.addDays(today, promotion.from + offset)));
+    // Every day of it is in the build-up of one gift or shopping day.
+    for (const day of phases) assert.ok(day.some(({ phase }) => phase === 0), promotion.key);
+    return phases[0].find(({ phase }) => phase === 0).group;
+  });
+  assert.equal(groups.filter((group) => group === 'gift').length, 2);
+  assert.equal(groups.filter((group) => group === 'shopping_day').length, 2);
+  for (let index = 1; index < occasions.length; index++) assert.ok(occasions[index].from > occasions[index - 1].to);
+  // The waves keep two days clear of them.
+  for (const wave of all.filter((promotion) => promotion.key.startsWith('WAVE'))) {
+    for (const occasion of occasions) assert.ok(wave.to < occasion.from - 2 || wave.from > occasion.to + 2, `${wave.key} ${occasion.key}`);
+  }
+  // On such a day a product sells its promotion lift x its event lift x the occasion's own lift.
+  const occasion = occasions[0];
+  const code = occasion.products[0];
+  const day = occasion.from, iso = scenario.addDays(today, day);
+  const spec = product(code);
+  const withoutPromotion = scenario.demandOn({ ...spec, code: 'NONE' }, day, iso, null);
+  const expected = withoutPromotion * scenario.reactionOf(spec).promotion * scenario.OCCASION_PROMOTION_LIFT;
+  assert.ok(Math.abs(scenario.demandOn(spec, day, iso, null) / expected - 1) < 1e-9);
+});
+
 test('promotions run one after another on rotating products, never on an event day, and lift by the group', () => {
   const today = '2026-12-10';
   const waves = scenario.promotionsFor(today).filter((promotion) => promotion.key.startsWith('WAVE'));

@@ -432,19 +432,35 @@ class DemoShop {
 
   private async tryOrder(day: number, lines: Array<{ variant: VariantRef | undefined; qty: number }>) {
     const code = this.code("HD", day);
+    let draftId: string | null = null;
     try {
       const draft = await retry(`đơn ${code}`, () => salesService.create(this.businessId, this.base.owner.authUserId, {
         orderCode: code, shiftId: this.shiftId, items: lines.map((line) => ({ variantId: line.variant!.id, quantity: line.qty })),
       }), () => prisma.order.findFirst({ where: { businessId: this.businessId, orderCode: code } }));
+      draftId = draft.id;
+      const cash = paidInCash(this.seed, code);
+      // A bank transfer is confirmed against the QR shown to the customer. The story has no live bank or PayOS link, so the
+      // draft gets the manual store QR the cashier would have displayed (the historical flow in docs/STORE-BANK-PAYMENTS.md).
+      if (!cash) {
+        await retry(`QR ${code}`, () => prisma.order.update({
+          where: { id: draft.id },
+          data: { bankTransferQr: `DEMO-VIETQR|${code}|${draft.totalNetAmount.toFixed(0)}`, bankTransferReference: `CK ${code}` },
+        }));
+      }
       await retry(`thu tiền ${code}`, () => salesService.complete(this.businessId, this.base.owner.authUserId, draft.id, {
-        confirmed: true, paymentMethod: paidInCash(this.seed, code) ? "CASH" : "BANK_TRANSFER", amount: draft.totalNetAmount.toFixed(2),
+        confirmed: true, paymentMethod: cash ? "CASH" : "BANK_TRANSFER", amount: draft.totalNetAmount.toFixed(2),
       }), () => prisma.order.findFirst({ where: { id: draft.id, status: "COMPLETED" } }));
       this.stats.orders += 1;
       this.stats.units += lines.reduce((sum, line) => sum + line.qty, 0);
       return true;
     } catch (error) {
       if (!refused(error)) throw error;
-      this.codes.set(code.slice(0, -4), (this.codes.get(code.slice(0, -4)) ?? 1) - 1);
+      // A draft refused at payment is cancelled, as a cashier would, so no unpaid draft is left in the history.
+      if (draftId) await retry(`huỷ ${code}`, () => salesService.cancel(this.businessId, this.base.owner.authUserId, draftId!, { finance: true }));
+      // Hand the number back only when nothing holds it: a draft refused at payment keeps its code, and reusing it would make
+      // every later order of the day collide with that draft and be taken for it.
+      const held = await retry(`mã ${code}`, () => prisma.order.findFirst({ where: { businessId: this.businessId, orderCode: code }, select: { id: true } }));
+      if (!held) this.codes.set(code.slice(0, -4), (this.codes.get(code.slice(0, -4)) ?? 1) - 1);
       return false;
     }
   }
@@ -669,6 +685,19 @@ class DemoShop {
       } else {
         const order = await prisma.scrapOrder.findFirst({ where: { businessId: this.businessId, lotItemId: lot.lotItemId, status: "PENDING" } });
         if (!order) return this.warn(`${label}: không có phiếu hủy chờ duyệt`);
+        // The owner settles a scrap only after a second, independent count: another employee takes the task, scans the
+        // lot's label, counts the units and sends a photo.
+        if (!order.secondCounterUserId) {
+          const counter = this.base.staff.find((member) => member.id !== order.createdBy);
+          if (!counter) return this.warn(`${label}: không có nhân viên thứ hai để đếm`);
+          const asCounter = { userId: counter.id, role: "STAFF" as const };
+          const lotItem = await prisma.productLotItem.findFirstOrThrow({ where: { id: lot.lotItemId }, select: { barcode: true } });
+          await retry(`${label} giao đếm`, () => scrapService.assignScrapSecondCounter(this.businessId, { userId: this.base.owner.id, role: "OWNER" }, order.id, { secondCounterUserId: counter.id }));
+          await retry(`${label} nhận đếm`, () => scrapService.respondScrapSecondCounter(this.businessId, asCounter, order.id, { action: "accept" }));
+          await retry(`${label} gửi số đếm`, () => scrapService.recordScrapCount(this.businessId, asCounter, order.id, {
+            countedQty: order.scrapQty, scannedBarcode: lotItem.barcode ?? "", note: "Đếm lại tại kho, khớp số trên phiếu.",
+          }, [{ buffer: PHOTO }]));
+        }
         const images = await prisma.scrapOrderImage.findMany({ where: { scrapOrderId: order.id, deletedAt: null } });
         await retry(label, () => scrapService.approveScrapOrder(this.businessId, { userId: this.base.owner.id, role: "OWNER" }, order.id, { reviewedImageIds: images.map((image) => image.id) }));
       }
