@@ -1,5 +1,5 @@
 import { addDays } from "../snapshot/build-snapshot";
-import { arrivalsFrom, assessRisk, projectStockout } from "../../ai-forecast/stockout";
+import { arrivalsFrom, assessRisk, projectStockLevels, unmetBetween } from "../../ai-forecast/stockout";
 import type { Finding, InsightSettings, Severity, Snapshot } from "../types";
 
 const round = (value: number, digits = 2) => Number(value.toFixed(digits));
@@ -17,14 +17,20 @@ export function detectStockoutRisk(snapshot: Snapshot, settings: InsightSettings
     const arrivals = arrivalsFrom(v.incoming ?? [], snapshot.today);
     const leadTimeDays = v.supply?.leadTimeDays ?? v.leadTimeDays;
     const stock = Math.max(0, v.stockAvailable);
-    const base = assessRisk(projectStockout(stock, forecast.dailyRates, arrivals), arrivals, leadTimeDays, settings.stockout);
+    const walk = projectStockLevels(stock, forecast.dailyRates, arrivals);
+    const base = assessRisk(walk, arrivals, leadTimeDays, settings.stockout);
     const severity: Severity | null = base.level;
     const reasonCode = base.level === "CRITICAL" ? "STOCKOUT_BEFORE_RESTOCK" : "RESTOCK_WINDOW_CLOSING";
     if (!severity || base.stockoutOffset === null) continue;
 
     const stockoutOffset = base.stockoutOffset;
     const restockOffset = arrivals.find((a) => a.offset > stockoutOffset)?.offset ?? leadTimeDays;
-    const lostUnits = base.level === "CRITICAL" ? forecast.dailyRate * base.gapDays : 0;
+    // The sales missed day by day between running out and the goods arriving (the forecast pace of each day, and only
+    // the part of the first day the stock cannot cover). Past the projection horizon the average pace fills in.
+    const walked = Math.min(restockOffset, walk.unmet.length);
+    const lostUnits = base.level === "CRITICAL"
+      ? unmetBetween(walk.unmet, stockoutOffset, walked) + forecast.dailyRate * Math.max(0, restockOffset - Math.max(walked, stockoutOffset))
+      : 0;
 
     findings.push({
       type: "STOCKOUT_RISK",

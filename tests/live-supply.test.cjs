@@ -218,6 +218,23 @@ test("an alert names the product's base unit, and only the Owner sees what the s
 
   rows = [stockRow("plain", "v-urgent")];
   assert.equal((await aiInsightsService.list(BUSINESS, { pageSize: "10" })).items[0].unitName, null);
+  rows = [stockRow("legacy", "v-urgent", { variant: { sku: "x", template: { name: "Serum", category: null, units: [], unitOfMeasure: "Chai" } } })];
+  assert.equal((await aiInsightsService.list(BUSINESS, { pageSize: "10" })).items[0].unitName, "Chai", "a product without unit rows uses its unit of measure");
+});
+
+test("each order on the way carries its progress, and lately completed orders come along for the screens", () => {
+  const line = order(30, 3, { orderedQty: 50, receivedQty: 20, partlyReceived: true, orderDate: addDays(TODAY, -4), supplierName: "NCC", receipts: [{ date: addDays(TODAY, -1), code: "PN-1", qty: 20 }] });
+  const recent = [{ poId: "p0", poCode: "PO-0", status: "COMPLETED", orderDate: addDays(TODAY, -12), expectedDate: null, orderedQty: 40, receivedQty: 40, supplierName: "NCC", receipts: [] }];
+  const view = liveSupply.presentSupply({ ...evaluateSupply(variant({ incoming: [line] }), TODAY, DEFAULT_SETTINGS), today: TODAY, evaluatedAt: "now", forecastAsOf: null, recentOrders: recent });
+  assert.deepEqual(
+    { ordered: view.incoming[0].orderedQty, received: view.incoming[0].receivedQty, receipts: view.incoming[0].receipts.length, supplier: view.incoming[0].supplierName },
+    { ordered: 50, received: 20, receipts: 1, supplier: "NCC" },
+  );
+  assert.equal(view.onOrder, 30, "only what is still to come counts as on the way");
+  assert.deepEqual(view.recentOrders, recent);
+  const older = liveSupply.presentSupply({ ...evaluateSupply(variant({ incoming: [order(10, 2)] }), TODAY, DEFAULT_SETTINGS), today: TODAY, evaluatedAt: "now", forecastAsOf: null });
+  assert.equal(older.incoming[0].orderedQty, null);
+  assert.deepEqual(older.recentOrders, []);
 });
 
 test("an order line tells when its date is only estimated and when part of it already came", () => {
@@ -390,11 +407,16 @@ test("the line with the suggested order adds it on the day the lead time ends, a
   assert.equal(projectionOf(variant({ stockAvailable: 500 })).withOrder, null);
 });
 
-test("it counts all stock, as the alert does, and carries the safety stock when the suggestion has one", () => {
+test("it counts all stock, as the alert does, and carries the safety stock, with or without a suggestion", () => {
   const withLots = variant({ stockAvailable: 10, lots: [{ lotItemId: "l", lotNumber: "L", expirationDate: addDays(TODAY, 2), quantity: 6, alertDaysBefore: 30, status: "ACTIVE" }] });
   assert.equal(projectionOf(withLots).stock[0], 7);
   assert.equal(typeof projectionOf(variant()).safetyStock, "number");
-  assert.equal(projectionOf(variant({ safetyStockQty: 4, stockAvailable: 500 })).safetyStock, 4);
+  // Nothing to order: the reserve is still worked out, so the next order can be dated; the owner's minimum is its floor.
+  const plenty = projectionOf(variant({ stockAvailable: 500 }));
+  assert.equal(plenty.withOrder, null);
+  assert.equal(typeof plenty.safetyStock, "number");
+  assert.ok(projectionOf(variant({ safetyStockQty: 4, stockAvailable: 500 })).safetyStock >= 4);
+  assert.equal(projectionOf(variant({ safetyStockQty: 400, stockAvailable: 500 })).safetyStock, 400);
 });
 
 test("without a forecast it walks with the sales average, and without either there is nothing to draw", () => {
@@ -424,4 +446,58 @@ test("the list payload stays light: the projection is only served by its own end
   liveSupply.loadLiveSupply.mock.restore();
   t.mock.method(liveSupply, "loadLiveSupply", async () => new Map());
   assert.deepEqual(await aiInsightsService.stockProjection(BUSINESS, "alert"), { startDate: null, evaluatedAt: null, forecastAsOf: null, projection: null });
+});
+
+// ---- day-by-day shortage ----
+const { summarizeShortage } = require("../src/modules/ai-insights/stock-projection");
+
+test("the missed sales are walked day by day: only the uncovered part of the stockout day counts", () => {
+  const live = evaluateSupply(variant(), TODAY, DEFAULT_SETTINGS);
+  // 10 in stock at 3 a day: day 3 misses 2, day 4 misses 3, the order placed today lands on day 5.
+  assert.equal(live.finding.metrics.lostUnits, 5);
+  assert.equal(live.finding.valueAtRisk, 500);
+  assert.equal(live.finding.metrics.gapDays, 2, "the day count keeps its meaning");
+  const ifOrdered = live.projection.withOrder.shortage;
+  assert.deepEqual(ifOrdered.periods.map((p) => [p.from, p.to, p.days, p.units]), [[addDays(TODAY, 3), addDays(TODAY, 4), 2, 5]]);
+  assert.equal(ifOrdered.beyondHorizon, false);
+  const now = live.projection.shortage;
+  assert.equal(now.periods.length, 1);
+  assert.equal(now.periods[0].toOffset, 27);
+  assert.equal(now.beyondHorizon, true, "with nothing ordered the shelf stays empty past the horizon");
+});
+
+test("an order that lands after the stockout but is too small leaves two shortage runs", () => {
+  const live = evaluateSupply(variant({ incoming: [order(5, 4)] }), TODAY, DEFAULT_SETTINGS);
+  assert.equal(live.state, "ORDER_LATE");
+  const runs = live.projection.shortage.periods.map((p) => [p.fromOffset, p.toOffset, p.units]);
+  assert.deepEqual(runs[0], [3, 3, 2]);
+  assert.equal(runs[1][0], 5, "the 5 that land on day 4 last into day 5 only partly");
+  assert.equal(live.finding.valueAtRisk, 200, "the value counts only the run before the order lands");
+  const view = liveSupply.presentSupply({ ...live, today: TODAY, evaluatedAt: "now", forecastAsOf: null });
+  assert.equal(view.shortage.now.periods.length, 2);
+});
+
+test("an arrival on the would-be stockout day prevents that day's shortage", () => {
+  const live = evaluateSupply(variant({ stockAvailable: 4, incoming: [order(3, 1)] }), TODAY, DEFAULT_SETTINGS);
+  assert.equal(live.projection.shortage.periods[0].fromOffset, 2);
+});
+
+test("a closed day with an empty shelf does not split a shortage run and is not counted as a missed day", () => {
+  const summary = summarizeShortage([0, 0, 2, 0, 3], [3, 0, 0, 0, 0], [3, 3, 3, 0, 3], TODAY);
+  assert.deepEqual(summary.periods.map((p) => [p.fromOffset, p.toOffset, p.days, p.units]), [[2, 4, 2, 5]]);
+  assert.equal(summary.days, 2);
+  assert.equal(summary.beyondHorizon, true);
+  const split = summarizeShortage([0, 2, 0, 3], [0, 0, 1, 0], [3, 3, 3, 3], TODAY);
+  assert.equal(split.periods.length, 2, "a day with stock left ends the run");
+});
+
+test("the screens get the shortage scenarios and how many suppliers carry the product", () => {
+  const v = variant({ supply: { ...variant().supply, supplierCount: 2 } });
+  const view = liveSupply.presentSupply({ ...evaluateSupply(v, TODAY, DEFAULT_SETTINGS), today: TODAY, evaluatedAt: "now", forecastAsOf: null });
+  assert.equal(view.supplierCount, 2);
+  assert.equal(view.shortage.ifOrdered.units, 5);
+  assert.equal(view.shortage.orderArrivalOffset, 5);
+  assert.equal(view.dailyRate14, 3, "the next 14 days of the forecast, the pace both tabs say");
+  const none = liveSupply.presentSupply({ ...evaluateSupply(variant({ supply: undefined }), TODAY, DEFAULT_SETTINGS), today: TODAY, evaluatedAt: "now", forecastAsOf: null });
+  assert.equal(none.supplierCount, null);
 });

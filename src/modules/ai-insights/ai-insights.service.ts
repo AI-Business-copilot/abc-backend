@@ -55,8 +55,10 @@ function positiveInt(value: unknown, fallback: number, max: number): number {
 const insightInclude = {
   variant: { select: { sku: true, template: { select: {
     name: true, category: { select: { name: true } },
-    // The base unit names the quantities in the alert's sentences ("chai", "tuýp"); without one they say "cái".
+    // The base unit names the quantities in the alert's sentences ("chai", "tuýp"); a product without unit rows falls
+    // back on its unit of measure, as the product list does, and only then do the sentences say "cái".
     units: { where: { isBase: true, isActive: true }, select: { name: true }, take: 1 },
+    unitOfMeasure: true,
   } } } },
   lotItem: { select: { expirationDate: true, lot: { select: { id: true, lotNumber: true } } } },
 } satisfies Prisma.AiInsightInclude;
@@ -600,7 +602,7 @@ function presentInsight(row: InsightRow, freshness: Freshness, hide?: HideRow, l
     sku: row.variant.sku,
     productName: row.variant.template?.name ?? row.variant.sku,
     /** The product's base unit ("chai", "tuýp"); null when it has none. */
-    unitName: row.variant.template?.units?.[0]?.name ?? null,
+    unitName: row.variant.template?.units?.[0]?.name ?? (row.variant.template?.unitOfMeasure?.trim() || null),
     category: row.variant.template?.category?.name ?? null,
     lotItemId: row.lotItemId,
     lotNumber: row.lotItem?.lot.lotNumber ?? null,

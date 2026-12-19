@@ -9,6 +9,7 @@ import { MAX_FORECAST_DISCOUNT } from "../../ai-forecast/forecast-context";
 import {
   SALES_WINDOW_DAYS,
   type IncomingSupply,
+  type OrderReceipt,
   type LotSnapshot,
   type Snapshot,
   type VariantSnapshot,
@@ -88,15 +89,60 @@ export function uncensoredAverage(sales: number[], stockoutDays: boolean[], days
   return sum / Math.min(clean, window);
 }
 
+// The receipts against one order line (`poi`), oldest first, as JSON.
+const receiptsOfLine = Prisma.sql`(
+  SELECT json_agg(json_build_object(
+           'date', ((r."received_at" AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)::text, 'code', r."receipt_code", 'qty', ri."received_qty"
+         ) ORDER BY r."received_at")
+  FROM "purchase_receipt_items" ri
+  JOIN "purchase_receipts" r ON r."id" = ri."receipt_id"
+  WHERE ri."po_item_id" = poi."id" AND r."status" = 'RECEIVED'
+)`;
+
+/**
+ * Order lines for the products that were received in full (or closed short) in the last `days` days: the screens show
+ * them as done, so the owner sees what came in lately. They take no part in any calculation.
+ */
+export async function recentOrderRows(db: Prisma.TransactionClient, businessId: string, variantIds: readonly string[], since: string) {
+  if (!variantIds.length) return [];
+  return db.$queryRaw<Array<{
+    variantId: string; poId: string; poCode: string; status: string; orderDate: string; expected: string | null;
+    orderedQty: number; receivedQty: number; supplierName: string | null; receipts: OrderReceipt[] | null;
+  }>>`
+    SELECT poi."variant_id" AS "variantId", po."id" AS "poId", po."po_code" AS "poCode", po."status" AS "status",
+           (po."order_date")::text AS "orderDate", (po."expected_delivery_date")::text AS "expected",
+           poi."ordered_qty"::int AS "orderedQty", poi."received_qty"::int AS "receivedQty", s."name" AS "supplierName",
+           ${receiptsOfLine} AS "receipts"
+    FROM "purchase_order_items" poi
+    JOIN "purchase_orders" po ON po."id" = poi."po_id"
+    LEFT JOIN "suppliers" s ON s."id" = po."supplier_id"
+    WHERE po."business_id" = ${businessId}::uuid
+      AND po."status" IN ('COMPLETED', 'CLOSED_SHORT')
+      AND poi."variant_id" = ANY(${[...variantIds]}::uuid[])
+      AND EXISTS (
+        SELECT 1 FROM "purchase_receipt_items" ri JOIN "purchase_receipts" r ON r."id" = ri."receipt_id"
+        WHERE ri."po_item_id" = poi."id" AND r."status" = 'RECEIVED'
+          AND (r."received_at" AT TIME ZONE 'Asia/Ho_Chi_Minh')::date >= ${since}::date
+      )
+    ORDER BY po."order_date" DESC
+  `;
+}
+
 export async function incomingSupplyRows(db: Prisma.TransactionClient, businessId: string, variantIds?: readonly string[]) {
   const only = variantIds ? Prisma.sql`AND poi."variant_id" = ANY(${[...variantIds]}::uuid[])` : Prisma.empty;
-  return db.$queryRaw<Array<{ variantId: string; poId: string; poCode: string; qty: number; expected: string | null; orderDate: string; partly: boolean }>>`
+  return db.$queryRaw<Array<{
+    variantId: string; poId: string; poCode: string; qty: number; expected: string | null; orderDate: string; partly: boolean;
+    orderedQty: number; receivedQty: number; supplierName: string | null; receipts: OrderReceipt[] | null;
+  }>>`
     SELECT poi."variant_id" AS "variantId", po."id" AS "poId", po."po_code" AS "poCode",
            (poi."ordered_qty" - poi."received_qty")::int AS "qty",
            (po."expected_delivery_date")::text AS "expected", (po."order_date")::text AS "orderDate",
-           (poi."received_qty" > 0) AS "partly"
+           (poi."received_qty" > 0) AS "partly",
+           poi."ordered_qty"::int AS "orderedQty", poi."received_qty"::int AS "receivedQty", s."name" AS "supplierName",
+           ${receiptsOfLine} AS "receipts"
     FROM "purchase_order_items" poi
     JOIN "purchase_orders" po ON po."id" = poi."po_id"
+    LEFT JOIN "suppliers" s ON s."id" = po."supplier_id"
     WHERE po."business_id" = ${businessId}::uuid
       AND po."status" IN ('ORDERED', 'PARTIALLY_RECEIVED')
       AND poi."ordered_qty" > poi."received_qty"
@@ -324,6 +370,8 @@ export async function buildSnapshot(businessId: string, today: string, options: 
     list.push({
       poId: row.poId, poCode: row.poCode, qty: row.qty, arrivalDate, overdue: arrivalDate < today,
       estimatedArrival: row.expected === null, partlyReceived: row.partly === true,
+      orderedQty: row.orderedQty, receivedQty: row.receivedQty, orderDate: row.orderDate, supplierName: row.supplierName,
+      receipts: row.receipts ?? [],
     });
     incomingByVariant.set(row.variantId, list);
   }

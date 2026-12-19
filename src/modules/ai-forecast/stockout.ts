@@ -41,11 +41,12 @@ export function projectStockLevels(
   demand: number | readonly number[],
   arrivals: Arrival[],
   horizonDays = PROJECTION_DAYS,
-): StockoutProjection & { levels: number[] } {
+): StockoutProjection & { levels: number[]; unmet: number[] } {
   const firstArrivalOffset = arrivals.length ? arrivals[0].offset : null;
   const rates = ratesFor(demand, horizonDays);
   const days = Math.min(horizonDays, rates.length);
   const levels: number[] = [];
+  const unmet: number[] = [];
   let stockoutOffset: number | null = stock <= 0 && rates[0] > 0 ? 0 : null;
   let level = Math.max(0, stock);
   for (let day = 0; day < days; day++) {
@@ -53,12 +54,17 @@ export function projectStockLevels(
     level -= rates[day];
     if (level < 0) {
       if (stockoutOffset === null) stockoutOffset = day;
+      unmet.push(-level);
       level = 0;
-    }
+    } else unmet.push(0);
     levels.push(level);
   }
-  return { stockoutOffset, firstArrivalOffset, levels };
+  return { stockoutOffset, firstArrivalOffset, levels, unmet };
 }
+
+/** Sales the stock could not meet on the days from `from` up to (not including) `to`. */
+export const unmetBetween = (unmet: readonly number[], from: number, to: number) =>
+  unmet.slice(Math.max(0, from), Math.max(0, to)).reduce((sum, value) => sum + value, 0);
 
 /** The first day stock runs out, if it does within the horizon. */
 export function projectStockout(

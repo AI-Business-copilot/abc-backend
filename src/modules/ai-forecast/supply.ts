@@ -67,6 +67,7 @@ export function resolveSupply(
     leadTimeReceipts: observed?.receipts ?? 0,
     reviewPeriodDays: variant.reviewPeriodDays,
     noSupplier: chosen === null,
+    supplierCount: new Set(options.map((option) => option.supplierId)).size,
   };
 }
 

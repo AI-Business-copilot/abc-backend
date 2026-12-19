@@ -2,8 +2,24 @@ import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import type { ForecastResult } from "../ai-forecast/forecast";
 import { evaluateSupply, type StoredDemand, type SupplyEvaluation } from "./supply-state";
 import { loadInsightSettings } from "./settings-store";
-import { addDays, buildSnapshot, businessToday, daysBetween } from "./snapshot/build-snapshot";
-import type { InsightSettings } from "./types";
+import { addDays, buildSnapshot, businessToday, daysBetween, recentOrderRows } from "./snapshot/build-snapshot";
+import type { InsightSettings, OrderReceipt } from "./types";
+
+/** How far back a fully received order is still shown with the alert. */
+export const RECENT_ORDER_DAYS = 14;
+
+/** An order line for the product received in full (or closed short) lately: shown as done, used in no calculation. */
+export interface RecentOrder {
+  poId: string;
+  poCode: string;
+  status: string;
+  orderDate: string;
+  expectedDate: string | null;
+  orderedQty: number;
+  receivedQty: number;
+  supplierName: string | null;
+  receipts: OrderReceipt[];
+}
 
 /** A forecast older than this many days past its first day is not trusted for a live view. */
 export const MAX_FORECAST_SHIFT_DAYS = 2;
@@ -21,6 +37,8 @@ export interface LiveSupply extends SupplyEvaluation {
   evaluatedAt: string;
   /** The last sales day the forecast knew about. */
   forecastAsOf: string | null;
+  /** Orders for the product received in full in the last two weeks. */
+  recentOrders?: RecentOrder[];
 }
 
 export interface LiveTarget {
@@ -79,6 +97,18 @@ async function readLiveSupply(
     buildSnapshot(businessId, today, { variantIds: ids, stockOnly: true }),
     prisma.aiForecast.findMany({ where: { businessId, variantId: { in: ids } }, select: { variantId: true, asOf: true, result: true } }),
   ]);
+  // Only what is shown beside the alert; a failed read leaves it out rather than failing the live view.
+  const recentRows = await recentOrderRows(prisma, businessId, ids, addDays(today, -RECENT_ORDER_DAYS)).catch(() => []);
+  const recentByVariant = new Map<string, RecentOrder[]>();
+  for (const row of Array.isArray(recentRows) ? recentRows : []) {
+    if (!row || typeof row.variantId !== "string" || typeof row.poId !== "string") continue;
+    const list = recentByVariant.get(row.variantId) ?? [];
+    list.push({
+      poId: row.poId, poCode: row.poCode, status: row.status, orderDate: row.orderDate, expectedDate: row.expected,
+      orderedQty: row.orderedQty, receivedQty: row.receivedQty, supplierName: row.supplierName, receipts: row.receipts ?? [],
+    });
+    recentByVariant.set(row.variantId, list);
+  }
   const evaluatedAt = new Date().toISOString();
   const forecastByVariant = new Map(forecasts.map((row) => [row.variantId, row]));
   const demandByVariant = new Map(targets.map((target) => [target.variantId, target.demand]));
@@ -96,7 +126,7 @@ async function readLiveSupply(
     }
     live.set(variant.variantId, {
       ...evaluateSupply(withForecast, today, settings, demandByVariant.get(variant.variantId)),
-      today, evaluatedAt, forecastAsOf,
+      today, evaluatedAt, forecastAsOf, recentOrders: recentByVariant.get(variant.variantId) ?? [],
     });
   }
   return live;
@@ -123,6 +153,8 @@ function presentCalculation(details: Record<string, unknown>) {
   return result;
 }
 
+const pace = (days: number[]) => (days.length ? Math.round((days.reduce((sum, value) => sum + value, 0) / days.length) * 100) / 100 : null);
+
 /** What the screens receive: the live state in plain terms, without internal rule fields. */
 export function presentSupply(live: LiveSupply) {
   const metrics = (live.finding?.metrics ?? {}) as Record<string, unknown>;
@@ -143,10 +175,28 @@ export function presentSupply(live: LiveSupply) {
     incoming: live.incoming.map((po) => ({
       poId: po.poId, poCode: po.poCode, qty: po.qty, arrivalDate: po.arrivalDate, overdue: po.overdue,
       estimatedArrival: po.estimatedArrival ?? false, partlyReceived: po.partlyReceived ?? false,
+      orderedQty: po.orderedQty ?? null, receivedQty: po.receivedQty ?? null, orderDate: po.orderDate ?? null,
+      supplierName: po.supplierName ?? null, receipts: po.receipts ?? [],
     })),
+    /** Orders received in full in the last two weeks, so the owner sees what already came in. */
+    recentOrders: live.recentOrders ?? [],
     /** How many days ahead "enough" was judged over: the lead time plus the days until the next order. */
     coverDays: live.coverDays,
+    /** How many active suppliers carry the product: with two or more, a late order could be bought elsewhere. */
+    supplierCount: live.supplierCount ?? null,
+    /**
+     * Day by day, when the shelf would be short: `now` if nothing more is ordered, `ifOrdered` if the suggested quantity
+     * were ordered today (only the shortage before it lands). Null without a sales pace to walk with.
+     */
+    shortage: live.projection
+      ? { now: live.projection.shortage, ifOrdered: live.projection.withOrder?.shortage ?? null, orderArrivalOffset: live.projection.withOrder?.arrivalOffset ?? null }
+      : null,
     dailyRate,
+    /**
+     * The expected sales per day over the next 14 days (the forecast's own days, or the sales average without one): the
+     * pace the screens say, so the alert and the forecast tab name the same number.
+     */
+    dailyRate14: live.projection ? pace(live.projection.demand.slice(0, 14)) : null,
     daysOfCover,
     stockoutDate: text(metrics.stockoutDate) ?? suggestion?.stockoutDate ?? null,
     stockoutInDays: num(metrics.stockoutInDays),

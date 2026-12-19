@@ -47,6 +47,20 @@ export interface IncomingSupply {
   estimatedArrival?: boolean;
   /** Part of the line was already received; `qty` is what is still to come. */
   partlyReceived?: boolean;
+  /** What the order line asked for and what was received so far (base units); absent from older callers. */
+  orderedQty?: number;
+  receivedQty?: number;
+  orderDate?: string;
+  supplierName?: string | null;
+  /** Each receipt against the line so far, oldest first. */
+  receipts?: OrderReceipt[];
+}
+
+/** One receipt against an order line: the day (shop time), its code and how much came in. */
+export interface OrderReceipt {
+  date: string;
+  code: string;
+  qty: number;
 }
 
 export interface SupplyProfile {
@@ -65,6 +79,8 @@ export interface SupplyProfile {
   reviewPeriodDays: number;
   /** True when the product has no active supplier, so a PO cannot be drafted without choosing one. */
   noSupplier: boolean;
+  /** How many active suppliers carry the product (optional for older callers). */
+  supplierCount?: number;
 }
 
 export interface LotSnapshot {

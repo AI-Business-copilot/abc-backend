@@ -37,6 +37,8 @@ export interface SupplyEvaluation {
   projection: StockProjection | null;
   /** The days the replenishment rule looks ahead (lead time plus review period); null without supplier terms. */
   coverDays: number | null;
+  /** How many active suppliers carry the product; null when unknown. */
+  supplierCount: number | null;
 }
 
 /** Sales-based facts a live stock check does not read; they come from the stored alert instead. */
@@ -93,7 +95,8 @@ export function evaluateSupply(
     stockAvailable: v.stockAvailable, sellableStock, incoming,
     onOrder: incoming.reduce((sum, po) => sum + po.qty, 0),
     hasOverdueOrder: incoming.some((po) => po.overdue),
-    projection: buildStockProjection(v, today, suggestion),
+    projection: buildStockProjection(v, today, suggestion, settings),
     coverDays: v.supply ? v.supply.leadTimeDays + v.supply.reviewPeriodDays : null,
+    supplierCount: v.supply?.supplierCount ?? null,
   };
 }
