@@ -4,7 +4,7 @@ import { HttpError } from "../../../shared/http/http-error";
 import { prisma } from "../../../shared/infrastructure/database/prisma.client";
 import { LotStatusService } from "./lot-status.service";
 import { shelfService } from "./shelf.service";
-import { assertVariantNotLockedForAudit } from "./scrap-access";
+import { assertScrapTaskHolder, assertVariantNotLockedForAudit, type ScrapActor } from "./scrap-access";
 import { loadLotHandling, type LotHandling } from "./lot-handling";
 
 type LotStatusName = "HEALTHY" | "WARNING" | "UNUSABLE" | "QUARANTINED" | "SCRAPPED";
@@ -866,7 +866,7 @@ export class LotService {
   async quarantineLot(
     businessId: string,
     lotItemId: string,
-    userId: string,
+    actor: ScrapActor,
     body: { quantity?: unknown; note?: unknown; reason?: unknown },
   ): Promise<any> {
     const reason = body.reason === undefined || body.reason === null || body.reason === '' ? 'NEAR_EXPIRY' : body.reason;
@@ -894,6 +894,9 @@ export class LotService {
       if (item.status === 'SCRAPPED') {
         throw new HttpError(409, 'Lô hàng đã hủy, không thể cách ly.');
       }
+
+      // A lot handed to one employee stays theirs: the other employees do not touch its goods.
+      assertScrapTaskHolder(actor, item.scrapAssignedToUserId);
 
       await assertVariantNotLockedForAudit(tx, businessId, item.variantId);
 
@@ -973,7 +976,7 @@ export class LotService {
           quarantineQty: total,
           quarantineDefectiveQty: defectiveAfter > 0 ? defectiveAfter : null,
           quarantinedAt: new Date(),
-          quarantinedBy: userId,
+          quarantinedBy: actor.userId,
           quarantineNote: note ?? item.quarantineNote,
         },
         include: {
@@ -982,7 +985,7 @@ export class LotService {
         },
       });
       await tx.lotQuarantineEvent.create({
-        data: { businessId, lotItemId, quantity, totalAfter: total, note, reason, createdBy: userId },
+        data: { businessId, lotItemId, quantity, totalAfter: total, note, reason, createdBy: actor.userId },
       });
 
       return {
