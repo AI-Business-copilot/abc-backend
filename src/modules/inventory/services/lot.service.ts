@@ -4,7 +4,7 @@ import { HttpError } from "../../../shared/http/http-error";
 import { prisma } from "../../../shared/infrastructure/database/prisma.client";
 import { LotStatusService } from "./lot-status.service";
 import { shelfService } from "./shelf.service";
-import { assertVariantNotLockedForAudit } from "./scrap-access";
+import { assertScrapTaskHolder, assertVariantNotLockedForAudit, type ScrapActor } from "./scrap-access";
 import { loadLotHandling, type LotHandling } from "./lot-handling";
 
 type LotStatusName = "HEALTHY" | "WARNING" | "UNUSABLE" | "QUARANTINED" | "SCRAPPED";
@@ -281,7 +281,8 @@ export class LotService {
       damaged: item.inventoryBalances.reduce((sum, balance) => sum + balance.damagedQuantity, 0),
       // The share of the broken units that an F07 count found, so F08 knows what to offer.
       damagedFromAudit: item.inventoryBalances.reduce((sum, balance) => sum + (balance.damagedFromAudit ?? 0), 0),
-      // The units waiting for a scrap decision: they are off the shelf but not lost yet.
+      // The units marked by a scrap order waiting for a decision. A new order only marks them:
+      // they stay on the shelf until the Owner approves.
       held: item.inventoryBalances.reduce((sum, balance) => sum + balance.heldQuantity, 0),
       // The broken units of the lot: the damaged bucket holds them, and the marker of the units
       // staff pulled off the shelf as defective keeps them visible when the count does not know them.
@@ -866,7 +867,7 @@ export class LotService {
   async quarantineLot(
     businessId: string,
     lotItemId: string,
-    userId: string,
+    actor: ScrapActor,
     body: { quantity?: unknown; note?: unknown; reason?: unknown },
   ): Promise<any> {
     const reason = body.reason === undefined || body.reason === null || body.reason === '' ? 'NEAR_EXPIRY' : body.reason;
@@ -894,6 +895,9 @@ export class LotService {
       if (item.status === 'SCRAPPED') {
         throw new HttpError(409, 'Lô hàng đã hủy, không thể cách ly.');
       }
+
+      // A lot handed to one employee stays theirs: the other employees do not touch its goods.
+      assertScrapTaskHolder(actor, item.scrapAssignedToUserId);
 
       await assertVariantNotLockedForAudit(tx, businessId, item.variantId);
 
@@ -973,7 +977,7 @@ export class LotService {
           quarantineQty: total,
           quarantineDefectiveQty: defectiveAfter > 0 ? defectiveAfter : null,
           quarantinedAt: new Date(),
-          quarantinedBy: userId,
+          quarantinedBy: actor.userId,
           quarantineNote: note ?? item.quarantineNote,
         },
         include: {
@@ -982,7 +986,7 @@ export class LotService {
         },
       });
       await tx.lotQuarantineEvent.create({
-        data: { businessId, lotItemId, quantity, totalAfter: total, note, reason, createdBy: userId },
+        data: { businessId, lotItemId, quantity, totalAfter: total, note, reason, createdBy: actor.userId },
       });
 
       return {
@@ -1288,6 +1292,7 @@ export class LotService {
         expirationDate: true,
         lot: { select: { lotNumber: true } },
         variant: { select: { sku: true } },
+        scrapOrders: { where: { status: "PENDING" }, select: { scrapCode: true }, take: 1 },
       },
     });
 
@@ -1298,10 +1303,13 @@ export class LotService {
     }
 
     const blocked = items
-      .map((item) => ({
-        item,
-        verdict: this.canSellFromLot(item.status, item.expirationDate),
-      }))
+      .map((item) => {
+        const scrapOrder = item.scrapOrders[0];
+        const verdict = scrapOrder
+          ? { allowed: false, reason: `Đang chờ duyệt phiếu hủy ${scrapOrder.scrapCode}` }
+          : this.canSellFromLot(item.status, item.expirationDate);
+        return { item, verdict };
+      })
       .filter((entry) => !entry.verdict.allowed);
 
     if (blocked.length > 0) {

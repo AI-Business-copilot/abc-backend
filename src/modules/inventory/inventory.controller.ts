@@ -672,7 +672,7 @@ export class InventoryController {
       const result = await lotService.quarantineLot(
         businessId,
         String(req.params.itemId),
-        String(res.locals.userId || ""),
+        actorOf(res),
         req.body ?? {},
       );
       return res.json(result);
@@ -909,22 +909,6 @@ export class InventoryController {
     try {
       const businessId = String(res.locals.businessId || "");
       const result = await scrapService.recordDisposalDossier(
-        businessId,
-        actorOf(res),
-        String(req.params.id),
-        req.body ?? {},
-      );
-      return res.json(result);
-    } catch (err: any) {
-      return fail(res, err);
-    }
-  }
-
-  /** Owner only, on an approved order: the goods were physically destroyed on this day. */
-  async confirmScrapDisposal(req: Request, res: Response) {
-    try {
-      const businessId = String(res.locals.businessId || "");
-      const result = await scrapService.confirmPhysicalDisposal(
         businessId,
         actorOf(res),
         String(req.params.id),

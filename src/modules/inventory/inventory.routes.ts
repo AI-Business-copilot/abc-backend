@@ -167,7 +167,6 @@ router.get("/scrap-statistics", requirePermission("inventory.lot.read"), control
 
 // F08: the disposal dossier for the tax file (Nghị định 320/2025/NĐ-CP).
 router.patch("/scrap-orders/:id/dossier", requirePermission("inventory.scrap.create"), controller.recordScrapDossier.bind(controller));
-router.patch("/scrap-orders/:id/confirm-disposal", requirePermission("inventory.scrap.approve"), controller.confirmScrapDisposal.bind(controller));
 router.get("/scrap-orders/:id/dossier-report", requirePermission("inventory.lot.read"), controller.getScrapDossierReport.bind(controller));
 
 // F08: scrap order evidence images. View only; images are created with the scrap order and cannot be changed afterward.

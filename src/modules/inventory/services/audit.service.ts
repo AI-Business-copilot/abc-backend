@@ -676,6 +676,28 @@ async function getSnapshotQty(db: DbClient, businessId: string, variantId: strin
   return balance?.quantityOnHand ?? 0;
 }
 
+/**
+ * Upload the evidence files of one count to storage and return their paths.
+ *
+ * The files go up before any row is written, and the paths come back so the caller can delete
+ * them again when the database write fails.
+ */
+async function uploadCountImages(
+  images: (PreparedAuditImage & { storagePath: string })[],
+): Promise<string[]> {
+  const uploadedPaths: string[] = [];
+  try {
+    for (const image of images) {
+      await uploadObject(image.storagePath, image.buffer, image.mimeType);
+      uploadedPaths.push(image.storagePath);
+    }
+  } catch (error) {
+    await deleteObjects(uploadedPaths);
+    throw error;
+  }
+  return uploadedPaths;
+}
+
 type NormalizedRow = {
   /** Null only for a row the scope generated: the owner assigns the counters later. */
   assignedToUserId: string | null;
@@ -1640,7 +1662,13 @@ class AuditService {
       where.status = { not: "DRAFT" };
     }
 
-    const [audits, total] = await Promise.all([
+    // The counts on the status tabs. They ignore the active filter and only hide what this
+    // viewer may not see (a draft), so every tab shows the same number whoever opens it.
+    const visibleWhere: Prisma.StockAuditWhereInput = viewerIsOwner
+      ? { businessId }
+      : { businessId, status: { not: "DRAFT" } };
+
+    const [audits, total, statusGroups] = await Promise.all([
       prisma.stockAudit.findMany({
         where,
         include: {
@@ -1655,7 +1683,22 @@ class AuditService {
         take: pageSize,
       }),
       prisma.stockAudit.count({ where }),
+      prisma.stockAudit.groupBy({ by: ["status"], where: visibleWhere, _count: { _all: true } }),
     ]);
+
+    const statusCounts: Record<string, number> = {
+      ALL: 0,
+      DRAFT: 0,
+      IN_PROGRESS: 0,
+      PENDING_APPROVAL: 0,
+      DONE: 0,
+      CANCELLED: 0,
+    };
+    for (const group of statusGroups) {
+      const count = group._count._all;
+      statusCounts.ALL += count;
+      if (group.status in statusCounts) statusCounts[group.status] = count;
+    }
 
     return {
       items: audits.map((audit) => ({
@@ -1680,6 +1723,7 @@ class AuditService {
         total,
         totalPages: Math.max(1, Math.ceil(total / pageSize)),
       },
+      statusCounts,
     };
   }
 
@@ -1765,11 +1809,12 @@ class AuditService {
 
     const candidates = await prisma.stockAuditItem.findMany({
       where: { auditId, variantId, lotItemId },
-      select: { id: true, assignedToUserId: true, secondCounterUserId: true },
+      select: { id: true, itemStatus: true, assignedToUserId: true, secondCounterUserId: true },
     });
-    const item =
-      candidates.find((c) => c.assignedToUserId === user.id || c.secondCounterUserId === user.id) ??
-      candidates[0];
+    // Only one of the row's own counters may count it: the row is never picked for someone else.
+    const item = candidates.find(
+      (c) => c.assignedToUserId === user.id || c.secondCounterUserId === user.id,
+    );
 
     if (!item) {
       throw new HttpError(
@@ -1785,6 +1830,12 @@ class AuditService {
       item.assignedToUserId,
       item.secondCounterUserId,
     );
+
+    // A count is only recorded while the row is being counted. Once it was submitted, approved
+    // or applied, the number is a record and may not be rewritten under it.
+    if (item.itemStatus !== "IN_PROGRESS") {
+      throw new HttpError(409, "Chỉ có thể sửa dòng đang IN_PROGRESS.");
+    }
 
     // The count goes into the caller's own slot so the other counter never sees it.
     await prisma.stockAuditItemCount.upsert({
@@ -2094,30 +2145,16 @@ class AuditService {
       throw new HttpError(400, "Bắt buộc có ít nhất một ảnh bằng chứng cho mỗi lần đếm.");
     }
 
-    // Each employee's count lives in their own row, so the other counter never sees it.
-    const count = await prisma.stockAuditItemCount.upsert({
-      where: { itemId_counterUserId: { itemId, counterUserId: user.id } },
-      create: {
-        itemId,
-        counterUserId: user.id,
-        countedQty,
-        countedDamagedQty,
-        discrepancyReason,
-        ...lotData,
-      },
-      update: {
-        countedQty,
-        countedDamagedQty,
-        discrepancyReason,
-        ...lotData,
-        // Editing a submitted count pulls it back so the owner compares the latest numbers.
-        submittedAt: null,
-      },
-    });
-
-    // The photos are stored next to the count they belong to. The files go up first; when the
-    // database write fails the uploaded objects are removed again.
-    await this.saveCountImages(businessId, auditId, count.id, user.id, preparedImages);
+    // Each employee's count lives in their own row, so the other counter never sees it. The
+    // count and its photos are written together: a count never exists without its evidence.
+    const count = await this.writeCountWithImages(
+      businessId,
+      auditId,
+      itemId,
+      user.id,
+      { countedQty, countedDamagedQty, discrepancyReason, ...lotData },
+      preparedImages,
+    );
 
     // The row keeps the agreed figure: the shared number once both counters agree, otherwise the
     // single count while there is only one counter.
@@ -2133,7 +2170,8 @@ class AuditService {
    * pointing at a file that is not there. When the write fails the uploaded objects are deleted
    * again; the cleanup is best effort and never hides the original error.
    */
-  private async saveCountImages(
+  private async saveCountImagesIn(
+    db: DbClient,
     businessId: string,
     auditId: string,
     countId: string,
@@ -2141,25 +2179,13 @@ class AuditService {
     images: PreparedAuditImage[],
   ): Promise<void> {
     if (images.length === 0) return;
-
     const storedImages = images.map((image) => ({
       ...image,
       storagePath: `${businessId}/audits/${auditId}/${countId}/${randomUUID()}.${image.extension}`,
     }));
-
-    const uploadedPaths: string[] = [];
+    const uploadedPaths = await uploadCountImages(storedImages);
     try {
-      for (const image of storedImages) {
-        await uploadObject(image.storagePath, image.buffer, image.mimeType);
-        uploadedPaths.push(image.storagePath);
-      }
-    } catch (error) {
-      await deleteObjects(uploadedPaths);
-      throw error;
-    }
-
-    try {
-      await prisma.stockAuditItemCountImage.createMany({
+      await db.stockAuditItemCountImage.createMany({
         data: storedImages.map((image) => ({
           businessId,
           countId,
@@ -2168,6 +2194,60 @@ class AuditService {
           sizeBytes: image.buffer.length,
           uploadedBy: userId,
         })),
+      });
+    } catch (error) {
+      await deleteObjects(uploadedPaths);
+      throw error;
+    }
+  }
+
+  /**
+   * Save one counter's number and its photos in one transaction.
+   *
+   * The photo files go up first: the transaction only writes rows, so a rollback never leaves a
+   * count without evidence, and a failed commit deletes the files that were already uploaded.
+   */
+  private async writeCountWithImages(
+    businessId: string,
+    auditId: string,
+    itemId: string,
+    userId: string,
+    values: {
+      countedQty: number;
+      countedDamagedQty: number;
+      discrepancyReason: string | null;
+      newLotExpirationDate?: Date | null;
+      newLotManufacturingDate?: Date | null;
+    },
+    images: PreparedAuditImage[],
+  ) {
+    const storedImages = images.map((image) => ({
+      ...image,
+      storagePath: `${businessId}/audits/${auditId}/${itemId}/${randomUUID()}.${image.extension}`,
+    }));
+    const uploadedPaths = await uploadCountImages(storedImages);
+    try {
+      return await prisma.$transaction(async (tx) => {
+        const count = await tx.stockAuditItemCount.upsert({
+          where: { itemId_counterUserId: { itemId, counterUserId: userId } },
+          create: { itemId, counterUserId: userId, ...values },
+          update: {
+            ...values,
+            // Editing a submitted count pulls it back so the owner compares the latest numbers.
+            submittedAt: null,
+          },
+        });
+        await tx.stockAuditItemCountImage.createMany({
+          data: storedImages.map((image) => ({
+            businessId,
+            countId: count.id,
+            storagePath: image.storagePath,
+            mimeType: image.mimeType,
+            sizeBytes: image.buffer.length,
+            uploadedBy: userId,
+          })),
+        });
+        return count;
       });
     } catch (error) {
       await deleteObjects(uploadedPaths);
@@ -2635,6 +2715,7 @@ class AuditService {
         itemStatus: true,
         secondCounterUserId: true,
         counts: {
+          orderBy: { createdAt: "asc" as const },
           select: {
             counterUserId: true,
             countedQty: true,
@@ -2750,6 +2831,7 @@ class AuditService {
         newLotManufacturingDate: true,
         lotItem: { select: { expirationDate: true, manufacturingDate: true } },
         counts: {
+          orderBy: { createdAt: "asc" as const },
           select: {
             counterUserId: true,
             countedQty: true,
@@ -3292,16 +3374,21 @@ class AuditService {
         const valuation = ownedDiff ? await postInventoryCost(tx, { businessId, variantId: item.variantId, quantityChanged: ownedDiff,
           referenceDocType: "STOCK_AUDIT", referenceDocId: audit.id, createdBy: user.id, reason: item.discrepancyReason }) : null;
         if (balance) {
+          // The count reports every broken unit it found, not only the new ones: the share an
+          // earlier count already recorded is replaced, never added twice. F08 lowers the share
+          // when it scraps the units, so what is left is still the count's own contribution.
+          const previousAuditDamaged = Math.min(balance.damagedFromAudit ?? 0, balance.damagedQuantity);
+          const auditDelta = item.countedDamagedQty - previousAuditDamaged;
           await tx.inventoryBalance.update({
             where: { id: balance.id },
             data: {
               quantityOnHand: item.countedQty,
-              // The broken goods found in this count add to the ones already recorded: the
-              // existing damaged units are still in the lot until F08 scraps them, and the
-              // count only reports the ones it found. The audit share is tracked apart, so F08
-              // knows which broken units came from a count.
-              damagedQuantity: { increment: item.countedDamagedQty },
-              damagedFromAudit: { increment: item.countedDamagedQty },
+              ...(auditDelta > 0
+                ? { damagedQuantity: { increment: auditDelta } }
+                : auditDelta < 0
+                  ? { damagedQuantity: { decrement: -auditDelta } }
+                  : {}),
+              damagedFromAudit: item.countedDamagedQty,
               updatedAt: new Date(),
             },
           });
