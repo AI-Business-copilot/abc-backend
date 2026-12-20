@@ -5,7 +5,7 @@ import { adjustmentsOf } from "./forecast-factors";
 import { factorsAsOf, type FactorEvidence } from "./forecast-factors.service";
 
 /** Past weeks the service scores each forecast on (its `backtest_windows`), each ending a week before the next. */
-export const BACKTEST_WINDOWS = 4;
+export const BACKTEST_WINDOWS = 6;
 const WEEK_DAYS = 7;
 
 /** The corrections a product would have been sent with on a past day; the service applies them to that week's forecast. */

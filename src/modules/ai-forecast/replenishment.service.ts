@@ -364,6 +364,8 @@ export class ReplenishmentService {
     return {
       asOf, status: forecast.status, forecast: forecast.result, history, closedRanges,
       stale: !availability.ready || forecast.runId !== availability.runId,
+      // The analysis this forecast was written by, so the technical facts name the same run the rest of the tab reads.
+      run: { id: forecast.runId, madeAt: forecast.updatedAt.toISOString() },
     };
   }
 

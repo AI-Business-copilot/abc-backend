@@ -494,4 +494,8 @@ test("each past week is sent with the corrections of its own time, never learned
   assert.ok(result.every((entry) => entry.calibration_scale > 1 && entry.adjustments === undefined));
   assert.ok(result[0].calibration_scale > result[1].calibration_scale); // more agreeing weeks, closer to 1.5
   assert.deepEqual(pastCorrections("2026-03-01", evidence, windows, ["v", "w"]).get("w"), []);
+  // Six past weeks are sent for, the six the service scores: a week known long before every cut corrects all six.
+  const early = new Map([["v", ["2026-01-03", "2025-12-27", "2025-12-20"].map((asOf) => ({ asOf, actual: 150, predicted: 100, rawPredicted: 100 }))]]);
+  assert.deepEqual(pastCorrections("2026-03-01", evidence, early, ["v"]).get("v").map((entry) => entry.as_of),
+    ["2026-02-22", "2026-02-15", "2026-02-08", "2026-02-01", "2026-01-25", "2026-01-18"]);
 });
