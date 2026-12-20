@@ -1661,7 +1661,13 @@ class AuditService {
       where.status = { not: "DRAFT" };
     }
 
-    const [audits, total] = await Promise.all([
+    // The counts on the status tabs. They ignore the active filter and only hide what this
+    // viewer may not see (a draft), so every tab shows the same number whoever opens it.
+    const visibleWhere: Prisma.StockAuditWhereInput = viewerIsOwner
+      ? { businessId }
+      : { businessId, status: { not: "DRAFT" } };
+
+    const [audits, total, statusGroups] = await Promise.all([
       prisma.stockAudit.findMany({
         where,
         include: {
@@ -1676,7 +1682,22 @@ class AuditService {
         take: pageSize,
       }),
       prisma.stockAudit.count({ where }),
+      prisma.stockAudit.groupBy({ by: ["status"], where: visibleWhere, _count: { _all: true } }),
     ]);
+
+    const statusCounts: Record<string, number> = {
+      ALL: 0,
+      DRAFT: 0,
+      IN_PROGRESS: 0,
+      PENDING_APPROVAL: 0,
+      DONE: 0,
+      CANCELLED: 0,
+    };
+    for (const group of statusGroups) {
+      const count = group._count._all;
+      statusCounts.ALL += count;
+      if (group.status in statusCounts) statusCounts[group.status] = count;
+    }
 
     return {
       items: audits.map((audit) => ({
@@ -1701,6 +1722,7 @@ class AuditService {
         total,
         totalPages: Math.max(1, Math.ceil(total / pageSize)),
       },
+      statusCounts,
     };
   }
 
