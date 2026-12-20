@@ -1,3 +1,4 @@
+import { lockCostVariants, postInventoryCost } from "../inventory/inventory-cost";
 import { Prisma } from "@prisma/client";
 import { randomInt, timingSafeEqual } from "node:crypto";
 import { assertPayosAmount, assertPayosRecipient, assertPayosUnpaid, payosClient, payosConfigured } from "./payos.client";
@@ -222,6 +223,7 @@ export class SalesService {
     const order = await prisma.order.findFirst({ where: { businessId, payosConnectionId: connectionId, payosOrderCode: String(data.orderCode) }, include: { cashier: { select: { authUserId: true } } } });
     // PayOS sends a signed test notification when registering a webhook.
     if (!order || order.status === "COMPLETED") return { received: true };
+    if (!order.cashier.authUserId) throw new HttpError(409, "Tài khoản tạo đơn đã bị xóa. Vui lòng đối soát khoản thanh toán tại cửa hàng.");
     await this.checkAutomaticTransfer(businessId, order.cashier.authUserId, order.id);
     return { received: true };
   }
@@ -737,6 +739,7 @@ export class SalesService {
       }));
       // The stock is allocated before the price is worked out, because a lot promotion discounts only the units that come from its lot.
       const sortedLines = [...order.orderItems].sort((a, b) => a.variantId.localeCompare(b.variantId));
+      await lockCostVariants(tx, businessId, sortedLines.map(line => line.variantId));
       const stock = new Map<string, Awaited<ReturnType<typeof allocateStock>>>();
       for (const line of sortedLines) stock.set(line.variantId, await allocateStock(tx, businessId, line.variantId, line.quantity));
       const pricing = await promotionsService.priceCart(tx, businessId, cart, new Map([...stock].map(([variantId, { allocations }]) => [variantId, lotSegments(allocations)])));
@@ -750,14 +753,16 @@ export class SalesService {
         const { variant, allocations } = stock.get(line.variantId)!;
         const discounts = pricing.segmentsByVariant.get(line.variantId) ?? [];
         for (const [allocationIndex, { balance, quantity }] of allocations.entries()) {
-          const cost = variant.costPrice.mul(quantity);
+          const valuation = await postInventoryCost(tx, { businessId, variantId: variant.id, quantityChanged: -quantity,
+            referenceDocType: "ORDER", referenceDocId: id, createdBy: userId });
+          const cost = valuation.valueChanged.negated();
           cogs = cogs.plus(cost);
           money(cogs.toFixed(2), "totalCogsAmount");
           const balanceAfter = balance.quantityOnHand - quantity;
           const part = discounts[allocationIndex];
           await tx.inventoryBalance.update({ where: { id: balance.id }, data: { quantityOnHand: balanceAfter, updatedAt: new Date(), outOfStockSince: balanceAfter === 0 ? new Date() : null } });
-          await tx.orderItem.create({ data: { orderId: id, variantId: variant.id, lotItemId: balance.lotItemId, quantity, unitPrice: line.unitPrice, unitCost: variant.costPrice, discountAmount: part?.amount ?? zero(), subtotal: line.unitPrice.mul(quantity), ...(part?.lotPromotionId ? { promotionId: part.lotPromotionId } : {}) } });
-          await tx.inventoryLedger.create({ data: { businessId, variantId: variant.id, lotItemId: balance.lotItemId, transactionType: "POS_SALE", quantityChanged: -quantity, balanceAfter, unitCost: variant.costPrice, totalCostValue: cost.negated(), referenceDocType: "ORDER", referenceDocId: id, createdBy: userId } });
+          await tx.orderItem.create({ data: { orderId: id, variantId: variant.id, lotItemId: balance.lotItemId, quantity, unitPrice: line.unitPrice, unitCost: valuation.unitCost, discountAmount: part?.amount ?? zero(), subtotal: line.unitPrice.mul(quantity), ...(part?.lotPromotionId ? { promotionId: part.lotPromotionId } : {}) } });
+          await tx.inventoryLedger.create({ data: { businessId, variantId: variant.id, lotItemId: balance.lotItemId, transactionType: "POS_SALE", quantityChanged: -quantity, balanceAfter, unitCost: valuation.unitCost, totalCostValue: cost.negated(), referenceDocType: "ORDER", referenceDocId: id, createdBy: userId } });
         }
       }
       // Only what the order-level promotion actually gave counts as a use of it; a lot promotion that replaced it on every part leaves it unused.
@@ -797,6 +802,7 @@ export class SalesService {
     const id = uuid(value, "orderId");
     return atomic(async tx => {
       const userId = await actor(tx, authUserId);
+      await tx.$queryRaw`SELECT id FROM orders WHERE id = ${id}::uuid AND business_id = ${businessId}::uuid FOR UPDATE`;
       const order = await tx.order.findFirst({ where: { id, businessId }, include });
       if (!order) throw new HttpError(404, "Order not found.");
       if (order.status === "DRAFT") {
@@ -815,9 +821,11 @@ export class SalesService {
       if (await tx.customerReturn.count({ where: { businessId, originalOrderId: id, status: { not: "CANCELLED" } } })) {
         throw new HttpError(409, "Don da co phieu tra hang. Hay xu ly tra hang truoc khi huy don.");
       }
-      // Tra lai ton kho: so luong quay ve ke, gia von (AVCO) giu nguyen vi ban
-      // khong lam thay doi gia von binh quan.
+      // Restore the original cost snapshot; a later receipt may have changed current AVCO.
+      await lockCostVariants(tx, businessId, order.orderItems.map(item => item.variantId));
       for (const item of order.orderItems) {
+        const valuation = await postInventoryCost(tx, { businessId, variantId: item.variantId, quantityChanged: item.quantity,
+          valueChanged: item.unitCost.mul(item.quantity), referenceDocType: "ORDER_CANCEL", referenceDocId: id, createdBy: userId });
         const balance = await tx.inventoryBalance.findFirst({
           where: { businessId, variantId: item.variantId, lotItemId: item.lotItemId },
         });
@@ -845,7 +853,7 @@ export class SalesService {
             quantityChanged: item.quantity,
             balanceAfter: quantityOnHand,
             unitCost: item.unitCost,
-            totalCostValue: item.unitCost.mul(item.quantity),
+            totalCostValue: valuation.valueChanged,
             referenceDocType: "ORDER_CANCEL",
             referenceDocId: id,
             createdBy: userId,

@@ -6,7 +6,7 @@ import { withoutFinanceMetrics } from "../../shared/finance/finance-access";
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import { businessDataService } from "../business-data/business-data.service";
 import { attachForecasts } from "../ai-forecast/forecast-client";
-import { correctionsOf, loadAccuracyWindows, measureAccuracy, type AccuracyWindow, type ForecastAccuracy } from "../ai-forecast/forecast-accuracy";
+import { correctionsOf, loadAccuracyWindows, measureAccuracy, levelWindows, type AccuracyWindow, type ForecastAccuracy } from "../ai-forecast/forecast-accuracy";
 import { loadPromotionContext } from "../ai-forecast/forecast-context";
 import type { ForecastFactors } from "../ai-forecast/forecast-factors";
 import { factorsOf, loadFactorEvidence } from "../ai-forecast/forecast-factors.service";
@@ -402,29 +402,32 @@ export class AiInsightsService {
       let factors: ForecastFactors | null = null;
       try {
         const promotions = await loadPromotionContext(businessId, asOf);
-        // What the past nightly forecasts of each product said about its level moves the next forecast; a failure here only skips that.
+        // The comparable past weeks of each product measure how accurate the forecasts were; a failure here only skips that.
         let windows = new Map<string, AccuracyWindow[]>();
         try {
           windows = await loadAccuracyWindows(businessId, snapshot.variants.map((variant) => variant.variantId), today);
         } catch (error) {
           console.error(`Forecast accuracy unavailable for business ${businessId}.`, error);
         }
-        const corrections = correctionsOf(windows);
-        // The weekday, promotion and event factors past forecasts of this shop vouch for go with the next forecast;
-        // a failure here only leaves them out.
+        // The weekday, promotion and event factors past forecasts of this shop vouch for go with the next forecast, and the
+        // ordinary days of the same forecasts give each product's level (`levelWindows`); a failure here only leaves the factors
+        // out and reads the level from whole weeks.
         // The same evidence, cut at each past week the service scores, gives the corrections of that time, so the forecast
         // as served is scored on weeks its corrections never saw.
         const ids = snapshot.variants.map((variant) => variant.variantId);
         let backtestCorrections: Map<string, PastCorrection[]> | undefined;
+        let corrections = correctionsOf(windows);
         try {
           const evidence = await loadFactorEvidence(businessId, snapshot.variants, today, settings.forecast.closedRanges);
           factors = factorsOf(evidence);
-          backtestCorrections = pastCorrections(snapshot.asOf, evidence, windows, ids);
+          const level = levelWindows(evidence.days, windows);
+          corrections = correctionsOf(level);
+          backtestCorrections = pastCorrections(snapshot.asOf, evidence, level, ids);
         } catch (error) {
           console.error(`Forecast factors unavailable for business ${businessId}.`, error);
         }
         const adjustments = adjustmentsOf(factors, ids);
-        snapshot = await attachForecasts(snapshot, settings, { promotions, corrections, adjustments, backtestCorrections });
+        snapshot = await attachForecasts(snapshot, settings, { promotions, corrections, adjustments, backtestCorrections, intervals: factors?.intervals });
         accuracy = measureAccuracy(windows, corrections, today, await this.previousAccuracy(businessId));
       } catch (error) {
         if (!(error instanceof HttpError) || (error.statusCode !== 502 && error.statusCode !== 503)) throw error;

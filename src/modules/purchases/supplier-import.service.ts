@@ -2,7 +2,9 @@ import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { HttpError } from "../../shared/http/http-error";
 import { uuid } from "./purchases.query";
-import { atomic } from "./purchases-transaction";
+import { actor, atomic } from "./purchases-transaction";
+import { lockCostVariants } from "../inventory/inventory-cost";
+import { sellingPricePolicies, proposeSellingPrice, recordSellingPrice } from "../products/selling-price.service";
 import { parseSupplierFile } from "./supplier-import.parser";
 import { updateImportedSellingPrices, upsertImportedCatalog } from "./supplier-import-catalog";
 import { supplierPricing } from "./supplier-pricing";
@@ -17,7 +19,7 @@ async function plan(tx: Prisma.TransactionClient, businessId: string, supplierId
   const variants = await tx.productVariant.findMany({
     where: { businessId, sku: { in: parsed.items.map(item => item.sku) } },
     select: {
-      id: true, sku: true, isActive: true, basePrice: true,
+      id: true, sku: true, isActive: true, basePrice: true, updatedAt: true,
       template: { select: { name: true, isActive: true, unitOfMeasure: true } },
       supplierProducts: { where: { businessId, supplierId }, select: { supplyPrice: true, updatedAt: true, purchaseUnit: true, unitsPerPurchase: true, purchasePrice: true } },
     },
@@ -28,6 +30,7 @@ async function plan(tx: Prisma.TransactionClient, businessId: string, supplierId
   const variantsBySku = new Map(variants.map(variant => [variant.sku, variant]));
   const templatesByName = new Map(templates.map(template => [template.name, template]));
   const newUnits = new Map<string, string>();
+  const pricePolicies = await sellingPricePolicies(tx, businessId, variants.map(variant => variant.id));
   const items = parsed.items.map(line => {
     const existing = variantsBySku.get(line.sku);
     const catalog = existing?.supplierProducts[0];
@@ -59,7 +62,24 @@ async function plan(tx: Prisma.TransactionClient, businessId: string, supplierId
     } catch (error) { pricingError = error instanceof Error ? error.message : "Quy cách mua không hợp lệ."; }
     const error = line.error || pricingError || (unitConflict ? `Đơn vị tồn kho của SKU hiện có là ${baseUnit}. Hãy khai báo quy cách theo đơn vị này.` : undefined) || (existing && (!existing.isActive || !existing.template?.isActive) ? "SKU đã ngừng kinh doanh hoặc thiếu hồ sơ sản phẩm." : undefined)
       || (conflict ? "Tên sản phẩm đã có thiết lập khác. Hãy dùng SKU hiện có hoặc tên khác." : undefined);
-    return { ...line, suggestedRetailPrice: line.suggestedRetailPrice || null,
+    const pricePolicy = existing ? pricePolicies.get(existing.id) : undefined;
+    // A quote is not a receipt: calculate only a fresh supplier-recommended price here, never a receipt-cost fallback.
+    const sellingPriceProposal = existing && pricePolicy && line.suggestedRetailPrice != null
+      ? proposeSellingPrice(existing, pricePolicy, pricing?.supplyPrice ?? "0", 0, supplierId, line.suggestedRetailPrice) : null;
+    const acceptsRecommendation = !pricePolicy || (pricePolicy.config.mode === "SUPPLIER" && pricePolicy.config.supplierId === supplierId);
+    const supplierProposal = sellingPriceProposal && acceptsRecommendation ? sellingPriceProposal : null;
+    const plannedSellingPrice = pricePolicy
+      ? supplierProposal?.action === "AUTO" ? supplierProposal.price : existing!.basePrice.toFixed(2)
+      : line.suggestedRetailPrice ?? existing?.basePrice.toFixed(2) ?? "0";
+    const pricingNotice = pricePolicy
+      ? !acceptsRecommendation ? "Giữ giá theo chính sách của chủ; không áp giá NCC này."
+        : !supplierProposal ? "Không có giá đề xuất mới; giữ giá. Công thức chỉ chạy khi nhận hàng."
+        : supplierProposal.action === "AUTO" ? "Áp dụng giá NCC theo chính sách tự động."
+        : "Lưu đề xuất chờ chủ xác nhận tại Chính sách giá bán; giữ giá hiện tại."
+      : line.suggestedRetailPrice != null ? "Áp dụng giá NCC đề xuất theo thiết lập hiện tại." : "Giữ giá bán hiện tại.";
+    return { ...line, suggestedRetailPrice: line.suggestedRetailPrice || null, plannedSellingPrice, pricingNotice,
+      sellingPriceProposal: supplierProposal, sellingPricePolicyVersion: pricePolicy?.version ?? 0,
+      sellingPricePolicy: pricePolicy?.config ?? null, variantUpdatedAt: existing?.updatedAt ?? null,
       currentSellingPrice: existing?.basePrice?.toFixed(2) ?? null,
       unit: baseUnit, error, basePrice: pricing?.supplyPrice.toFixed(2) ?? null,
       purchaseUnit: pricing?.purchaseUnit ?? null, unitsPerPurchase: pricing?.unitsPerPurchase ?? null, purchasePrice: pricing?.purchasePrice?.toFixed(2) ?? null,
@@ -82,11 +102,13 @@ export async function previewSupplierImport(businessId: string, id: string, file
   return atomic(async tx => (await plan(tx, businessId, supplierId, parsed)).preview);
 }
 
-export async function confirmSupplierImport(businessId: string, id: string, file: File, mapping: unknown, expectedDigest: unknown, priceBasis?: unknown) {
+export async function confirmSupplierImport(businessId: string, id: string, file: File, mapping: unknown, expectedDigest: unknown, priceBasis?: unknown, authUserId?: string) {
   const supplierId = uuid(id, "supplierId");
   if (typeof expectedDigest !== "string" || !/^[a-f0-9]{64}$/.test(expectedDigest)) throw new HttpError(400, "Hãy xem trước file trước khi nhập.");
   const parsed = await parseSupplierFile(file, mapping, priceBasis);
   return atomic(async tx => {
+    const existing = await tx.productVariant.findMany({ where: { businessId, sku: { in: parsed.items.map(item => item.sku) } }, select: { id: true } });
+    await lockCostVariants(tx, businessId, existing.map(item => item.id));
     const { preview, templatesByName } = await plan(tx, businessId, supplierId, parsed);
     if (preview.digest !== expectedDigest) throw new HttpError(409, "Dữ liệu đã thay đổi. Vui lòng xem trước lại.");
     if (!preview.valid) throw new HttpError(400, "Vui lòng sửa toàn bộ lỗi trong file trước khi nhập.");
@@ -120,11 +142,21 @@ export async function confirmSupplierImport(businessId: string, id: string, file
       return { variantId, supplierSku: line.supplierSku, name: line.name, price: line.basePrice!,
         purchaseUnit: line.purchaseUnit, unitsPerPurchase: line.unitsPerPurchase, purchasePrice: line.purchasePrice };
     }));
-    const sellingPrices = preview.items.flatMap(line => line.variantId && line.suggestedRetailPrice != null
+    const sellingPrices = preview.items.flatMap(line => line.variantId && !line.sellingPricePolicy && line.suggestedRetailPrice != null
       ? [{ variantId: line.variantId, price: line.suggestedRetailPrice }] : []);
     const updatedSellingPrices = await updateImportedSellingPrices(tx, businessId, sellingPrices);
     if (updatedSellingPrices !== sellingPrices.length) throw new HttpError(409, "Danh mục đã thay đổi. Vui lòng xem trước lại.");
+    let sellingPricesApplied = updatedSellingPrices + newLines.filter(line => line.suggestedRetailPrice != null).length;
+    let sellingPricesPending = 0;
+    const createdBy = authUserId ? await actor(tx, authUserId) : null;
+    for (const line of preview.items) {
+      if (!line.sellingPriceProposal) continue;
+      const result = await recordSellingPrice(tx, businessId, line.sellingPriceProposal, "SUPPLIER_IMPORT", `${supplierId}:${preview.digest}`, createdBy);
+      if (result.applied) sellingPricesApplied++;
+      if (result.pending) sellingPricesPending++;
+    }
     return {
+      sellingPricesApplied, sellingPricesPending,
       created: newLines.length,
       linked: preview.items.filter(line => line.action === "link").length,
       updated: preview.items.filter(line => line.action === "update").length,

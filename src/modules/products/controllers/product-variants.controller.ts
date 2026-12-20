@@ -1,7 +1,6 @@
 import { Request, Response } from "express";
 import { prisma } from "../../../shared/infrastructure/database/prisma.client";
 import { BadRequestException, NotFoundException } from "../../../shared/exceptions/http-exceptions";
-import { canReadFinance } from "../../../shared/finance/finance-access";
 import { VariantGeneratorService } from "../services/variant-generator.service";
 
 const service = new VariantGeneratorService();
@@ -17,20 +16,10 @@ const money = (value: unknown) => {
   return Math.round(amount * 100) / 100;
 };
 
-/**
- * F10: bo gia von mac dinh khi nguoi goi khong co `finance.read`, de nhan vien
- * khong tu dat duoc gia von chi co quyen quan ly danh muc.
- */
-const stripCostPrice = (
-  defaults: unknown,
-  finance: boolean,
-): { basePrice?: number | string; costPrice?: number | string; isActive?: boolean } => {
-  if (finance || !defaults || typeof defaults !== "object") {
-    return (defaults ?? {}) as { basePrice?: number | string; costPrice?: number | string; isActive?: boolean };
+const rejectCostPrice = (value: unknown) => {
+  if (value && typeof value === "object" && Object.prototype.hasOwnProperty.call(value, "costPrice")) {
+    throw new BadRequestException("Giá vốn do hệ thống tính từ chứng từ kho. Hãy nhập đơn giá tại phiếu tồn đầu hoặc phiếu nhận hàng.");
   }
-  const copy: Record<string, unknown> = { ...(defaults as Record<string, unknown>) };
-  delete copy.costPrice;
-  return copy as { basePrice?: number | string; costPrice?: number | string; isActive?: boolean };
 };
 
 export class ProductVariantsController {
@@ -43,18 +32,18 @@ export class ProductVariantsController {
         return res.status(401).json({ message: "Bạn cần đăng nhập để tạo biến thể" });
       }
 
+      rejectCostPrice(body.defaults);
       const result = await service.generate({
         businessId,
         templateId,
         attributes: body.attributes,
-        // F10: chi Owner (co `finance.read`) moi duoc dat gia von mac dinh.
-        defaults: stripCostPrice(body.defaults, canReadFinance(res.locals)),
+        defaults: body.defaults,
         barcodeType: body.barcodeType,
       });
 
       return res.status(201).json({
         message: "Sinh biến thể thành công",
-        costPriceApplied: canReadFinance(res.locals),
+        costPriceApplied: false,
         ...result,
       });
     } catch (err: any) {
@@ -74,19 +63,18 @@ export class ProductVariantsController {
         select: { id: true },
       });
       const owned = new Set(variants.map((variant) => variant.id));
-      // F10: chi Owner (co `finance.read`) moi duoc dat gia von. Nguoi khong co
-      // quyen do se bi bo qua gia von client gui len, giu nguyen gia von cu trong DB.
-      const finance = canReadFinance(res.locals);
 
       const updates = rows.map((row: any, index: number) => {
         const id = String(row.id || "");
         if (!owned.has(id)) {
           throw new NotFoundException(`Biến thể dòng ${index + 1} không thuộc mẫu sản phẩm này`);
         }
-        const costPrice = money(row.costPrice);
+        rejectCostPrice(row);
         const basePrice = money(row.basePrice);
+        const expectedBasePrice = row.expectedBasePrice === undefined ? undefined : money(row.expectedBasePrice);
+        if (expectedBasePrice === null) throw new BadRequestException(`Giá bán ban đầu của dòng ${index + 1} không hợp lệ`);
         const safetyStockQty = Math.max(0, Math.trunc(Number(row.safetyStockQty) || 0));
-        if (basePrice === null || (finance && costPrice === null)) {
+        if (basePrice === null) {
           throw new BadRequestException(`Giá của dòng ${index + 1} không hợp lệ`);
         }
         const patch: Record<string, any> = {
@@ -94,9 +82,6 @@ export class ProductVariantsController {
           safetyStockQty,
           updatedAt: new Date(),
         };
-        if (finance && costPrice !== null) {
-          patch.costPrice = costPrice;
-        }
         if (row.isActive !== undefined) {
           patch.isActive = Boolean(row.isActive);
         }
@@ -107,14 +92,15 @@ export class ProductVariantsController {
           patch.barcode = typeof row.barcode === "string" && row.barcode.trim() ? row.barcode.trim() : null;
         }
         return prisma.productVariant.update({
-          where: { id },
+          where: { id, ...(expectedBasePrice === undefined ? {} : { basePrice: expectedBasePrice }) },
           data: patch,
         });
       });
 
       const result = await prisma.$transaction(updates);
-      return res.json({ updated: result.length, costPriceApplied: finance });
+      return res.json({ updated: result.length, costPriceApplied: false });
     } catch (err: any) {
+      if (err?.code === "P2025") return res.status(409).json({ message: "Giá bán đã thay đổi từ khi mở sản phẩm. Đóng và mở lại để tránh ghi đè giá mới." });
       if (err?.code === "P2002" || String(err?.message).includes("uq_variant_tenant_sku")) {
         return res.status(400).json({ message: "Mã SKU đã tồn tại trong hệ thống. Vui lòng chọn mã khác." });
       }

@@ -118,6 +118,7 @@ router.get("/users", requireSupabaseIdentity, async (req, res) => {
     throw new HttpError(400, "status must be ACTIVE or SUSPENDED.");
   }
   const where = {
+    deletedAt: null,
     ...(status ? { status } : {}),
     ...(search ? {
       OR: [
@@ -177,6 +178,7 @@ router.patch("/users/:userId/status", requireSupabaseIdentity, async (req, res) 
       include: { platformRoles: { include: { role: true } } },
     });
     if (!target) throw new HttpError(404, "User not found.");
+    if (target.deletedAt) throw new HttpError(409, "Không thể khôi phục tài khoản đã yêu cầu xóa vĩnh viễn.");
     if (target.status === status) return target;
     if (status === "SUSPENDED" && isConfiguredSystemAdminEmail(target.email)) {
       throw new HttpError(409, "The configured bootstrap administrator account cannot be suspended.");
@@ -221,6 +223,7 @@ router.patch("/users/:userId/system-admin", requireSupabaseIdentity, async (req,
       include: { platformRoles: { include: { role: true } } },
     });
     if (!target) throw new HttpError(404, "User not found.");
+    if (target.deletedAt) throw new HttpError(409, "Không thể cấp quyền cho tài khoản đã yêu cầu xóa vĩnh viễn.");
     if (!enabled && isConfiguredSystemAdminEmail(target.email)) {
       throw new HttpError(409, "The configured bootstrap administrator role cannot be revoked.");
     }

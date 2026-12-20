@@ -18,12 +18,15 @@ test("fo3 documents exactly the implemented purchases routes and resolves schema
     .map(([, method, path]) => `${method} /purchases${path.replace(/:itemId/g, "{itemId}").replace(/:id/g, "{id}").replace(/:variantId/g, "{variantId}")}`).sort();
   const documented = Object.entries(spec.paths).filter(([path]) => path.startsWith("/purchases/"))
     .flatMap(([path, methods]) => Object.keys(methods).map((method) => `${method} ${path}`)).sort();
-  assert.equal(documented.length, 32);
+  assert.equal(documented.length, 37);
   assert.deepEqual(documented, implemented);
   for (const [, name] of JSON.stringify(spec).matchAll(/"\$ref":"#\/components\/schemas\/([^"]+)"/g)) {
     assert.ok(spec.components.schemas[name], `Missing schema ${name}`);
   }
   assert.equal(spec.info.title, "fo3");
+  assert.ok(!spec.components.schemas.PaymentInput.required.includes("recipient"));
+  assert.ok(!spec.components.schemas.ReceiptInput.properties.initialPayment.required.includes("recipient"));
+  assert.ok(!spec.components.schemas.ReceiptInput.properties.initialPayment.required.includes("paymentReference"));
   assert.deepEqual(spec.security, [{ bearerAuth: [] }]);
   const importSchema = spec.paths["/purchases/suppliers/{id}/products/import/confirm"].post.requestBody.content["multipart/form-data"].schema;
   assert.deepEqual(importSchema.required, ["file", "mapping", "digest"]);

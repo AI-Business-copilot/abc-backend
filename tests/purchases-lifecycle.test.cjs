@@ -9,6 +9,9 @@ const variantId = "33333333-3333-4333-8333-333333333333";
 let order, supplier, receiptCount, receiptSum, returnSum, owner;
 const calls = [];
 const tx = {
+  $queryRaw: async () => [{ id }],
+  supplierCreditTransfer: { findMany: async () => [] },
+  supplierDebtAudit: { create: async ({ data }) => calls.push(["audit", data]), findMany: async () => [] },
   businessMembership: { findFirst: async ({ where }) => { calls.push(["approvalMembership", where]); return owner ? { id } : null; } },
   user: { findUnique: async () => ({ id, status: "ACTIVE" }) },
   supplier: {
@@ -31,12 +34,13 @@ const tx = {
   },
   purchaseReceipt: {
     count: async () => receiptCount,
+    findMany: async ({ where }) => { calls.push(["receipts", where]); return [{ id, status: "RECEIVED", po: null, ...receiptSum }]; },
     aggregate: async ({ where }) => { calls.push(["receipts", where]); return { _sum: receiptSum }; },
   },
-  vendorReturn: { aggregate: async ({ where }) => { calls.push(["returns", where]); return { _sum: { totalReturnValue: returnSum } }; } },
+  vendorReturn: { count: async () => 0, findMany: async ({ where }) => { calls.push(["returns", where]); return where.receiptId === null ? [] : [{ receiptId: id, totalReturnValue: returnSum }]; }, aggregate: async ({ where }) => { calls.push(["returns", where]); return { _sum: { totalReturnValue: returnSum } }; } },
 };
 const databasePath = require.resolve("../src/shared/infrastructure/database/prisma.client.ts");
-require.cache[databasePath] = { id: databasePath, filename: databasePath, loaded: true, exports: { prisma: { $transaction: (work) => work(tx) } } };
+require.cache[databasePath] = { id: databasePath, filename: databasePath, loaded: true, exports: { prisma: { $queryRaw: async () => ["supplier_payments", "supplier_credit_transfers", "supplier_debt_audits"].map(table_name => ({ table_name })), $transaction: (work) => work(tx) } } };
 const { PurchasesLifecycleService } = require("../src/modules/purchases/purchases-lifecycle.service.ts");
 const { assertUsableLot } = require("../src/modules/purchases/purchases-write.service.ts");
 const service = new PurchasesLifecycleService();
@@ -138,8 +142,8 @@ test("debt preview includes received receipts and completed return credits witho
 
 test("debt apply requires explicit intent and rejects stale preview", async () => {
   await assert.rejects(service.reconcileDebt(businessId, "auth", id, {}), (err) => err.statusCode === 400);
-  await assert.rejects(service.reconcileDebt(businessId, "auth", id, { apply: true, expectedDebtAmount: "80" }), (err) => err.statusCode === 409);
-  const result = await service.reconcileDebt(businessId, "auth", id, { apply: true, expectedDebtAmount: "90" });
+  await assert.rejects(service.reconcileDebt(businessId, "auth", id, { apply: true, expectedDebtAmount: "80.00", expectedCalculatedDebtAmount: "60.00", reason: "Test reconciliation" }), (err) => err.statusCode === 409);
+  const result = await service.reconcileDebt(businessId, "auth", id, { apply: true, expectedDebtAmount: "90.00", expectedCalculatedDebtAmount: "60.00", reason: "Test reconciliation" });
   assert.equal(result.applied, true); assert.equal(supplier.debtAmount.toFixed(2), "60.00");
 });
 
@@ -209,7 +213,7 @@ test("staff can withdraw a draft but cannot cancel approved purchases or close s
   assert.equal((await service.finishOrder(businessId, "auth", id, "cancel", { reason: "Draft no longer needed" })).status, "CANCELLED");
   order.status = "ORDERED";
   await assert.rejects(service.finishOrder(businessId, "auth", id, "cancel", { reason: "Changed mind" }), err => err.statusCode === 403);
-  await assert.rejects(service.reconcileDebt(businessId, "auth", id, { apply: true, expectedDebtAmount: "90" }), err => err.statusCode === 403);
+  await assert.rejects(service.reconcileDebt(businessId, "auth", id, { apply: true, expectedDebtAmount: "90.00", expectedCalculatedDebtAmount: "60.00", reason: "Test reconciliation" }), err => err.statusCode === 403);
 });
 
 test("approval requires a structured policy, rejects invalid limits, and snapshots an owner override", async () => {

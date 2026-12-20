@@ -1,3 +1,4 @@
+import { lockCostVariants, postInventoryCost } from "../inventory-cost";
 import { Prisma, StockTransactionType } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 
@@ -3309,6 +3310,7 @@ class AuditService {
 
       // Get all affected variants for unlocking
       const affectedVariantIds = audit.stockAuditItems.map((item) => item.variantId);
+      await lockCostVariants(tx, businessId, affectedVariantIds);
 
       // Apply each audit item
       const ledgerEntries = [];
@@ -3367,6 +3369,10 @@ class AuditService {
           },
         });
 
+        if ((balance?.quantityOnHand ?? 0) !== item.snapshotQty) throw new HttpError(409, "Tồn kho đã khác số dư lúc mở kiểm kê. Cần đối chiếu trước khi áp dụng.");
+        const ownedDiff = item.countedQty + (item.countedDamagedQty ?? 0) - (balance?.quantityOnHand ?? 0) - (balance?.damagedQuantity ?? 0);
+        const valuation = ownedDiff ? await postInventoryCost(tx, { businessId, variantId: item.variantId, quantityChanged: ownedDiff,
+          referenceDocType: "STOCK_AUDIT", referenceDocId: audit.id, createdBy: user.id, reason: item.discrepancyReason }) : null;
         if (balance) {
           // The count reports every broken unit it found, not only the new ones: the share an
           // earlier count already recorded is replaced, never added twice. F08 lowers the share
@@ -3401,13 +3407,13 @@ class AuditService {
 
         // Step 3: Create ledger entry if diff != 0
         const diffQty = item.countedQty - item.snapshotQty;
-        if (diffQty !== 0) {
+        if (diffQty !== 0 || ownedDiff !== 0) {
           // The enum only has STOCK_ADJUSTMENT_IN / STOCK_ADJUSTMENT_OUT
           const transactionType =
-            diffQty > 0
+            (ownedDiff || diffQty) > 0
               ? StockTransactionType.STOCK_ADJUSTMENT_IN
               : StockTransactionType.STOCK_ADJUSTMENT_OUT;
-          const costPrice = item.variant.costPrice;
+          const costPrice = valuation?.unitCost ?? item.variant.costPrice;
 
           const totalBalance = await tx.inventoryBalance.aggregate({
             where: { businessId, variantId: item.variantId },
@@ -3422,7 +3428,7 @@ class AuditService {
             quantityChanged: diffQty,
             balanceAfter: totalBalance._sum.quantityOnHand ?? item.countedQty,
             unitCost: costPrice,
-            totalCostValue: new Prisma.Decimal(num(costPrice) * Math.abs(diffQty)),
+            totalCostValue: valuation?.valueChanged ?? new Prisma.Decimal(0),
             referenceDocType: "STOCK_AUDIT",
             referenceDocId: audit.id,
             createdBy: user.id,

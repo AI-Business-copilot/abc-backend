@@ -139,11 +139,11 @@ async function resolveAssignablePermissions(permissionCodes: string[]) {
 async function sendSupabaseInvitation(
   email: string,
   invitationId: string,
-  token: string,
   config: InvitationAuthConfig,
 ): Promise<void> {
+  // Keep the redirect identical to the configured Auth allowlist entry.
+  // Acceptance can resolve a unique invitation using the verified email.
   const redirect = new URL(config.redirectUrl);
-  redirect.searchParams.set("invitation_token", token);
 
   let response: globalThis.Response;
   try {
@@ -697,7 +697,7 @@ router.post("/invitations", requireSupabaseIdentity, async (req, res) => {
   }, { isolationLevel: "Serializable" });
 
   try {
-    await sendSupabaseInvitation(email, invitation.id, token, invitationAuthConfig);
+    await sendSupabaseInvitation(email, invitation.id, invitationAuthConfig);
   } catch (error) {
     await prisma.$transaction(async (tx) => {
       await tx.businessInvitation.update({
@@ -1032,19 +1032,38 @@ router.get("/activity", requireSupabaseIdentity, async (req, res) => {
 router.post("/invitations/accept", requireSupabaseIdentity, async (req, res) => {
   const identity = requireVerifiedIdentity(req.identity);
   const body = readBody(req);
-  const token = requiredString(body, "token", 128);
-  if (!/^[A-Za-z0-9_-]{40,64}$/.test(token)) {
+  const token = body.token === undefined ? undefined : requiredString(body, "token", 128);
+  if (token !== undefined && !/^[A-Za-z0-9_-]{40,64}$/.test(token)) {
     throw new HttpError(400, "token is invalid.");
   }
 
   const user = await ensureUserProfile(identity);
-  const tokenHash = createHash("sha256").update(token).digest("hex");
-  const invitation = await prisma.businessInvitation.findUnique({
-    where: { tokenHash },
-    include: { business: { select: { id: true, name: true, status: true } }, role: true },
-  });
+  const include = { business: { select: { id: true, name: true, status: true } }, role: true } as const;
+  const candidates = token !== undefined
+    ? []
+    : await prisma.businessInvitation.findMany({
+      where: {
+        invitedEmail: { equals: identity.email, mode: "insensitive" },
+        status: "PENDING",
+        emailStatus: "SENT",
+        expiresAt: { gt: new Date() },
+      },
+      include,
+      take: 2,
+    });
+  if (candidates.length > 1) {
+    throw new HttpError(409, "Email này có nhiều lời mời đang chờ. Hãy nhờ chủ cửa hàng thu hồi lời mời không còn sử dụng rồi mở lại email.");
+  }
+  const invitation = token !== undefined
+    ? await prisma.businessInvitation.findUnique({
+      where: { tokenHash: createHash("sha256").update(token).digest("hex") },
+      include,
+    })
+    : candidates[0];
 
   if (!invitation) {
+    // A normal login without an invitation may continue to owner onboarding.
+    if (token === undefined) return res.json({ membership: null });
     throw new HttpError(404, "The invitation was not found or has already been removed.");
   }
   if (invitation.status !== "PENDING") {
@@ -1060,7 +1079,7 @@ router.post("/invitations/accept", requireSupabaseIdentity, async (req, res) => 
     });
     throw new HttpError(410, "The invitation has expired.");
   }
-  if (identity.email !== invitation.invitedEmail) {
+  if (identity.email.toLowerCase() !== invitation.invitedEmail.toLowerCase()) {
     throw new HttpError(403, "Sign in with the email address that received this invitation.");
   }
   const platformAdmin = await prisma.platformUserRole.findFirst({

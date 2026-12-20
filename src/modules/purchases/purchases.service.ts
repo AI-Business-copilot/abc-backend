@@ -9,6 +9,7 @@ import { purchasePolicySchemaReady, purchasePolicySchemaState } from "./purchase
 import { purchaseAmount } from "./purchases.input";
 import { listPolicies } from "./return-policy";
 import { orderFingerprint } from "./purchases-fingerprint";
+import { receiptBalances, supplierLedgerReady, receiptBalance } from "./supplier-debt";
 
 const ORDER_STATUSES = ["DRAFT", "ORDERED", "PARTIALLY_RECEIVED", "COMPLETED", "CLOSED_SHORT", "CANCELLED"];
 const RECEIPT_STATUSES = ["RECEIVED", "CANCELLED"];
@@ -40,12 +41,12 @@ const orderSummarySelect = {
     orderedQty: true, receivedQty: true, unitPrice: true,
     purchaseQty: true, purchasePrice: true, extraQty: true, extraPrice: true,
   } },
-  purchaseReceipts: { select: { status: true, totalAmount: true, paidAmount: true } },
+  purchaseReceipts: { select: { id: true, status: true, totalAmount: true, paidAmount: true } },
 } satisfies Prisma.PurchaseOrderSelect;
 
 type OrderTotalsSource = Pick<Prisma.PurchaseOrderGetPayload<{ select: typeof orderSummarySelect }>, "purchaseOrderItems" | "purchaseReceipts">;
 
-function orderTotals(row: OrderTotalsSource) {
+function orderTotals(row: OrderTotalsSource, balances: Map<string, ReturnType<typeof receiptBalance>>) {
   // Cancelled deliveries stay visible in history but do not contribute to payment totals.
   const receipts = row.purchaseReceipts.filter((receipt) => receipt.status === "RECEIVED");
   const sum = (field: "totalAmount" | "paidAmount") => receipts.reduce((total, receipt) => total.plus(receipt[field]), new Prisma.Decimal(0));
@@ -57,11 +58,12 @@ function orderTotals(row: OrderTotalsSource) {
     orderedAmount: row.purchaseOrderItems.reduce((sum, item) => sum.plus(purchaseAmount(item, item.orderedQty, item.unitPrice)), new Prisma.Decimal(0)).toFixed(2),
     receivedAmount: totalReceivedAmount.toFixed(2),
     paidAmount: paidAmount.toFixed(2),
-    debtAmount: totalReceivedAmount.minus(paidAmount).toFixed(2),
+    ...Object.fromEntries(["debtAmount", "creditAmount", "netDebtAmount", "returnCreditAmount", "creditAppliedAmount", "creditTransferredAmount"].map(field => [field,
+      receipts.reduce((sum, r) => sum.plus((balances.get(r.id) as Record<string, string> | undefined)?.[field] ?? 0), new Prisma.Decimal(0)).toFixed(2)])),
   };
 }
 
-function orderResult(row: Prisma.PurchaseOrderGetPayload<{ include: typeof orderInclude }>, ready = true) {
+function orderResult(row: Prisma.PurchaseOrderGetPayload<{ include: typeof orderInclude }>, ready: boolean, balances: Map<string, ReturnType<typeof receiptBalance>>) {
   return {
     ...row,
     ...purchasePolicySchemaState(ready),
@@ -73,13 +75,9 @@ function orderResult(row: Prisma.PurchaseOrderGetPayload<{ include: typeof order
       subtotal: purchaseAmount(item, item.orderedQty, item.unitPrice).toFixed(2),
       remainingQty: Math.max(0, item.orderedQty - item.receivedQty),
     })),
-    purchaseReceipts: row.purchaseReceipts.map(receipt => ({ ...receiptResult(receipt), ...(!ready ? { paymentCount: null } : {}) })),
-    totals: orderTotals(row),
+    purchaseReceipts: row.purchaseReceipts.map(receipt => ({ ...receipt, ...balances.get(receipt.id), ...(!ready ? { paymentCount: null } : {}) })),
+    totals: orderTotals(row, balances),
   };
-}
-
-function receiptResult<T extends { totalAmount: Prisma.Decimal; paidAmount: Prisma.Decimal }>(row: T) {
-  return { ...row, debtAmount: row.totalAmount.minus(row.paidAmount).toFixed(2) };
 }
 
 export class PurchasesService {
@@ -97,41 +95,46 @@ export class PurchasesService {
       ] } : {}),
     };
     // Newest first: within a day the order created last comes first. Rows from before the creation time was kept sort last.
+    const ledgerReady = await supplierLedgerReady();
     if (view === "summary") {
-      const [rows, total] = await prisma.$transaction([
-        prisma.purchaseOrder.findMany({
+      const { rows, total, balances } = await prisma.$transaction(async tx => {
+        const rows = await tx.purchaseOrder.findMany({
           where, select: orderSummarySelect, relationLoadStrategy: "join",
           orderBy: [{ orderDate: "desc" }, { createdAt: { sort: "desc", nulls: "last" } }, { id: "desc" }], skip: f.skip, take: f.pageSize,
-        }),
-        prisma.purchaseOrder.count({ where }),
-      ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+        });
+        return { rows, total: await tx.purchaseOrder.count({ where }), balances: await receiptBalances(tx, businessId, rows.flatMap(r => r.purchaseReceipts), ledgerReady) };
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
       return {
         items: rows.map(({ purchaseOrderItems, purchaseReceipts, ...row }) => ({
-          ...row, totals: orderTotals({ purchaseOrderItems, purchaseReceipts }),
+          ...row, totals: orderTotals({ purchaseOrderItems, purchaseReceipts }, balances),
         })),
         pagination: pagination(f.page, f.pageSize, total),
       };
     }
     const ready = await purchasePolicySchemaReady();
-    const [rows, total] = await prisma.$transaction([
-      prisma.purchaseOrder.findMany({ where, omit: ready ? undefined : { paymentPolicy: true, maxPayments: true }, include: ready ? orderInclude : legacyOrderInclude, orderBy: [{ orderDate: "desc" }, { createdAt: { sort: "desc", nulls: "last" } }, { id: "desc" }], skip: f.skip, take: f.pageSize }),
-      prisma.purchaseOrder.count({ where }),
-    ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
-    return { items: rows.map(row => orderResult(row as Prisma.PurchaseOrderGetPayload<{ include: typeof orderInclude }>, ready)), pagination: pagination(f.page, f.pageSize, total), ...purchasePolicySchemaState(ready) };
+    return prisma.$transaction(async tx => {
+      const rows = await tx.purchaseOrder.findMany({ where, omit: ready ? undefined : { paymentPolicy: true, maxPayments: true }, include: ready ? orderInclude : legacyOrderInclude, orderBy: [{ orderDate: "desc" }, { createdAt: { sort: "desc", nulls: "last" } }, { id: "desc" }], skip: f.skip, take: f.pageSize });
+      const balances = await receiptBalances(tx, businessId, rows.flatMap(r => r.purchaseReceipts), ledgerReady);
+      return { items: rows.map(row => orderResult(row as Prisma.PurchaseOrderGetPayload<{ include: typeof orderInclude }>, ready, balances)), pagination: pagination(f.page, f.pageSize, await tx.purchaseOrder.count({ where })), ...purchasePolicySchemaState(ready), supplierLedgerAvailable: ledgerReady };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
   }
 
   async getOrder(businessId: string, id: string) {
     const orderId = uuid(id, "id");
     const ready = await purchasePolicySchemaReady();
-    const row = await prisma.purchaseOrder.findFirst({ where: { id: orderId, businessId }, omit: ready ? undefined : { paymentPolicy: true, maxPayments: true }, include: ready ? orderInclude : legacyOrderInclude });
+    const ledgerReady = await supplierLedgerReady();
+    return prisma.$transaction(async tx => {
+    const row = await tx.purchaseOrder.findFirst({ where: { id: orderId, businessId }, omit: ready ? undefined : { paymentPolicy: true, maxPayments: true }, include: ready ? orderInclude : legacyOrderInclude });
     if (!row) throw new HttpError(404, "Purchase order not found.");
     // The compatibility query retains all existing business data, and only omits the five not-yet-deployed fields.
-    return orderResult(row as Prisma.PurchaseOrderGetPayload<{ include: typeof orderInclude }>, ready);
+    return { ...orderResult(row as Prisma.PurchaseOrderGetPayload<{ include: typeof orderInclude }>, ready, await receiptBalances(tx, businessId, row.purchaseReceipts, ledgerReady)), supplierLedgerAvailable: ledgerReady };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
   }
 
   async listReceipts(businessId: string, query: PurchaseQuery) {
     const f = filters(query, RECEIPT_STATUSES);
     const ready = await purchasePolicySchemaReady();
+    const ledgerReady = await supplierLedgerReady();
     const where: Prisma.PurchaseReceiptWhereInput = {
       businessId, supplierId: f.supplierId, poId: f.poId, status: f.status, receivedAt: f.dateRange,
       ...(f.search ? { OR: [
@@ -141,19 +144,20 @@ export class PurchasesService {
         { purchaseReceiptItems: { some: { variant: { sku: { contains: f.search, mode: "insensitive" } } } } },
       ] } : {}),
     };
-    const [rows, total] = await prisma.$transaction([
-      prisma.purchaseReceipt.findMany({
+    return prisma.$transaction(async tx => {
+      const rows = await tx.purchaseReceipt.findMany({
         where, omit: ready ? undefined : { paymentCount: true }, include: { ...(ready ? receiptInclude : legacyReceiptInclude), po: { select: { id: true, poCode: true } } },
         orderBy: [{ receivedAt: "desc" }, { id: "desc" }], skip: f.skip, take: f.pageSize,
-      }),
-      prisma.purchaseReceipt.count({ where }),
-    ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
-    return { items: rows.map(row => ({ ...receiptResult(row), ...purchasePolicySchemaState(ready), ...(!ready ? { paymentCount: null } : {}) })), pagination: pagination(f.page, f.pageSize, total), ...purchasePolicySchemaState(ready) };
+      });
+      const balances = await receiptBalances(tx, businessId, rows, ledgerReady);
+      return { items: rows.map(row => ({ ...row, ...balances.get(row.id), supplierLedgerAvailable: ledgerReady, ...purchasePolicySchemaState(ready), ...(!ready ? { paymentCount: null } : {}) })), pagination: pagination(f.page, f.pageSize, await tx.purchaseReceipt.count({ where })), ...purchasePolicySchemaState(ready), supplierLedgerAvailable: ledgerReady };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
   }
 
   async getReceipt(businessId: string, id: string) {
     const receiptId = uuid(id, "id");
     const ready = await purchasePolicySchemaReady();
+    const ledgerReady = await supplierLedgerReady();
     return prisma.$transaction(async (tx) => {
       const row = await tx.purchaseReceipt.findFirst({
         where: { id: receiptId, businessId },
@@ -182,10 +186,9 @@ export class PurchasesService {
           })
         : [];
       return {
-        ...receiptResult(row),
+        ...row, ...(await receiptBalances(tx, businessId, [row], ledgerReady)).get(row.id), supplierLedgerAvailable: ledgerReady,
         ...purchasePolicySchemaState(ready),
         ...(!ready ? { paymentCount: null, po: row.po ? { ...row.po, paymentPolicy: null, maxPayments: null } : null } : {}),
-        payableAmount: Prisma.Decimal.max(0, row.totalAmount.minus(row.paidAmount).minus(vendorReturns.filter(vr => vr.status === "COMPLETED").reduce((sum, vr) => sum.plus(vr.totalReturnValue), new Prisma.Decimal(0)))).toFixed(2),
         purchaseReceiptItems: row.purchaseReceiptItems.map((item) => ({
           ...item,
           lot: item.lotItem ? {
@@ -202,12 +205,12 @@ export class PurchasesService {
           returnCode: vr.returnCode,
           createdAt: vr.createdAt,
           status: vr.status,
-          totalReturnValue: Math.round(Number(vr.totalReturnValue)),
+          totalReturnValue: Number(vr.totalReturnValue),
           createdByUser: vr.createdByUser,
           items: vr.vendorReturnItems.map((vi) => ({
             id: vi.id,
             returnQty: vi.returnQty,
-            returnUnitPrice: Math.round(Number(vi.returnUnitPrice)),
+            returnUnitPrice: Number(vi.returnUnitPrice),
             sku: vi.variant?.sku || "",
             productName: vi.variant?.template?.name || "",
             lotNumber: vi.lotItem?.lot?.lotNumber || null,
@@ -243,21 +246,30 @@ export class PurchasesService {
         { contactPerson: { contains: f.search, mode: "insensitive" } },
       ] } : {}),
     };
-    const [items, total] = await prisma.$transaction([
-      prisma.supplier.findMany({
+    const ledgerReady = await supplierLedgerReady();
+    return prisma.$transaction(async tx => {
+      const items = await tx.supplier.findMany({
         where, orderBy: [{ name: "asc" }, { id: "asc" }], skip: f.skip, take: f.pageSize,
         omit: ready ? undefined : { paymentPolicy: true, maxPayments: true },
         // How many near-expiry return policies the supplier has, so the list can say whether they were entered.
         include: { _count: { select: { returnPolicies: true } } },
-      }),
-      prisma.supplier.count({ where }),
-    ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+      });
+      const ids = items.map(i => i.id);
+      const receipts = await tx.purchaseReceipt.findMany({ where: { businessId, supplierId: { in: ids }, status: "RECEIVED" }, select: { id: true, supplierId: true, status: true, totalAmount: true, paidAmount: true } });
+      const balances = await receiptBalances(tx, businessId, receipts, ledgerReady);
+      const unlinked = await tx.vendorReturn.findMany({ where: { businessId, supplierId: { in: ids }, receiptId: null, status: "COMPLETED" }, select: { supplierId: true, totalReturnValue: true } });
     return {
-      items: items.map(({ _count, ...item }) => ({ ...item, ...purchasePolicySchemaState(ready), ...(!ready ? { paymentPolicy: null, maxPayments: null } : {}), returnPolicyCount: _count.returnPolicies })),
+      items: items.map(({ _count, ...item }) => {
+        const rows = receipts.filter(r => r.supplierId === item.id).map(r => balances.get(r.id)!);
+        const sum = (field: "netDebtAmount" | "payableAmount" | "creditAmount") => rows.reduce((n, r) => n.plus(r[field]), new Prisma.Decimal(0));
+        const unallocated = unlinked.filter(r => r.supplierId === item.id).reduce((n, r) => n.plus(r.totalReturnValue), new Prisma.Decimal(0));
+        return { ...item, storedDebtAmount: item.debtAmount, debtAmount: sum("netDebtAmount").minus(unallocated).toFixed(2), payableAmount: sum("payableAmount").toFixed(2), creditAmount: sum("creditAmount").toFixed(2), unallocatedCreditAmount: unallocated.toFixed(2), supplierLedgerAvailable: ledgerReady, ...purchasePolicySchemaState(ready), ...(!ready ? { paymentPolicy: null, maxPayments: null } : {}), returnPolicyCount: _count.returnPolicies };
+      }),
       ...purchasePolicySchemaState(ready),
-      pagination: pagination(f.page, f.pageSize, total),
+      pagination: pagination(f.page, f.pageSize, await tx.supplier.count({ where })),
       ...(focus ? { focus } : {}),
     };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
   }
 
   /** The near-expiry return policies of a supplier: its default row first, then one row per SKU. */

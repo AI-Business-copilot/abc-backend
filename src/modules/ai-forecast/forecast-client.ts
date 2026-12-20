@@ -7,6 +7,9 @@ import type { PastCorrection } from "./forecast-backtest-corrections";
 import type { PromotionContext } from "./forecast-context";
 import { parseForecastResponseV2, parsePriceResponse, toV2Variant, type PriceResponse, type V2Variant } from "./forecast-client-v2";
 import { modelCategoryOf } from "./forecast-category";
+import { calendarEvents } from "./forecast-calendar";
+import { eventsOn } from "./forecast-factors";
+import { calibrateQuantiles, type IntervalCalibration } from "./forecast-intervals";
 
 const MODELS: ForecastModelName[] = ["MEAN_28", "SES", "CROSTON_SBA", "LIGHTGBM"];
 const fail = (): never => { throw new HttpError(502, "Dịch vụ dự báo trả dữ liệu không hợp lệ."); };
@@ -128,6 +131,15 @@ export interface ForecastContext {
   adjustments?: ReadonlyMap<string, ForecastAdjustments>;
   /** The corrections of each past week the service scores, per product; when given the forecast as served is scored too. */
   backtestCorrections?: ReadonlyMap<string, PastCorrection[]>;
+  /** The shop's own calibration of the expected range per kind of week; applied to model forecasts as they come back. */
+  intervals?: IntervalCalibration | null;
+}
+
+/** The shop's factors as sent: without the promotion-inside-event factors when the service does not take them. */
+function withoutOverlaps(adjustments: ForecastAdjustments | undefined, keep: boolean): ForecastAdjustments | undefined {
+  if (!adjustments || keep || adjustments.overlaps === undefined) return adjustments;
+  const { overlaps: _left, ...rest } = adjustments;
+  return Object.keys(rest).length ? rest : undefined;
 }
 
 export async function attachForecasts(snapshot: Snapshot, settings: InsightSettings, context: ForecastContext = {}): Promise<Snapshot> {
@@ -138,13 +150,15 @@ export async function attachForecasts(snapshot: Snapshot, settings: InsightSetti
   const forecasts = new Map<string, ForecastResult>();
   // An older service refuses the past weeks' corrections it does not know: once it has, they are left out of every batch.
   let sendCorrections = context.backtestCorrections !== undefined;
+  // Likewise the promotion-inside-event factors: an older service refuses the whole request over them.
+  let sendOverlaps = true;
   for (let start = 0; start < snapshot.variants.length; start += 200) {
     const batch = snapshot.variants.slice(start, start + 200);
     let variants = api === "v2"
       ? batch.map((variant) => {
         const payload = toV2Variant(variant, snapshot.asOf, settings, context.promotions);
         const scale = context.corrections?.get(variant.variantId)?.scale;
-        const adjustments = context.adjustments?.get(variant.variantId);
+        const adjustments = withoutOverlaps(context.adjustments?.get(variant.variantId), sendOverlaps);
         return {
           ...payload,
           ...(scale !== undefined && scale !== 1 ? { calibration_scale: scale } : {}),
@@ -185,13 +199,18 @@ export async function attachForecasts(snapshot: Snapshot, settings: InsightSetti
       }
     };
     let response = await post(variants);
-    if (response.status === 422 && variants.some((variant) => "backtest_corrections" in variant)) {
-      // Only the forecast as served goes unscored; everything else the older service answers as before.
-      console.warn("Forecast service refused the past weeks' corrections; sending again without them.");
+    const newer = (variant: (typeof variants)[number]) => "backtest_corrections" in variant || (variant as V2Variant).adjustments?.overlaps !== undefined;
+    if (response.status === 422 && variants.some(newer)) {
+      // Only what the older service does not know is left out: the forecast as served goes unscored and promotions inside an
+      // event take the promotion and event factors alone; everything else it answers as before.
+      console.warn("Forecast service refused the newer fields; sending again without past corrections and overlaps.");
       sendCorrections = false;
+      sendOverlaps = false;
       variants = variants.map((variant) => {
         const { backtest_corrections: _left, ...rest } = variant as V2Variant;
-        return rest;
+        const adjustments = withoutOverlaps(rest.adjustments, false);
+        const { adjustments: _old, ...plain } = rest;
+        return adjustments ? { ...plain, adjustments } : plain;
       });
       response = await post(variants);
     }
@@ -216,6 +235,17 @@ export async function attachForecasts(snapshot: Snapshot, settings: InsightSetti
           modelCategory: modelCategoryOf(request.variant.name, request.variant.categoryPath ?? [request.variant.category]),
           ...((request.payload as V2Variant).adjustments ? { adjustments: (request.payload as V2Variant).adjustments } : {}),
         };
+        const quantiles = forecast.details.quantiles;
+        if (quantiles && forecast.details.selectionReason === "MODEL" && context.intervals) {
+          const plan = (request.payload as V2Variant).plan;
+          // Every event whose build-up or after days can reach the window, including one just past.
+          const events = calendarEvents(addDays(snapshot.asOf, -30), addDays(snapshot.asOf, 60));
+          const special = plan.map((day, step) => (day.discount ?? 0) >= 0.05 || eventsOn(addDays(snapshot.asOf, step + 1), events).length > 0);
+          const calibrated = calibrateQuantiles(quantiles, context.intervals, (days) => special.slice(0, days).some(Boolean));
+          if (calibrated) {
+            forecast.details = { ...forecast.details, quantiles: calibrated.quantiles, serviceQuantiles: quantiles, intervalStrata: calibrated.strata };
+          }
+        }
       }
       forecasts.set(id, forecast);
     }

@@ -1,6 +1,7 @@
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import { daysBetween } from "../ai-insights/snapshot/build-snapshot";
 import type { ForecastCorrection } from "./forecast";
+import { FACTOR_RULES, plain, type FactorDay } from "./forecast-factors";
 import { forecastHistoryAsOf } from "./forecast-history.service";
 
 /** What decides when a product's forecast is corrected, and when the model itself looks off. */
@@ -18,7 +19,21 @@ export const CORRECTION = {
   max: 1.5,
   /** Windows are a week long, so the ones counted are at least this far apart. */
   spacingDays: 7,
+  /**
+   * Standard errors of chance the weeks' total must be off by before a product is corrected. A product selling a few units a
+   * week is off by 10% two weeks running by chance alone about one week in five; correcting it then only adds error.
+   */
+  minEvidence: 2,
 } as const;
+
+/**
+ * How much more sales vary from week to week than a Poisson count (variance over mean), the same allowance the product
+ * behaviour uses. Error that chance alone explains is never read as a forecast being off.
+ */
+export const SALES_DISPERSION = 1.5;
+
+/** The error |sold - forecast| a week of `expected` units shows on average when only chance is at work. */
+export const chanceError = (expected: number) => Math.sqrt((2 * SALES_DISPERSION * Math.max(expected, 0)) / Math.PI);
 
 export const DRIFT = {
   /** Past weeks counted per product. */
@@ -27,8 +42,15 @@ export const DRIFT = {
   minVariants: 4,
   watchError: 0.2,
   retrainError: 0.3,
-  /** A product is far off when its error over the weeks counted is above this. */
+  /**
+   * A product is far off when its error over the weeks counted is above this, and above `chanceMultiple` times the error
+   * chance alone would give at its sales: a product selling five units a week is off by 30% about two weeks in three even
+   * when its forecast is right. The shop's error thresholds are raised the same way.
+   */
   largeError: 0.3,
+  chanceMultiple: 1.5,
+  /** The watch threshold over the error chance alone gives. */
+  watchChanceMultiple: 1.25,
   watchLargeShare: 0.25,
   retrainLargeShare: 0.4,
   /** Share of products off in the same direction that makes a drift look systematic. */
@@ -68,6 +90,48 @@ export function accuracyWindows(items: readonly HistoryItemLike[]): AccuracyWind
   return windows;
 }
 
+/** What the level correction reads of one past week: what sold and what the forecast before its level said. */
+export type CorrectionWindow = Pick<AccuracyWindow, "asOf" | "actual" | "rawPredicted">;
+
+/**
+ * The past weeks of each product read on their ordinary days only: no promotion and no event phase. The level is what a
+ * product sells on any day, so a promotion or a gift season the model or its factors misjudged must not move it, or that
+ * miss would be carried into every ordinary week that follows. A week needs `minLevelDays` ordinary days that ended in
+ * stock to count; the days are the judged days of the factors (a week apart, newest first).
+ */
+export function ordinaryWindows(days: readonly FactorDay[]): Map<string, CorrectionWindow[]> {
+  const weeks = new Map<string, { variantId: string; asOf: string; actual: number; rawPredicted: number; count: number }>();
+  for (const day of days) {
+    if (!plain(day)) continue;
+    const entry = weeks.get(day.block) ?? { variantId: day.variantId, asOf: day.asOf, actual: 0, rawPredicted: 0, count: 0 };
+    entry.actual += day.actual; entry.rawPredicted += day.predicted * day.factor; entry.count += 1;
+    weeks.set(day.block, entry);
+  }
+  const result = new Map<string, CorrectionWindow[]>();
+  for (const week of weeks.values()) {
+    if (week.count < FACTOR_RULES.minLevelDays || !(week.rawPredicted > 0)) continue;
+    const list = result.get(week.variantId) ?? [];
+    list.push({ asOf: week.asOf, actual: week.actual, rawPredicted: week.rawPredicted });
+    result.set(week.variantId, list);
+  }
+  for (const list of result.values()) list.sort((a, b) => b.asOf.localeCompare(a.asOf));
+  return result;
+}
+
+/**
+ * The weeks each product's level is read from: its ordinary days when it has model forecasts judged day by day, otherwise
+ * (a product only ever forecast by the fallback, which has no promotion or event shape) its whole comparable weeks.
+ */
+export function levelWindows(days: readonly FactorDay[], weeks: ReadonlyMap<string, readonly CorrectionWindow[]>): Map<string, readonly CorrectionWindow[]> {
+  const ordinary = ordinaryWindows(days);
+  const judged = new Set(days.map((day) => day.variantId));
+  const result = new Map<string, readonly CorrectionWindow[]>(ordinary);
+  // A judged product whose recent weeks all held a promotion or an event has no ordinary week yet: it waits for one.
+  for (const variantId of judged) if (!result.has(variantId)) result.set(variantId, []);
+  for (const [variantId, list] of weeks) if (!judged.has(variantId)) result.set(variantId, list);
+  return result;
+}
+
 const median = (values: number[]) => {
   const sorted = [...values].sort((a, b) => a - b);
   const middle = Math.floor(sorted.length / 2);
@@ -76,12 +140,13 @@ const median = (values: number[]) => {
 
 /**
  * The level correction of one product, learned from how its own past forecasts compared with what sold.
- * It is made only when the last weeks are all off by more than 10% in the same direction, so a single odd week changes nothing;
- * it moves two thirds of the way after two weeks and closer as more weeks agree, never beyond 0.7 to 1.5.
+ * It is made only when the last weeks are all off by more than 10% in the same direction, so a single odd week changes nothing,
+ * and when the weeks' total is off by more than chance explains at the product's sales (`minEvidence`); it moves two thirds of
+ * the way after two weeks and closer as more weeks agree, never beyond 0.7 to 1.5.
  * Ratios are taken against the forecast before its own correction, so a correction is never stacked on a correction
  * and it fades by itself when sales return to the forecast.
  */
-export function computeCorrection(windows: readonly AccuracyWindow[]): ForecastCorrection {
+export function computeCorrection(windows: readonly CorrectionWindow[]): ForecastCorrection {
   const used = windows.slice(0, CORRECTION.maxWindows);
   const ratios = used.map((window) => window.actual / window.rawPredicted);
   const none = (reason: ForecastCorrection["reason"]): ForecastCorrection => ({
@@ -92,6 +157,10 @@ export function computeCorrection(windows: readonly AccuracyWindow[]): ForecastC
   const up = recent.every((ratio) => ratio > 1 + CORRECTION.minDeviation);
   const down = recent.every((ratio) => ratio < 1 - CORRECTION.minDeviation);
   if (!up && !down) return none("INCONSISTENT");
+  // Off by more than chance: the pooled log ratio against its standard error (variance dispersion / expected units).
+  const sold = used.reduce((sum, window) => sum + window.actual, 0);
+  const expected = used.reduce((sum, window) => sum + window.rawPredicted, 0);
+  if (!(sold > 0) || Math.abs(Math.log(sold / expected)) < CORRECTION.minEvidence * Math.sqrt(SALES_DISPERSION / expected)) return none("WITHIN_NOISE");
   const ratio = median(ratios);
   const scale = 1 + (ratio - 1) * (used.length / (used.length + 1));
   if (Math.abs(scale - 1) < CORRECTION.deadband) return none("SMALL_DEVIATION");
@@ -115,8 +184,10 @@ export interface ForecastAccuracy {
   /** Positive when forecasts ran above sales. */
   bias: number | null;
   rawBias: number | null;
-  /** Share of products that are far off even after their correction. */
+  /** Share of products that are far off even after their correction, beyond what chance gives at their sales. */
   largeShare: number | null;
+  /** The error chance alone would give at these products' sales: no forecast can do much better. */
+  chanceError: number | null;
   corrected: number;
   measuredAt: string;
 }
@@ -128,7 +199,7 @@ export function measureAccuracy(
   today: string,
   previous: Pick<ForecastAccuracy, "error"> | null = null,
 ): ForecastAccuracy {
-  let windows = 0, variants = 0, actual = 0, absolute = 0, rawAbsolute = 0, predicted = 0, rawPredicted = 0, large = 0, up = 0, down = 0;
+  let windows = 0, variants = 0, actual = 0, absolute = 0, rawAbsolute = 0, predicted = 0, rawPredicted = 0, large = 0, up = 0, down = 0, chance = 0;
   for (const list of byVariant.values()) {
     const recent = list.slice(0, DRIFT.windowsPerVariant);
     if (!recent.length) continue;
@@ -138,7 +209,9 @@ export function measureAccuracy(
     windows += recent.length;
     const variantError = recent.reduce((sum, window) => sum + Math.abs(window.predicted - window.actual), 0) / sold;
     const variantRaw = recent.reduce((sum, window) => sum + window.rawPredicted, 0);
-    if (variantError > DRIFT.largeError) large += 1;
+    const variantChance = recent.reduce((sum, window) => sum + chanceError(window.predicted), 0);
+    chance += variantChance;
+    if (variantError > Math.max(DRIFT.largeError, DRIFT.chanceMultiple * variantChance / sold)) large += 1;
     if (variantRaw / sold > 1 + DRIFT.systematicBias) up += 1;
     else if (variantRaw / sold < 1 - DRIFT.systematicBias) down += 1;
     for (const window of recent) {
@@ -152,16 +225,20 @@ export function measureAccuracy(
   const corrected = [...corrections.values()].filter((correction) => correction.reason === "APPLIED").length;
   const base = { windows, variants, corrected, measuredAt: today };
   if (windows < DRIFT.minWindows || variants < DRIFT.minVariants || !(actual > 0)) {
-    return { ...base, level: "INSUFFICIENT", pattern: null, error: null, rawError: null, bias: null, rawBias: null, largeShare: null };
+    return { ...base, level: "INSUFFICIENT", pattern: null, error: null, rawError: null, bias: null, rawBias: null, largeShare: null, chanceError: null };
   }
   const error = absolute / actual;
   const largeShare = large / variants;
+  const chanceShare = chance / actual;
+  // A shop that sells little cannot be forecast closer than chance allows: its thresholds start from that error.
+  const watchError = Math.max(DRIFT.watchError, DRIFT.watchChanceMultiple * chanceShare);
+  const retrainError = Math.max(DRIFT.retrainError, DRIFT.chanceMultiple * chanceShare);
   let level: DriftLevel = "OK";
-  if (error > DRIFT.watchError || largeShare >= DRIFT.watchLargeShare) level = "WATCH";
-  if ((error > DRIFT.retrainError && previous?.error != null && previous.error > DRIFT.retrainError) || largeShare >= DRIFT.retrainLargeShare) level = "RETRAIN";
+  if (error > watchError || largeShare >= DRIFT.watchLargeShare) level = "WATCH";
+  if ((error > retrainError && previous?.error != null && previous.error > retrainError) || largeShare >= DRIFT.retrainLargeShare) level = "RETRAIN";
   const same = Math.max(up, down) / variants;
   return {
-    ...base, level, error: round(error, 3), rawError: round(rawAbsolute / actual, 3), largeShare: round(largeShare, 3),
+    ...base, level, error: round(error, 3), rawError: round(rawAbsolute / actual, 3), largeShare: round(largeShare, 3), chanceError: round(chanceShare, 3),
     bias: round((predicted - actual) / actual, 3), rawBias: round((rawPredicted - actual) / actual, 3),
     pattern: level === "OK" ? null : same >= DRIFT.systematicShare ? "SYSTEMATIC" : "SCATTERED",
   };
@@ -195,7 +272,7 @@ export async function loadAccuracyWindows(businessId: string, variantIds: readon
   return result;
 }
 
-export function correctionsOf(windows: ReadonlyMap<string, readonly AccuracyWindow[]>): Map<string, ForecastCorrection> {
+export function correctionsOf(windows: ReadonlyMap<string, readonly CorrectionWindow[]>): Map<string, ForecastCorrection> {
   return new Map([...windows].map(([variantId, list]) => [variantId, computeCorrection(list)]));
 }
 

@@ -131,6 +131,8 @@ export class CashbookService {
     const fundType = parseFundType(body.fundType);
     const direction = parseDirection(body.direction);
     const category = requiredText(body.category, "category", 100);
+    const normalizedCategory = category.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase();
+    if (["SUPPLIER_PAYMENT", "TRA NCC", "TRA NHA CUNG CAP", "THANH TOAN NCC"].includes(normalizedCategory)) throw new HttpError(400, "Ghi nhận trả NCC tại Phiếu nhận & thanh toán để giảm đúng công nợ; không tạo phiếu chi riêng lần nữa.");
     const amount = money(body.amount, "amount");
     if (amount.isZero()) throw new HttpError(400, "Số tiền phiếu phải lớn hơn 0.");
     const code = body.code === undefined || body.code === ""

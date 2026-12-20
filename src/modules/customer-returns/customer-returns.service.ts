@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { lockCostVariants, postInventoryCost } from "../inventory/inventory-cost";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import { HttpError } from "../../shared/http/http-error";
@@ -587,6 +589,7 @@ export class CustomerReturnsService {
         }> = [];
 
         let totalRefundAmount = new Prisma.Decimal(0);
+        const pendingReturns = new Map<string, number>();
 
         for (const item of body.items) {
           const returnQty = Math.trunc(Number(item.returnQty));
@@ -625,7 +628,7 @@ export class CustomerReturnsService {
               },
             });
 
-            previouslyReturnedQty = returnedAgg._sum.returnQty ?? 0;
+            previouslyReturnedQty = (returnedAgg._sum.returnQty ?? 0) + (pendingReturns.get(matchedOrderItem.id) ?? 0);
             const returnableQty = matchedOrderItem.quantity - previouslyReturnedQty;
 
             if (returnQty > returnableQty) {
@@ -698,6 +701,7 @@ export class CustomerReturnsService {
           }
           const refundUnitPrice = Math.round(refundAmount.div(returnQty).toNumber());
           totalRefundAmount = totalRefundAmount.plus(refundAmount);
+          if (matchedOrderItem) pendingReturns.set(matchedOrderItem.id, (pendingReturns.get(matchedOrderItem.id) ?? 0) + returnQty);
 
           validatedLines.push({
             orderItem: matchedOrderItem,
@@ -772,12 +776,17 @@ export class CustomerReturnsService {
           },
         });
 
+        await lockCostVariants(tx, businessId, [...validatedLines.map(line => line.variantId), ...(body.exchangeItems ?? []).map(item => item.variantId)]);
         // Deadlock prevention: sort items by variantId + lotItemId
         validatedLines.sort((a, b) =>
           (a.variantId + (a.lotItemId || "")).localeCompare(b.variantId + (b.lotItemId || "")),
         );
 
         for (const line of validatedLines) {
+          const currentVariant = await tx.productVariant.findFirst({ where: { businessId, id: line.variantId } });
+          const unitCost = line.orderItem?.unitCost ?? currentVariant!.costPrice;
+          const valuation = await postInventoryCost(tx, { businessId, variantId: line.variantId, quantityChanged: line.returnQty,
+            valueChanged: new Prisma.Decimal(unitCost).mul(line.returnQty), referenceDocType: "CUSTOMER_RETURN", referenceDocId: customerReturn.id, createdBy: userId });
           await tx.customerReturnItem.create({
             data: {
               returnId: customerReturn.id,
@@ -844,10 +853,7 @@ export class CustomerReturnsService {
             }
           }
 
-          const unitCost = line.orderItem
-            ? Number(line.orderItem.unitCost)
-            : Number(line.variant.costPrice);
-          const totalCostValue = Math.round(line.returnQty * unitCost * 100) / 100;
+          const totalCostValue = valuation.valueChanged;
 
           await tx.inventoryLedger.create({
             data: {
@@ -876,6 +882,7 @@ export class CustomerReturnsService {
           const exchangeOrderItems: any[] = [];
           const ledgerEntries: any[] = [];
 
+          const exchangeId = randomUUID();
           const sortedExchangeItems = [...body.exchangeItems].sort((a, b) => a.variantId.localeCompare(b.variantId));
 
           for (const exc of sortedExchangeItems) {
@@ -887,7 +894,9 @@ export class CustomerReturnsService {
             const { variant, allocations } = await allocateStock(tx, businessId, exc.variantId, requestedQty);
 
             for (const { balance, quantity } of allocations) {
-              const cost = variant.costPrice.mul(quantity);
+              const valuation = await postInventoryCost(tx, { businessId, variantId: variant.id, quantityChanged: -quantity,
+                referenceDocType: "ORDER", referenceDocId: exchangeId, createdBy: userId });
+              const cost = valuation.valueChanged.negated();
               exchangeCogs = exchangeCogs.plus(cost);
               const lineSubtotal = variant.basePrice.mul(quantity);
               exchangeOrderTotal = exchangeOrderTotal.plus(lineSubtotal);
@@ -907,7 +916,7 @@ export class CustomerReturnsService {
                 lotItemId: balance.lotItemId,
                 quantity,
                 unitPrice: variant.basePrice,
-                unitCost: variant.costPrice,
+                unitCost: valuation.unitCost,
                 subtotal: lineSubtotal,
               });
 
@@ -918,7 +927,7 @@ export class CustomerReturnsService {
                 transactionType: "POS_SALE" as const,
                 quantityChanged: -quantity,
                 balanceAfter,
-                unitCost: variant.costPrice,
+                unitCost: valuation.unitCost,
                 totalCostValue: cost.negated(),
                 referenceDocType: "ORDER",
                 createdBy: userId,
@@ -929,6 +938,7 @@ export class CustomerReturnsService {
           const excCode = `ORD-EXC-${Date.now().toString().slice(-6)}-${Math.floor(1000 + Math.random() * 9000)}`;
           exchangeOrder = await tx.order.create({
             data: {
+              id: exchangeId,
               businessId,
               shiftId: shiftId!,
               cashierId: userId,

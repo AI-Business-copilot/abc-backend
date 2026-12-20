@@ -5,8 +5,10 @@ import type { ClosedRange, VariantSnapshot } from "../ai-insights/types";
 import { measureBehaviour, segmentsOf, DIMENSIONS, type ProductBehaviour } from "./forecast-behaviour";
 import { calendarEvents } from "./forecast-calendar";
 import { categoryAncestorMap, isClosed } from "./forecast-context";
-import { measureFactors, observedDays, promotionOn, type FactorDay, type FactorPromotion, type ForecastFactors, type RecordForecast, type ShopEvent } from "./forecast-factors";
+import { judgeable, measureFactors, observedDays, promotionOn, type FactorDay, type FactorPromotion, type ForecastFactors, type RecordForecast, type ShopEvent } from "./forecast-factors";
 import { dailyRecordOf, forecastAvailableAt } from "./forecast-history.service";
+import { measureIntervals, type IntervalCalibration, type IntervalWeek } from "./forecast-intervals";
+import type { QuantileBand } from "./forecast";
 
 /** How far back past forecasts are read: enough for half a year of weekly comparisons, the weekday factor needs eight. */
 export const FACTOR_HISTORY_DAYS = 182;
@@ -25,6 +27,7 @@ interface HistoryRow {
   events: unknown;
   planned: unknown;
   multipliers: unknown;
+  band7: unknown;
 }
 
 const numbers = (value: unknown): number[] | null =>
@@ -46,7 +49,39 @@ export function recordForecastOf(row: HistoryRow): RecordForecast | null {
     asOf: row.asOf.toISOString().slice(0, 10), issuedAt: row.issuedAt, availableAt: forecastAvailableAt(row.issuedAt, row.finishedAt),
     dailyRates, scale, byModel: row.reason === "MODEL", events: eventsOf(row.events), plannedDiscounts: numbers(row.planned) ?? undefined,
     factorMultipliers: numbers(row.multipliers)?.every((value) => value > 0) ? numbers(row.multipliers)! : undefined,
+    serviceBand7: bandOf(row.band7),
   };
+}
+
+const BAND_KEYS = ["p05", "p10", "p25", "p50", "p75", "p90", "p95"] as const;
+function bandOf(value: unknown): QuantileBand | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const band = value as Record<string, unknown>;
+  return BAND_KEYS.every((key) => typeof band[key] === "number" && Number.isFinite(band[key]) && (band[key] as number) >= 0)
+    ? Object.fromEntries(BAND_KEYS.map((key) => [key, band[key]])) as unknown as QuantileBand : undefined;
+}
+
+/**
+ * The past whole weeks (every one of the seven days judged) of model forecasts that kept their range, as the service gave
+ * it: what the shop's calibration of the expected range learns from. A week is special when a promotion was planned or an
+ * event fell on one of its days, as was known when it was forecast.
+ */
+export function intervalWeeksOf(days: readonly FactorDay[], forecasts: ReadonlyMap<string, readonly RecordForecast[]>): IntervalWeek[] {
+  const blocks = new Map<string, FactorDay[]>();
+  for (const day of days) blocks.set(day.block, [...(blocks.get(day.block) ?? []), day]);
+  const weeks: IntervalWeek[] = [];
+  for (const list of blocks.values()) {
+    if (list.length !== 7) continue;
+    const { variantId, asOf } = list[0];
+    // The same forecast `observedDays` judged these days by: of several made on one day, the first that can be judged.
+    const band = forecasts.get(variantId)?.find((forecast) => forecast.asOf === asOf && judgeable(forecast))?.serviceBand7;
+    if (!band) continue;
+    weeks.push({
+      asOf, actual: list.reduce((sum, day) => sum + day.actual, 0), quantiles: band,
+      special: list.some((day) => day.plannedDiscount >= 0.05 || day.events.length > 0),
+    });
+  }
+  return weeks.sort((a, b) => a.asOf.localeCompare(b.asOf));
 }
 
 /** Every event any stored forecast saw: an event drops out of later forecasts once it is past, so one forecast is not enough. */
@@ -72,10 +107,21 @@ export interface FactorEvidence {
   measuredAt: string;
   days: FactorDay[];
   behaviour: ForecastFactors["behaviour"];
+  /** Past whole weeks with the range the service gave them, for the shop's calibration of the expected range. */
+  weeks?: IntervalWeek[];
+  /** Each product's daily sales the days were judged on, when asked for (`withSales`): the walk-forward check reads them. */
+  sales?: Map<string, DailySales>;
+}
+
+export interface DailySales {
+  firstDay: string;
+  sales: number[];
+  stockout: Array<boolean | null>;
 }
 
 export function factorsOf(evidence: FactorEvidence): ForecastFactors {
-  return { ...measureFactors(evidence.days, evidence.measuredAt), behaviour: evidence.behaviour };
+  const intervals = intervalsOf(evidence);
+  return { ...measureFactors(evidence.days, evidence.measuredAt), behaviour: evidence.behaviour, ...(intervals ? { intervals } : {}) };
 }
 
 /**
@@ -84,13 +130,19 @@ export function factorsOf(evidence: FactorEvidence): ForecastFactors {
  * from their whole sales history, which only decides which group a product is measured in.
  */
 export function factorsAsOf(evidence: FactorEvidence, asOf: string): ForecastFactors {
-  return factorsOf({ ...evidence, measuredAt: asOf, days: evidence.days.filter((day) => addDays(day.asOf, FACTOR_WEEK_DAYS) <= asOf) });
+  const ended = (item: { asOf: string }) => addDays(item.asOf, FACTOR_WEEK_DAYS) <= asOf;
+  return factorsOf({ ...evidence, measuredAt: asOf, days: evidence.days.filter(ended), weeks: evidence.weeks?.filter(ended) });
+}
+
+/** The shop's calibration of the expected range from its past whole weeks; null when none were read. */
+export function intervalsOf(evidence: FactorEvidence): IntervalCalibration | null {
+  return evidence.weeks ? measureIntervals(evidence.weeks) : null;
 }
 
 const FACTOR_WEEK_DAYS = 7;
 
 export async function loadFactorEvidence(
-  businessId: string, variants: readonly VariantSnapshot[], today: string, closedRanges: readonly ClosedRange[],
+  businessId: string, variants: readonly VariantSnapshot[], today: string, closedRanges: readonly ClosedRange[], withSales = false,
 ): Promise<FactorEvidence> {
   const measuredAt = addDays(today, -1);
   const since = addDays(today, -FACTOR_HISTORY_DAYS);
@@ -102,7 +154,8 @@ export async function loadFactorEvidence(
       SELECT h."variant_id" AS "variantId", h."as_of" AS "asOf", h."issued_at" AS "issuedAt", r."finished_at" AS "finishedAt",
              h."result"->'dailyRates' AS "dailyRates", h."result"->'details'->'calibrationScale' AS "scale",
              h."result"->'details'->'selectionReason' AS "reason", h."result"->'details'->'events' AS "events",
-             h."result"->'details'->'plannedDiscounts' AS "planned", h."result"->'details'->'factorMultipliers' AS "multipliers"
+             h."result"->'details'->'plannedDiscounts' AS "planned", h."result"->'details'->'factorMultipliers' AS "multipliers",
+             COALESCE(h."result"->'details'->'serviceQuantiles'->'d7', h."result"->'details'->'quantiles'->'d7') AS "band7"
       FROM "ai_forecast_history" h
       JOIN "ai_insight_runs" r ON r."id" = h."run_id" AND r."business_id" = h."business_id" AND r."status" = 'SUCCEEDED'
         AND r."trigger_type" = 'SCHEDULED'
@@ -159,7 +212,10 @@ export async function loadFactorEvidence(
     const segments = Object.fromEntries(DIMENSIONS.map((dimension) => [dimension, behaviour[variant.variantId]?.[dimension]?.segment ?? null]));
     days.push(...observedDays({ variantId: variant.variantId, forecasts, ...daily, segments, plan: planOf(variant) }, known, context, closedRanges, events));
   }
-  return { measuredAt, days, behaviour };
+  const weeks = intervalWeeksOf(days, byVariant);
+  return withSales
+    ? { measuredAt, days, behaviour, weeks, sales: new Map([...records].map(([id, record]) => [id, { firstDay: record.firstDay, sales: record.sales, stockout: record.stockout }])) }
+    : { measuredAt, days, behaviour, weeks };
 }
 
 const planOf = (variant: VariantSnapshot) => ({ productTemplateId: variant.productTemplateId, categoryId: variant.categoryId, basePrice: variant.basePrice });

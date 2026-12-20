@@ -218,9 +218,11 @@ test("VND order-line allocation rounds to whole dong while preserving exact orde
 
 test("VendorReturnsService validates linked receipt belongs to selected supplier and is RECEIVED", async () => {
   prismaMock = {
+    $queryRaw: async () => ["supplier_payments", "supplier_credit_transfers", "supplier_debt_audits"].map(table_name => ({ table_name })),
     $transaction: async (fn) =>
       fn({
         $queryRaw: async () => [{ id: "sup-1" }],
+        supplierDebtAudit: { findFirst: async () => null },
         supplier: {
           findFirst: async () => ({ id: "sup-1", businessId: "biz-1", isActive: true, debtAmount: new Prisma.Decimal("500000") }),
         },
@@ -237,6 +239,7 @@ test("VendorReturnsService validates linked receipt belongs to selected supplier
       "u-1",
       {
         supplierId: "sup-1",
+        requestId: "11111111-1111-4111-8111-111111111111",
         receiptId: "rec-missing",
         items: [{ variantId: "v-1", returnQty: 1 }],
       },

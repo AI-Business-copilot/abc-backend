@@ -131,7 +131,7 @@ export class VariantGeneratorService {
               sku,
               barcode,
               basePrice: defaults.basePrice ?? 0,
-              costPrice: defaults.costPrice ?? 0,
+              costPrice: 0,
               isActive: defaults.isActive ?? true,
             },
           });
@@ -251,7 +251,7 @@ export class VariantGeneratorService {
               sku: item.sku,
               barcode: item.barcode,
               basePrice: defaults.basePrice ?? 0,
-              costPrice: defaults.costPrice ?? 0,
+              costPrice: 0,
               isActive: defaults.isActive ?? true,
             },
           });

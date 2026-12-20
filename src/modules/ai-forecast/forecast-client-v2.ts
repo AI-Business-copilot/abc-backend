@@ -108,6 +108,7 @@ function drivers(value: unknown): ForecastDriver[] {
     const driver: ForecastDriver = { key: row.key, effect: finite(row.effect) };
     if (row.max_discount !== undefined) driver.maxDiscount = nonnegative(row.max_discount);
     if (row.days_in_14 !== undefined) driver.daysIn14 = nonnegative(row.days_in_14);
+    if (row.overlap_days !== undefined) driver.overlapDays = nonnegative(row.overlap_days);
     return driver;
   });
 }

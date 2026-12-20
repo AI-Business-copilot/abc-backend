@@ -1,4 +1,11 @@
+import { lockCostVariants, postInventoryCost } from "../inventory/inventory-cost";
 import { Prisma } from "@prisma/client";
+import { atomic, changeDebt } from "../purchases/purchases-transaction";
+import { createHash } from "node:crypto";
+import { uuid } from "../purchases/purchases.query";
+import { requireSupplierLedger, lockSupplier } from "../purchases/supplier-debt";
+import { validateReturnSource } from "../purchases/vendor-return-source";
+import { money } from "../purchases/purchases.input";
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import { HttpError } from "../../shared/http/http-error";
 import { lotHandling } from "../inventory/services/lot-handling";
@@ -15,6 +22,7 @@ export interface CreateVendorReturnItemInput {
 }
 
 export interface CreateVendorReturnInput {
+  requestId?: string;
   supplierId: string;
   receiptId?: string | null;
   returnCode?: string;
@@ -192,7 +200,9 @@ export class VendorReturnsService {
           lotId: item.lotItemId,
           lotItemId: item.lotItemId,
           returnQty: item.returnQty,
-          ...(isStaff ? {} : { returnUnitPrice: Number(item.returnUnitPrice) }),
+          ...(isStaff ? {} : { returnUnitPrice: Number(item.returnUnitPrice), unitCost: item.unitCost == null ? null : Number(item.unitCost),
+          stockCostValue: item.unitCost == null ? null : Number(item.unitCost.mul(item.returnQty).toFixed(2)),
+          costDifference: item.unitCost == null ? null : Number(item.unitCost.minus(item.returnUnitPrice).mul(item.returnQty).toFixed(2)) }),
           variant: variantObj,
           lot: item.lotItem
             ? {
@@ -211,7 +221,7 @@ export class VendorReturnsService {
         returnCode: vr.returnCode,
         createdAt: vr.createdAt,
         status: vr.status,
-        ...(isStaff ? {} : { totalReturnValue: Math.round(Number(vr.totalReturnValue)) }),
+        ...(isStaff ? {} : { totalReturnValue: Number(vr.totalReturnValue) }),
         supplierId: vr.supplierId,
         receiptId: vr.receiptId,
         receipt: vr.receipt ?? null,
@@ -326,6 +336,8 @@ export class VendorReturnsService {
       throw new HttpError(403, "Chỉ Chủ cửa hàng (OWNER) mới có quyền tạo phiếu trả hàng cho nhà cung cấp.");
     }
 
+    await requireSupplierLedger();
+    if (!body.receiptId) throw new HttpError(400, "Phiếu trả NCC phải chọn phiếu nhận gốc để đối chiếu giảm trừ.");
     if (!body.supplierId) {
       throw new HttpError(400, "Vui lòng chọn nhà cung cấp.");
     }
@@ -333,11 +345,25 @@ export class VendorReturnsService {
     if (!body.items || !Array.isArray(body.items) || body.items.length === 0) {
       throw new HttpError(400, "Phiếu trả hàng phải có ít nhất một sản phẩm.");
     }
+    const requestId = uuid(body.requestId, "requestId");
+    const requestFingerprint = createHash("sha256").update(JSON.stringify({ supplierId: body.supplierId, receiptId: body.receiptId, returnCode: body.returnCode?.trim() ?? null,
+      items: body.items.map(item => {
+        if (!item || !Number.isSafeInteger(Number(item.returnQty)) || Number(item.returnQty) <= 0 || (item.returnUnitPrice != null && !Number.isFinite(Number(item.returnUnitPrice)))) throw new HttpError(400, "Dòng trả hàng không hợp lệ.");
+        return { variantId: item.variantId, lotItemId: item.lotItemId || item.lotId || null, returnQty: Number(item.returnQty), returnUnitPrice: item.returnUnitPrice == null ? null : Number(item.returnUnitPrice), damaged: item.source === "DAMAGED_STOCK" || item.itemCondition === "DAMAGED_QUARANTINE" };
+      }).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))) })).digest("hex");
 
-    return await prisma.$transaction(
+    return await atomic(
       async (tx) => {
         // 1. Check Supplier & Row Lock
-        await tx.$queryRaw`SELECT id FROM "suppliers" WHERE id = ${body.supplierId}::uuid FOR UPDATE`;
+        await lockSupplier(tx, businessId, body.supplierId);
+        const prior = await tx.supplierDebtAudit.findFirst({ where: { id: requestId } });
+        if (prior) {
+          const detail = prior.detail as { fingerprint?: string; returnId?: string };
+          if (prior.businessId !== businessId || prior.supplierId !== body.supplierId || prior.createdBy !== userId || prior.action !== "VENDOR_RETURN" || detail.fingerprint !== requestFingerprint || !detail.returnId) throw new HttpError(409, "Mã phiếu trả đã được dùng cho nội dung khác.");
+          const saved = await tx.vendorReturn.findFirst({ where: { id: detail.returnId, businessId, supplierId: body.supplierId } });
+          if (!saved) throw new HttpError(409, "Cần đối chiếu lịch sử phiếu trả.");
+          return { ...saved, totalReturnValue: Number(saved.totalReturnValue), debtReduced: Number(saved.totalReturnValue), repeated: true };
+        }
 
         const supplier = await tx.supplier.findFirst({
           where: { id: body.supplierId, businessId },
@@ -365,12 +391,13 @@ export class VendorReturnsService {
         }
 
         // 2. Validate Items & Stock Lock
+        await lockCostVariants(tx, businessId, body.items.map(item => item.variantId));
         const validatedLines: Array<{
           variantId: string;
           lotItemId: string | null;
           returnQty: number;
           returnUnitPrice: number;
-          /** The cost of one unit: the lot's receipt cost, else the SKU's cost. Compared with the refund in the sales analysis. */
+          /** AVCO at posting; separate from the supplier credit price. */
           unitCost: number;
           isDamaged: boolean;
           balance: {
@@ -382,10 +409,11 @@ export class VendorReturnsService {
         }> = [];
 
         let totalReturnValue = 0;
+        const sourceRows = new Set<string>();
 
         for (const item of body.items) {
-          const returnQty = Math.trunc(Number(item.returnQty));
-          if (!Number.isFinite(returnQty) || returnQty <= 0) {
+          const returnQty = Number(item.returnQty);
+          if (!Number.isSafeInteger(returnQty) || returnQty <= 0) {
             throw new HttpError(400, "Số lượng trả hàng phải lớn hơn 0.");
           }
 
@@ -408,7 +436,7 @@ export class VendorReturnsService {
               where: {
                 businessId,
                 OR: [
-                  { id: passedLot },
+                  { id: passedLot, variantId: item.variantId },
                   { lotId: passedLot, variantId: item.variantId },
                 ],
               },
@@ -416,7 +444,8 @@ export class VendorReturnsService {
             if (lotItem?.isLockedForAudit) {
               throw new HttpError(409, "Lot is currently locked for stock audit (F07).");
             }
-            resolvedLotItemId = lotItem ? lotItem.id : passedLot;
+            if (!lotItem) throw new HttpError(400, "Lô trả không thuộc SKU/cửa hàng đã chọn.");
+            resolvedLotItemId = lotItem.id;
           }
 
           const balance = await tx.inventoryBalance.findFirst({
@@ -428,6 +457,9 @@ export class VendorReturnsService {
           });
 
           const isDamaged = item.source === "DAMAGED_STOCK" || item.itemCondition === "DAMAGED_QUARANTINE";
+          const sourceKey = `${balance?.id ?? "missing"}:${isDamaged}`;
+          if (sourceRows.has(sourceKey)) throw new HttpError(400, "SKU/lô và nguồn tồn bị lặp trên phiếu trả. Hãy gộp số lượng vào một dòng.");
+          sourceRows.add(sourceKey);
           const currentStock = isDamaged ? (balance?.damagedQuantity ?? 0) : (balance?.quantityOnHand ?? 0);
 
           if (returnQty > currentStock) {
@@ -437,15 +469,16 @@ export class VendorReturnsService {
           const returnUnitPrice =
             item.returnUnitPrice != null && Number.isFinite(Number(item.returnUnitPrice))
               ? Number(item.returnUnitPrice)
-              : Number(variant.costPrice);
+              : Number(variant.costPrice.toFixed(2));
 
           if (returnUnitPrice < 0) {
             throw new HttpError(400, "Đơn giá trả hàng không hợp lệ.");
           }
+          money(String(returnUnitPrice), "returnUnitPrice");
 
           totalReturnValue += returnQty * returnUnitPrice;
 
-          const unitCost = await returnedUnitCost(tx, businessId, resolvedLotItemId, variant.costPrice);
+          const unitCost = Number(variant.costPrice);
 
           validatedLines.push({
             variantId: item.variantId,
@@ -463,7 +496,9 @@ export class VendorReturnsService {
           });
         }
 
-        totalReturnValue = Math.round(totalReturnValue);
+        await validateReturnSource(tx, businessId, supplier.id, body.receiptId!, validatedLines);
+        totalReturnValue = Number(new Prisma.Decimal(totalReturnValue).toFixed(2));
+        money(String(totalReturnValue), "totalReturnValue", 14);
 
         // 3. Generate returnCode
         const timestamp = Date.now().toString().slice(-6);
@@ -491,6 +526,8 @@ export class VendorReturnsService {
 
         // 5. Deduct Stock & Record Immutable Ledger
         for (const line of validatedLines) {
+          const valuation = await postInventoryCost(tx, { businessId, variantId: line.variantId, quantityChanged: -line.returnQty,
+            referenceDocType: "VENDOR_RETURN", referenceDocId: vendorReturn.id, createdBy: userId });
           await tx.vendorReturnItem.create({
             data: {
               returnId: vendorReturn.id,
@@ -498,7 +535,7 @@ export class VendorReturnsService {
               lotItemId: line.lotItemId,
               returnQty: line.returnQty,
               returnUnitPrice: line.returnUnitPrice,
-              unitCost: line.unitCost,
+              unitCost: valuation.unitCost,
             },
           });
 
@@ -529,7 +566,7 @@ export class VendorReturnsService {
             if (line.lotItemId) await releaseQuarantine(tx, line.lotItemId, line.returnQty);
           }
 
-          const totalCostValue = -Math.round(line.returnQty * line.returnUnitPrice * 100) / 100;
+          const totalCostValue = valuation.valueChanged;
 
           await tx.inventoryLedger.create({
             data: {
@@ -539,7 +576,7 @@ export class VendorReturnsService {
               transactionType: "VENDOR_RETURN",
               quantityChanged: -line.returnQty,
               balanceAfter: newOnHand,
-              unitCost: line.returnUnitPrice,
+              unitCost: valuation.unitCost,
               totalCostValue,
               referenceDocType: "VENDOR_RETURN",
               referenceDocId: vendorReturn.id,
@@ -549,15 +586,9 @@ export class VendorReturnsService {
         }
 
         // 6. Supplier Debt Reduction
-        await tx.supplier.update({
-          where: { id: supplier.id },
-          data: {
-            debtAmount: {
-              decrement: totalReturnValue,
-            },
-            updatedAt: new Date(),
-          },
-        });
+        await changeDebt(tx, businessId, supplier.id, new Prisma.Decimal(totalReturnValue).negated());
+        await tx.supplierDebtAudit.create({ data: { id: requestId, businessId, supplierId: supplier.id, action: "VENDOR_RETURN", createdBy: userId,
+          detail: { fingerprint: requestFingerprint, returnId: vendorReturn.id, returnCode, reason: "Ghi nhận giảm trừ từ phiếu trả NCC" } } });
 
         return {
           ...vendorReturn,
@@ -565,7 +596,6 @@ export class VendorReturnsService {
           debtReduced: totalReturnValue,
         };
       },
-      { maxWait: 10000, timeout: 20000 },
     );
   }
 
@@ -642,7 +672,9 @@ export class VendorReturnsService {
         lotId: item.lotItemId,
         lotItemId: item.lotItemId,
         returnQty: item.returnQty,
-        ...(isStaff ? {} : { returnUnitPrice: Number(item.returnUnitPrice) }),
+        ...(isStaff ? {} : { returnUnitPrice: Number(item.returnUnitPrice), unitCost: item.unitCost == null ? null : Number(item.unitCost),
+          stockCostValue: item.unitCost == null ? null : Number(item.unitCost.mul(item.returnQty).toFixed(2)),
+          costDifference: item.unitCost == null ? null : Number(item.unitCost.minus(item.returnUnitPrice).mul(item.returnQty).toFixed(2)) }),
         variant: variantObj,
         lot: item.lotItem
           ? {

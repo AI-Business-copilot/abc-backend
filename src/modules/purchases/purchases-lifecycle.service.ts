@@ -1,3 +1,4 @@
+import { supplierStatementService } from "./supplier-statement.service";
 import { validateSupplierOrder } from "./supplier-order";
 import { Prisma } from "@prisma/client";
 import { HttpError } from "../../shared/http/http-error";
@@ -109,38 +110,9 @@ export class PurchasesLifecycleService {
   }
 
   async reconcileDebt(businessId: string, authUserId: string, supplierId: string, value?: unknown) {
-    const id = uuid(supplierId, "supplierId");
-    const body = value === undefined ? undefined : object(value);
-    if (body && body.apply !== true) throw new HttpError(400, "Explicit apply: true is required to reconcile supplier debt.");
-    return atomic(async (tx) => {
-      const userId = await actor(tx, authUserId);
-      if (body) await requirePurchaseOwner(tx, businessId, userId);
-      const supplier = await supplierInBusiness(tx, businessId, id);
-      const [receipts, returns] = await Promise.all([
-        tx.purchaseReceipt.aggregate({ where: { businessId, supplierId: id, status: "RECEIVED" }, _sum: { totalAmount: true, paidAmount: true } }),
-        tx.vendorReturn.aggregate({ where: { businessId, supplierId: id, status: "COMPLETED" }, _sum: { totalReturnValue: true } }),
-      ]);
-      const receiptDebt = new Prisma.Decimal(receipts._sum.totalAmount ?? 0).minus(receipts._sum.paidAmount ?? 0);
-      const returnCredit = new Prisma.Decimal(returns._sum.totalReturnValue ?? 0);
-      const calculatedDebt = receiptDebt.minus(returnCredit);
-      const storedDebt = new Prisma.Decimal(supplier.debtAmount ?? 0);
-      // Expected stored amount prevents a preview from overwriting intervening changes.
-      if (body) {
-        const expected = body.expectedDebtAmount;
-        if (typeof expected !== "string" || !/^-?\d+(\.\d{1,2})?$/.test(expected)) throw new HttpError(400, "expectedDebtAmount must match the preview storedDebtAmount.");
-        money(expected.replace(/^-/, ""), "expectedDebtAmount");
-        if (!storedDebt.eq(expected)) throw new HttpError(409, "Supplier debt changed since preview. Preview again.");
-        if (calculatedDebt.abs().gte("1000000000000")) throw new HttpError(400, "Calculated debt exceeds database precision.");
-        await tx.supplier.update({ where: { id }, data: { debtAmount: calculatedDebt } });
-      }
-      return {
-        supplierId: id, storedDebtAmount: storedDebt.toFixed(2), receiptDebtAmount: receiptDebt.toFixed(2),
-        vendorReturnCreditAmount: returnCredit.toFixed(2), calculatedDebtAmount: calculatedDebt.toFixed(2),
-        difference: calculatedDebt.minus(storedDebt).toFixed(2), applied: Boolean(body),
-        basis: "Received purchase receipts minus completed vendor returns. Opening debt and external adjustments are not included.",
-      };
-    });
+    return supplierStatementService.reconcile(businessId, authUserId, supplierId, value);
   }
+
 }
 
 export const purchasesLifecycleService = new PurchasesLifecycleService();

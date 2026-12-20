@@ -21,6 +21,6 @@ router.post("/suppliers/:id/products/import/preview", requirePermission("invento
   res.json(await previewSupplierImport(String(res.locals.businessId), String(req.params.id), req.file!, mapping(req), req.body.priceBasis));
 });
 router.post("/suppliers/:id/products/import/confirm", requirePermission("inventory.receive"), requirePermission("products.manage"), workbook, async (req, res) => {
-  res.json(await confirmSupplierImport(String(res.locals.businessId), String(req.params.id), req.file!, mapping(req), req.body.digest, req.body.priceBasis));
+  res.json(await confirmSupplierImport(String(res.locals.businessId), String(req.params.id), req.file!, mapping(req), req.body.digest, req.body.priceBasis, req.identity!.id));
 });
 export default router;
