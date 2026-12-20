@@ -1226,43 +1226,26 @@ export class ScrapService {
         _sum: { quantityOnHand: true },
       });
       const totalCost = new Prisma.Decimal(order.unitCost).mul(effectiveQty);
+      // One row per approved order, so the stock log shows the order once. A legacy order's units
+      // already left the sellable count when it was raised, so the row moves no quantity for them.
+      // A new order only marked them: the shelf gives them up now, so the row carries the loss.
+      // A damage order writes its broken units off here instead of on a separate disposal row.
+      const ledgerQty =
+        order.scrapScope === "SELLABLE_UNITS"
+          ? legacyHeld ? 0 : effectiveQty
+          : order.scrapScope === "DEFECTIVE_UNITS"
+            ? disposalQty
+            : effectiveQty;
       await tx.inventoryLedger.create({
         data: {
           businessId,
           variantId: order.variantId,
           lotItemId: order.lotItemId,
           transactionType: "SCRAP_DISPOSAL",
-          // A legacy order's units already left the sellable count when it was raised, so this
-          // row moves no quantity for them. A new order only marked them: the shelf gives them
-          // up now, so the row carries the loss. A damage order moves nothing here either: its
-          // units are reclassified as broken, and the disposal row below writes them off.
-          quantityChanged:
-            order.scrapScope === "SELLABLE_UNITS"
-              ? legacyHeld ? 0 : -effectiveQty
-              : order.scrapScope === "DEFECTIVE_UNITS"
-                ? 0
-                : -effectiveQty,
+          quantityChanged: -ledgerQty,
           balanceAfter: variantTotal._sum.quantityOnHand ?? 0,
           unitCost: order.unitCost,
-          totalCostValue: totalCost,
-          referenceDocType: "SCRAP_ORDER",
-          referenceDocId: scrapOrderId,
-          createdBy: actor.userId,
-        },
-      });
-
-      // The row the physical destruction leaves behind. A damage order writes its broken units off
-      // here; for the other orders the stock was already written off, so this row moves no quantity.
-      await tx.inventoryLedger.create({
-        data: {
-          businessId,
-          variantId: order.variantId,
-          lotItemId: order.lotItemId,
-          transactionType: "SCRAP_PHYSICALLY_DISPOSED",
-          quantityChanged: disposalQty > 0 ? -disposalQty : 0,
-          balanceAfter: variantTotal._sum.quantityOnHand ?? 0,
-          unitCost: order.unitCost,
-          totalCostValue: new Prisma.Decimal(order.unitCost).mul(disposalQty),
+          totalCostValue: new Prisma.Decimal(order.unitCost).mul(ledgerQty),
           referenceDocType: "SCRAP_ORDER",
           referenceDocId: scrapOrderId,
           createdBy: actor.userId,

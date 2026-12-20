@@ -42,7 +42,7 @@ const LEDGER_LABELS: Record<string, string> = {
   VENDOR_RETURN: "Trả nhà cung cấp",
   STOCK_ADJUSTMENT_IN: "Cân chỉnh tăng",
   STOCK_ADJUSTMENT_OUT: "Cân chỉnh giảm",
-  SCRAP_DISPOSAL: "Hủy hàng",
+  SCRAP_DISPOSAL: "Xuất hủy hàng hỏng",
   SCRAP_HELD: "Tạm giữ để hủy",
 };
 
