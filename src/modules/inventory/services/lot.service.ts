@@ -281,7 +281,8 @@ export class LotService {
       damaged: item.inventoryBalances.reduce((sum, balance) => sum + balance.damagedQuantity, 0),
       // The share of the broken units that an F07 count found, so F08 knows what to offer.
       damagedFromAudit: item.inventoryBalances.reduce((sum, balance) => sum + (balance.damagedFromAudit ?? 0), 0),
-      // The units waiting for a scrap decision: they are off the shelf but not lost yet.
+      // The units marked by a scrap order waiting for a decision. A new order only marks them:
+      // they stay on the shelf until the Owner approves.
       held: item.inventoryBalances.reduce((sum, balance) => sum + balance.heldQuantity, 0),
       // The broken units of the lot: the damaged bucket holds them, and the marker of the units
       // staff pulled off the shelf as defective keeps them visible when the count does not know them.
@@ -1291,6 +1292,7 @@ export class LotService {
         expirationDate: true,
         lot: { select: { lotNumber: true } },
         variant: { select: { sku: true } },
+        scrapOrders: { where: { status: "PENDING" }, select: { scrapCode: true }, take: 1 },
       },
     });
 
@@ -1301,10 +1303,13 @@ export class LotService {
     }
 
     const blocked = items
-      .map((item) => ({
-        item,
-        verdict: this.canSellFromLot(item.status, item.expirationDate),
-      }))
+      .map((item) => {
+        const scrapOrder = item.scrapOrders[0];
+        const verdict = scrapOrder
+          ? { allowed: false, reason: `Đang chờ duyệt phiếu hủy ${scrapOrder.scrapCode}` }
+          : this.canSellFromLot(item.status, item.expirationDate);
+        return { item, verdict };
+      })
       .filter((entry) => !entry.verdict.allowed);
 
     if (blocked.length > 0) {

@@ -846,7 +846,9 @@ class InventoryService {
       const heldQuantity = item.inventoryBalances.reduce((sum, balance) => sum + (balance.heldQuantity ?? 0), 0);
       const scrapOrder = item.scrapOrders[0] ?? null;
       const lotHandling = handling.get(item.id);
-      const saleBlock = item.status === "SCRAPPED" ? "Đã hủy"
+      const saleBlock = scrapOrder
+        ? `Đang chờ duyệt phiếu hủy ${scrapOrder.scrapCode}`
+        : item.status === "SCRAPPED" ? "Đã hủy"
         : item.status === "QUARANTINED" ? "Đang cách ly"
           : lotHandling?.stage === "EXPIRED" ? "Đã hết hạn"
             : lotHandling?.stage === "AT_MARK" ? `Đã đến mốc xử lý cận date (${lotHandling.markDate.split("-").reverse().join("/")})`
@@ -864,7 +866,9 @@ class InventoryService {
         quantityOnHand: onHand,
         onHand,
         damagedQuantity,
-        // The units waiting for a scrap decision: they left the shelf and are not sellable.
+        // The units marked by a scrap order waiting for a decision. A new order only marks
+        // them: they stay on the shelf until the Owner approves. An order raised before the
+        // marker existed took them off the shelf already.
         heldQuantity,
         // A lot whose scrap decision is still open cannot be put into an audit: the audit lock
         // would block the scrap approval and the audit application would rewrite the stock the

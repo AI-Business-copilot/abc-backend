@@ -10,6 +10,7 @@ import { promotionsService } from "../promotions/promotions.service";
 import type { PromotionCartLine } from "../promotions/promotion-calculator";
 import type { LotSegment } from "../promotions/lot-promotion";
 import { loadLotHandling } from "../inventory/services/lot-handling";
+import { LotStatusService } from "../inventory/services/lot-status.service";
 import { decryptPaymentCredentials, encryptPaymentCredentials, environmentPayosCredentials, orderPayosCredentials } from "../businesses/payment-credentials";
 import { payosSignature } from "./payos.client";
 import { requireBankOwner } from "../businesses/bank-settings.service";
@@ -74,12 +75,17 @@ export async function allocateStock(tx: Prisma.TransactionClient, businessId: st
         // the balance, so the lot status is what keeps the goods off the shelf.
         ? { lotItem: { is: { businessId, variantId, expirationDate: { gte: today }, status: { not: "QUARANTINED" } } } }
         : { lotItemId: null })
-    }, include: { lotItem: { include: { lot: { select: { lotNumber: true } } } } },
+    }, include: { lotItem: { include: { lot: { select: { lotNumber: true } }, scrapOrders: { where: { status: "PENDING" }, select: { scrapCode: true }, take: 1 } } } },
   });
   balances.sort((a, b) => (a.lotItem?.expirationDate.getTime() ?? 0) - (b.lotItem?.expirationDate.getTime() ?? 0) || a.id.localeCompare(b.id));
   // A lot stops selling at its near-expiry handling mark (the SKU's, or earlier when the supplier's return window opens
   // earlier): from then on it goes back to the supplier or is quarantined, so the till does not take from it.
   const atMark: Array<{ lotNumber: string; markDate: string }> = [];
+  // A lot whose goods are expired or close to it is not sold any more: the same rule the checkout check applies.
+  const unusable: Array<{ lotNumber: string; daysLeft: number }> = [];
+  // A lot with a scrap order waiting for the Owner is frozen: the goods are being judged, so the till does not sell them.
+  const waitingScrap: Array<{ lotNumber: string; scrapCode: string }> = [];
+  const lotStatusService = new LotStatusService();
   let sellable = balances;
   if (variant.template.hasLotTracking && balances.length) {
     const lots = [...new Map(balances.flatMap((balance) => balance.lotItem ? [[balance.lotItem.id, balance.lotItem] as const] : [])).values()];
@@ -88,9 +94,20 @@ export async function allocateStock(tx: Prisma.TransactionClient, businessId: st
     })), { db: tx, today: today.toISOString().slice(0, 10), withReturns: false });
     const numberOf = new Map(lots.map((lot) => [lot.id, lot.lot?.lotNumber ?? lot.id]));
     sellable = balances.filter((balance) => {
+      const lotItem = balance.lotItem;
       const lot = balance.lotItemId ? handling.get(balance.lotItemId) : undefined;
+      const blocked = balance.quantityOnHand > 0;
+      if (lotItem && lotStatusService.getEffectiveStatus(lotItem.status, lotItem.expirationDate) === "UNUSABLE") {
+        if (blocked) unusable.push({ lotNumber: numberOf.get(lotItem.id) ?? lotItem.id, daysLeft: lotStatusService.getDaysUntilExpiry(lotItem.expirationDate) });
+        return false;
+      }
+      const pendingScrap = lotItem?.scrapOrders[0];
+      if (pendingScrap) {
+        if (blocked) waitingScrap.push({ lotNumber: numberOf.get(lotItem.id) ?? lotItem.id, scrapCode: pendingScrap.scrapCode });
+        return false;
+      }
       if (!lot || lot.stage === "BEFORE_MARK") return true;
-      if (balance.quantityOnHand > 0) atMark.push({ lotNumber: numberOf.get(lot.lotItemId) ?? lot.lotItemId, markDate: lot.markDate });
+      if (blocked) atMark.push({ lotNumber: numberOf.get(lot.lotItemId) ?? lot.lotItemId, markDate: lot.markDate });
       return false;
     });
   }
@@ -106,6 +123,14 @@ export async function allocateStock(tx: Prisma.TransactionClient, businessId: st
   if (remaining && atMark.length) {
     const lots = atMark.map((lot) => `${lot.lotNumber} (mốc ${lot.markDate.split("-").reverse().join("/")})`).join(", ");
     throw new HttpError(409, `Không đủ hàng bán được cho SKU ${variant.sku}: lô ${lots} đã đến mốc xử lý cận date nên không được bán nữa — hãy trả nhà cung cấp hoặc cách ly.`);
+  }
+  if (remaining && unusable.length) {
+    const lots = unusable.map((lot) => `${lot.lotNumber} (${lot.daysLeft <= 0 ? "đã hết hạn" : `còn ${lot.daysLeft} ngày`})`).join(", ");
+    throw new HttpError(409, `Không đủ hàng bán được cho SKU ${variant.sku}: lô ${lots} đã hết hạn hoặc cận hạn nên không được bán nữa — hãy lập phiếu hủy.`);
+  }
+  if (remaining && waitingScrap.length) {
+    const lots = waitingScrap.map((lot) => `${lot.lotNumber} (phiếu hủy ${lot.scrapCode})`).join(", ");
+    throw new HttpError(409, `Không đủ hàng bán được cho SKU ${variant.sku}: lô ${lots} đang chờ duyệt phiếu hủy nên không được bán nữa — hãy chờ chủ cửa hàng xử lý phiếu.`);
   }
   if (remaining) throw new HttpError(409, `Insufficient sellable stock for SKU ${variant.sku}.`);
   return { variant, allocations };
