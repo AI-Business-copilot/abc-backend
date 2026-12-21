@@ -10,7 +10,7 @@ import { correctionsOf, loadAccuracyWindows, measureAccuracy, levelWindows, type
 import { loadPromotionContext } from "../ai-forecast/forecast-context";
 import type { ForecastFactors } from "../ai-forecast/forecast-factors";
 import { factorsOf, loadFactorEvidence } from "../ai-forecast/forecast-factors.service";
-import { pastCorrections, type PastCorrection } from "../ai-forecast/forecast-backtest-corrections";
+import { pastCorrections, withPastDecisions, type PastCorrection } from "../ai-forecast/forecast-backtest-corrections";
 import { adjustmentsOf } from "../ai-forecast/forecast-factors";
 import { persistForecasts, persistReplenishment } from "../ai-forecast/replenishment.service";
 import { analyze, withoutLowStockCoveredBy } from "./engine";
@@ -427,7 +427,7 @@ export class AiInsightsService {
           const evidence = await loadFactorEvidence(businessId, snapshot.variants, today, settings.forecast.closedRanges);
           factors = factorsOf(evidence);
           const level = levelWindows(evidence.days, windows);
-          corrections = correctionsOf(level);
+          corrections = withPastDecisions(snapshot.asOf, correctionsOf(level), level);
           backtestCorrections = pastCorrections(snapshot.asOf, evidence, level, ids);
         } catch (error) {
           console.error(`Forecast factors unavailable for business ${businessId}.`, error);

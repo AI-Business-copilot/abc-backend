@@ -71,7 +71,7 @@ function backtest(value: unknown): BacktestScore {
   return result;
 }
 
-/** The scored weeks: one per counted week, newest first, each a valid day with every method's 7-day total. */
+/** The scored weeks: one per counted week, newest first, each a valid day with every method's total over its scored days. */
 function backtestWeeks(value: unknown, count: number): BacktestWeek[] {
   if (!Array.isArray(value) || value.length !== count) return fail();
   const weeks = value.map((entry): BacktestWeek => {
@@ -82,6 +82,10 @@ function backtestWeeks(value: unknown, count: number): BacktestWeek[] {
       weekday: nonnegative(row.weekday), ses: nonnegative(row.ses), croston: nonnegative(row.croston),
     };
     if (row.served !== undefined) week.served = nonnegative(row.served);
+    if (row.days !== undefined) {
+      if (!Number.isInteger(row.days) || (row.days as number) < 1 || (row.days as number) > 7) return fail();
+      week.days = row.days as number;
+    }
     return week;
   });
   if (weeks.some((week, index) => index > 0 && week.asOf >= weeks[index - 1].asOf)) return fail();

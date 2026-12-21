@@ -7,6 +7,7 @@ import { resolveSupply, type LeadTimeHistory, type SupplierOption } from "../../
 import { IMPORTANCE_MIN_AGE_DAYS, classifyImportance } from "../../ai-forecast/safety-stock";
 import { MAX_FORECAST_DISCOUNT } from "../../ai-forecast/forecast-context";
 import {
+  FORECAST_HISTORY_DAYS,
   SALES_WINDOW_DAYS,
   type IncomingSupply,
   type OrderReceipt,
@@ -173,6 +174,9 @@ function returnOf(handling: LotHandling | undefined): { returnable: boolean | nu
 export async function buildSnapshot(businessId: string, today: string, options: SnapshotOptions = {}): Promise<Snapshot> {
   const asOf = addDays(today, -1);
   const from = windowStart(asOf);
+  // Sales and stock movements are read over the forecast's longer history; the rules get its last SALES_WINDOW_DAYS.
+  const longFrom = addDays(asOf, -(FORECAST_HISTORY_DAYS - 1));
+  const tail = FORECAST_HISTORY_DAYS - SALES_WINDOW_DAYS;
   const ids = options.variantIds ? [...options.variantIds] : options.variantId ? [options.variantId] : null;
   if (ids && ids.length === 0) return { asOf, today, variants: [] };
   // Limits every query to the requested products when only some of them are needed (the rest of the shop is not read).
@@ -269,7 +273,7 @@ export async function buildSnapshot(businessId: string, today: string, options: 
              "gross_sales"::float8 AS "grossAmount", "discount_amount"::float8 AS "discountAmount"
       FROM "channel_daily_product_metrics"
       WHERE "business_id" = ${businessId}::uuid AND "channel" = 'POS'
-        AND "metric_date" BETWEEN ${from}::date AND ${asOf}::date
+        AND "metric_date" BETWEEN ${longFrom}::date AND ${asOf}::date
         ${only('"variant_id"')}
     `),
     unlessStockOnly(() => prisma.$queryRaw<Array<{ variantId: string; lastSale: string }>>`
@@ -286,7 +290,7 @@ export async function buildSnapshot(businessId: string, today: string, options: 
              COALESCE(-SUM("quantity_changed") FILTER (WHERE "transaction_type" = 'POS_SALE'), 0)::int AS "sold"
       FROM "inventory_ledger"
       WHERE "business_id" = ${businessId}::uuid
-        AND ("created_at" AT TIME ZONE 'Asia/Ho_Chi_Minh')::date >= ${from}::date
+        AND ("created_at" AT TIME ZONE 'Asia/Ho_Chi_Minh')::date >= ${longFrom}::date
         ${only('"variant_id"')}
       GROUP BY 1, 2
     `),
@@ -381,11 +385,11 @@ export async function buildSnapshot(businessId: string, today: string, options: 
   const ledgerSalesById = new Map<string, number[]>();
   const ledgerTotalsById = new Map(ledgerTotals.map((row) => [row.variantId, row]));
   for (const row of ledgerDays) {
-    const series = changesById.get(row.variantId) ?? new Array<number>(SALES_WINDOW_DAYS + 1).fill(0);
-    const sold = ledgerSalesById.get(row.variantId) ?? new Array<number>(SALES_WINDOW_DAYS + 1).fill(0);
-    const index = daysBetween(from, row.day);
+    const series = changesById.get(row.variantId) ?? new Array<number>(FORECAST_HISTORY_DAYS + 1).fill(0);
+    const sold = ledgerSalesById.get(row.variantId) ?? new Array<number>(FORECAST_HISTORY_DAYS + 1).fill(0);
+    const index = daysBetween(longFrom, row.day);
     // The extra last slot holds today's movements, which must be undone to get yesterday's closing stock.
-    if (index >= 0 && index <= SALES_WINDOW_DAYS) {
+    if (index >= 0 && index <= FORECAST_HISTORY_DAYS) {
       series[index] += row.change;
       sold[index] += row.sold;
     }
@@ -421,11 +425,11 @@ export async function buildSnapshot(businessId: string, today: string, options: 
   const grossSalesById = new Map<string, number[]>();
   const discountById = new Map<string, number[]>();
   for (const row of sales) {
-    const series = salesById.get(row.variantId) ?? new Array<number>(SALES_WINDOW_DAYS).fill(0);
-    const gross = grossSalesById.get(row.variantId) ?? new Array<number>(SALES_WINDOW_DAYS).fill(0);
-    const discount = discountById.get(row.variantId) ?? new Array<number>(SALES_WINDOW_DAYS).fill(0);
-    const index = daysBetween(from, row.day);
-    if (index >= 0 && index < SALES_WINDOW_DAYS) {
+    const series = salesById.get(row.variantId) ?? new Array<number>(FORECAST_HISTORY_DAYS).fill(0);
+    const gross = grossSalesById.get(row.variantId) ?? new Array<number>(FORECAST_HISTORY_DAYS).fill(0);
+    const discount = discountById.get(row.variantId) ?? new Array<number>(FORECAST_HISTORY_DAYS).fill(0);
+    const index = daysBetween(longFrom, row.day);
+    if (index >= 0 && index < FORECAST_HISTORY_DAYS) {
       series[index] += row.units;
       gross[index] += row.grossUnits;
       discount[index] = row.grossAmount > 0 ? Math.min(MAX_FORECAST_DISCOUNT, Math.max(0, row.discountAmount / row.grossAmount)) : 0;
@@ -441,21 +445,22 @@ export async function buildSnapshot(businessId: string, today: string, options: 
     asOf,
     today,
     variants: variants.map((row): VariantSnapshot => {
-      const dailySales = salesById.get(row.id) ?? new Array<number>(SALES_WINDOW_DAYS).fill(0);
+      const dailySales = (salesById.get(row.id) ?? new Array<number>(FORECAST_HISTORY_DAYS).fill(0)).slice(tail);
       const ageDays = Math.max(0, row.ageDays ?? 365);
       const sold30 = sumLast(dailySales, 30);
       const lastSale = lastSaleById.get(row.id);
       const stock = stockById.get(row.id);
-      const changes = changesById.get(row.id) ?? new Array<number>(SALES_WINDOW_DAYS + 1).fill(0);
-      const stockoutDays = computeStockoutDays(onHandById.get(row.id) ?? 0, changes).slice(0, SALES_WINDOW_DAYS);
-      const grossDailySales = grossSalesById.get(row.id) ?? new Array<number>(SALES_WINDOW_DAYS).fill(0);
+      const changes = changesById.get(row.id) ?? new Array<number>(FORECAST_HISTORY_DAYS + 1).fill(0);
+      // Walked back from today's stock, so the rules' last 60 days come out the same as from a 60-day ledger.
+      const stockoutDays = computeStockoutDays(onHandById.get(row.id) ?? 0, changes).slice(tail, FORECAST_HISTORY_DAYS);
+      const grossDailySales = grossSalesById.get(row.id) ?? new Array<number>(FORECAST_HISTORY_DAYS).fill(0);
       const totals = ledgerTotalsById.get(row.id);
       const forecastStockoutDays = verifiedStockoutDays(
         onHandById.get(row.id) ?? 0, changes,
-        ledgerSalesById.get(row.id) ?? new Array<number>(SALES_WINDOW_DAYS + 1).fill(0),
+        ledgerSalesById.get(row.id) ?? new Array<number>(FORECAST_HISTORY_DAYS + 1).fill(0),
         grossDailySales, totals?.total ?? 0, totals?.undated ? 0 : totals?.count ?? 0,
-        totals?.firstDay ? Math.max(0, daysBetween(addDays(today, -SALES_WINDOW_DAYS), totals.firstDay)) : 0,
-      ).slice(0, SALES_WINDOW_DAYS);
+        totals?.firstDay ? Math.max(0, daysBetween(longFrom, totals.firstDay)) : 0,
+      ).slice(0, FORECAST_HISTORY_DAYS);
       const recentStockout = stockoutDays.slice(-30).some(Boolean);
       return {
         variantId: row.id,
@@ -485,7 +490,7 @@ export async function buildSnapshot(businessId: string, today: string, options: 
         basePrice: row.basePrice,
         productTemplateId: row.templateId,
         categoryId: row.categoryId,
-        historyDiscount: discountById.get(row.id) ?? new Array<number>(SALES_WINDOW_DAYS).fill(0),
+        historyDiscount: discountById.get(row.id) ?? new Array<number>(FORECAST_HISTORY_DAYS).fill(0),
         incoming: (incomingByVariant.get(row.id) ?? []).sort((a, b) => a.arrivalDate.localeCompare(b.arrivalDate)),
         supply: resolveSupply(
           row,

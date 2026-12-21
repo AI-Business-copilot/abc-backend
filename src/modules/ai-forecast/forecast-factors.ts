@@ -39,16 +39,21 @@ export const EVENT_SPECS: Record<string, { group: EventGroup; pre: number; durin
   back_to_school: { group: "school", pre: 14, during: 1, post: 5 },
 };
 
-/** What each factor needs before it is trusted, and how strongly a thin estimate is pulled back to "no change". */
+/**
+ * What each factor needs before it is trusted, and how strongly a thin estimate is pulled back to "no change". `prior` counts
+ * independent evidence, not product-days: weeks for the weekday pattern, occasions (a promotion, one coming round of an
+ * event) for the others. Products sold on the same days share whatever moved the shop then (a crowd, the weather), so a shop
+ * with fifty products has not seen a promotion fifty times more often than a shop with one.
+ */
 export const FACTOR_RULES = {
-  weekday: { minWeeks: 8, minBlocks: 40, minPlainDays: 5, prior: 30, min: 0.7, max: 1.3 },
-  promotion: { minOccasions: 3, minDays: 30, minDiscount: 0.05, planTolerance: 0.05, prior: 20, min: 0.5, max: 2 },
-  event: { minOccasions: 2, minDays: 20, prior: 15, min: 0.5, max: 2 },
+  weekday: { minWeeks: 8, minBlocks: 40, minPlainDays: 5, prior: 4, min: 0.7, max: 1.3 },
+  promotion: { minOccasions: 3, minDays: 30, minDiscount: 0.05, planTolerance: 0.05, prior: 3, min: 0.5, max: 2 },
+  event: { minOccasions: 2, minDays: 20, prior: 3, min: 0.5, max: 2 },
   /**
    * Promotion days inside an event phase, as a context of their own: what they sold beyond the weekday, promotion and event
    * factors multiplied together. Pulled towards 1 (the plain product) until its own occasions say otherwise.
    */
-  promoEvent: { minOccasions: 2, minDays: 20, prior: 15, min: 0.5, max: 2 },
+  promoEvent: { minOccasions: 2, minDays: 20, prior: 3, min: 0.5, max: 2 },
   /** A factor closer to 1 than this is not worth a correction. */
   minDeviation: 0.05,
   /** The newest weeks are kept aside to check that a weekday pattern learned from the older ones would have helped. */
@@ -253,8 +258,47 @@ function ratio(days: readonly FactorDay[], level: (day: FactorDay) => number | n
   return { raw: expected > 0 ? actual / expected : null, count };
 }
 
-/** Pulls a thin estimate towards `toward`: with n days as strong as `prior` it moves halfway. */
+/** Pulls a thin estimate towards `toward`: with n weeks or occasions as many as `prior` it moves halfway. */
 const shrink = (raw: number, n: number, prior: number, toward = 1) => toward + (raw - toward) * (n / (n + prior));
+
+/** The distinct weeks or occasions among the days that count, `key` naming the ones each day belongs to. */
+function independent(days: readonly FactorDay[], level: (day: FactorDay) => number | null, key: (day: FactorDay) => string[]) {
+  return new Set(days.filter((day) => level(day) !== null).flatMap(key)).size;
+}
+const weekOf = (day: FactorDay) => [day.asOf];
+
+/**
+ * Scales positive multipliers by one common k and clamps them to [min, max], with k found by bisection so that their mean
+ * is exactly 1 (clamping after a plain rescale would move the mean). The mean only grows with k and runs from `min` (k = 0)
+ * to `max` (every value clamped high), so a k exists whenever min <= 1 <= max.
+ */
+export function boundedNormalize(values: readonly number[], min: number, max: number): number[] {
+  const scaled = (k: number) => values.map((value) => clamp(k * value, min, max));
+  const meanAt = (k: number) => scaled(k).reduce((sum, value) => sum + value, 0) / values.length;
+  let low = 0;
+  let high = max / Math.max(Math.min(...values), 1e-9);
+  for (let step = 0; step < 100 && high - low > 1e-12; step += 1) {
+    const middle = (low + high) / 2;
+    if (meanAt(middle) < 1) low = middle;
+    else high = middle;
+  }
+  return scaled((low + high) / 2);
+}
+
+/**
+ * Rounds to three decimals and puts the rounding drift (a few thousandths) on the value with the most evidence that stays
+ * within [min, max], so the rounded multipliers still average exactly 1.
+ */
+export function roundKeepingMean(values: readonly number[], counts: readonly number[], min: number, max: number): number[] {
+  const milli = values.map((value) => Math.round(value * 1000));
+  const drift = values.length * 1000 - milli.reduce((sum, value) => sum + value, 0);
+  if (drift !== 0) {
+    const order = milli.map((_, index) => index).sort((a, b) => counts[b] - counts[a]);
+    const target = order.find((index) => milli[index] + drift >= min * 1000 && milli[index] + drift <= max * 1000);
+    if (target !== undefined) milli[target] += drift;
+  }
+  return milli.map((value) => value / 1000);
+}
 
 /**
  * Error of the level-adjusted forecast over the days (times `base`, what applies anyway), with and without the factor,
@@ -370,9 +414,13 @@ function weekdayFactor(days: readonly FactorDay[], level: (day: FactorDay) => nu
     const raw = Array.from({ length: 7 }, (_, weekday) => ratio(subset.filter((day) => day.weekday === weekday), lv));
     if (raw.some((entry) => entry.raw === null)) return null;
     const mean = raw.reduce((sum, entry) => sum + (entry.raw as number), 0) / 7;
-    return raw.map((entry) => clamp(shrink((entry.raw as number) / mean, entry.count, rules.prior), rules.min, rules.max));
+    // Shrinking weekdays with unequal evidence and clamping both move the mean, so the pattern is normalized last.
+    const weeksOf = (weekday: number) => independent(subset.filter((day) => day.weekday === weekday), lv, weekOf);
+    const shrunk = raw.map((entry, weekday) => shrink((entry.raw as number) / mean, weeksOf(weekday), rules.prior));
+    return boundedNormalize(shrunk, rules.min, rules.max);
   };
   const values = fit(usable);
+  const counts = Array.from({ length: 7 }, (_, weekday) => usable.filter((day) => day.weekday === weekday).length);
   const { train, test } = splitByWeeks(usable);
   const learned = fit(train);
   const check = learned && test.length ? checkOn(test, levelsOf(test), (day) => learned[day.weekday], (day) => day.day) : null;
@@ -380,7 +428,7 @@ function weekdayFactor(days: readonly FactorDay[], level: (day: FactorDay) => nu
   const enough = weeks >= rules.minWeeks && blocks >= rules.minBlocks;
   return {
     key: "WEEKDAY", scope: "SHOP", segment: null, ...decide(enough, deviation, check),
-    value: null, values: enough && values ? values.map((value) => round(value)) : undefined,
+    value: null, values: enough && values ? roundKeepingMean(values, counts, rules.min, rules.max) : undefined,
     evidence: { days: usable.length, occasions: blocks, weeks }, required: { days: 0, occasions: rules.minBlocks, weeks: rules.minWeeks }, check,
   };
 }
@@ -397,8 +445,8 @@ function setFactors(
 ): FactorEstimate[] {
   const chosen = days.filter(pick);
   const estimate = (subset: readonly FactorDay[], lv: (day: FactorDay) => number | null, toward: number) => {
-    const { raw, count } = ratio(subset, lv, base);
-    return raw === null ? null : clamp(shrink(raw, count, rules.prior, toward), rules.min, rules.max);
+    const { raw } = ratio(subset, lv, base);
+    return raw === null ? null : clamp(shrink(raw, independent(subset, lv, occasionsOf), rules.prior, toward), rules.min, rules.max);
   };
   const segmentOf = (day: FactorDay) => day.segments[dimension] ?? null;
   const describe = (subset: readonly FactorDay[], scope: "SHOP" | "SEGMENT", segment: string | null, toward: number): FactorEstimate => {
@@ -473,8 +521,8 @@ function promoEventFactor(
   if (!chosen.length) return null;
   const occasionsOf = (day: FactorDay) => day.events.filter((event) => event.group === group && event.phase === phase).map((event) => event.occasion);
   const estimate = (subset: readonly FactorDay[]) => {
-    const { raw, count } = ratio(subset, level, base);
-    return raw === null ? null : clamp(shrink(raw, count, rules.prior), rules.min, rules.max);
+    const { raw } = ratio(subset, level, base);
+    return raw === null ? null : clamp(shrink(raw, independent(subset, level, occasionsOf), rules.prior), rules.min, rules.max);
   };
   const value = estimate(chosen);
   const { train, test } = splitByOccasions(chosen, occasionsOf, level);

@@ -1,7 +1,7 @@
 require("ts-node/register/transpile-only");
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { measureFactors, observedDays, eventsOn, levelsOf, adjustmentsOf, FACTOR_RULES } = require("../src/modules/ai-forecast/forecast-factors");
+const { measureFactors, observedDays, eventsOn, levelsOf, adjustmentsOf, FACTOR_RULES, boundedNormalize, roundKeepingMean } = require("../src/modules/ai-forecast/forecast-factors");
 const { addDays } = require("../src/modules/ai-insights/snapshot/build-snapshot");
 
 // Weeks of model forecasts made every Sunday from this day on.
@@ -35,11 +35,46 @@ test("a shop that sells more at the weekend than the model thought gets a weekda
   const weekday = find(full, "WEEKDAY");
   assert.equal(weekday.status, "READY");
   assert.ok(weekday.values[5] > 1.15 && weekday.values[0] < 0.92, `got ${weekday.values}`);
-  assert.ok(Math.abs(weekday.values.reduce((a, b) => a + b, 0) / 7 - 1) < 0.02, "the pattern keeps the level");
+  assert.equal(Math.round(weekday.values.reduce((a, b) => a + b, 0) * 1000), 7000, "the pattern keeps the level exactly");
   assert.ok(weekday.check.after < weekday.check.before);
   const short = find(measureFactors(shopDays({ weeks: 5, shape: (row) => pattern[row.weekday] }), "2026-07-20"), "WEEKDAY");
   assert.deepEqual([short.status, short.waitingFor, short.evidence.weeks, short.required.weeks], ["WAITING", "DATA", 5, 8]);
   assert.equal(short.values, undefined);
+});
+
+const mean = (values) => values.reduce((a, b) => a + b, 0) / values.length;
+
+test("the weekday pattern is rescaled by one common k so it stays within 0.7-1.3 and still averages exactly 1", () => {
+  const values = boundedNormalize([0.9, 0.9, 1.0, 1.0, 1.1, 1.3, 1.5], 0.7, 1.3);
+  // Only Sunday hits the cap: 6.2k + 1.3 = 7, so k = 0.91935.
+  assert.ok(Math.abs(values[0] - 0.9 * (5.7 / 6.2)) < 1e-9, `got ${values}`);
+  assert.equal(values[6], 1.3);
+  assert.ok(Math.abs(mean(values) - 1) < 1e-9);
+  assert.deepEqual(roundKeepingMean(values, [8, 8, 8, 8, 8, 8, 8], 0.7, 1.3), [0.829, 0.827, 0.919, 0.919, 1.011, 1.195, 1.3]);
+  // Rounded alone they add up to 6.998; the 0.002 left goes to the first of the equally evidenced days.
+  // Both caps at once, and a pattern already averaging 1 is left as it is.
+  const wide = boundedNormalize([0.3, 0.8, 0.9, 1, 1, 1.2, 2.4], 0.7, 1.3);
+  assert.ok(wide.every((value) => value >= 0.7 && value <= 1.3) && Math.abs(mean(wide) - 1) < 1e-9, `got ${wide}`);
+  assert.deepEqual(wide.slice(0, 1).concat(wide.slice(6)), [0.7, 1.3]);
+  const flat = boundedNormalize([0.9, 1.1, 1, 1, 1, 1, 1], 0.7, 1.3);
+  flat.forEach((value, index) => assert.ok(Math.abs(value - [0.9, 1.1, 1, 1, 1, 1, 1][index]) < 1e-9));
+});
+
+test("rounding drift lands on the best-evidenced weekday that stays within the caps", () => {
+  const rounded = roundKeepingMean([1.0004, 1.0004, 1.0004, 1.0004, 1.0004, 1.3, 0.6976], [5, 9, 5, 5, 5, 12, 5], 0.7, 1.3);
+  assert.equal(Math.round(rounded.reduce((a, b) => a + b, 0) * 1000), 7000);
+  assert.equal(rounded[5], 1.3, "a capped day is not pushed over the cap");
+  assert.equal(rounded[1], 1.002);
+});
+
+test("a weekday seen on fewer days is pulled harder towards 1, and the pattern is renormalized afterwards", () => {
+  const pattern = [0.85, 0.85, 0.85, 0.9, 1.05, 1.3, 1.6];
+  const days = shopDays({ weeks: 10, shape: (row) => pattern[row.weekday] })
+    .filter((day) => !(day.weekday === 6 && day.asOf.endsWith("1")) || day.variantId !== "v0");
+  const weekday = find(measureFactors(days, "2026-08-20"), "WEEKDAY");
+  assert.ok(weekday.values.every((value) => value >= 0.7 && value <= 1.3), `got ${weekday.values}`);
+  assert.equal(Math.round(weekday.values.reduce((a, b) => a + b, 0) * 1000), 7000);
+  assert.ok(weekday.values[6] > weekday.values[5] && weekday.values[0] < 1);
 });
 
 test("a forecast that was only too high overall is left to the level correction, not read as a weekday effect", () => {
@@ -59,7 +94,8 @@ const promoWeeks = (lift, weeks = 10, products = 8) => shopDays({
 test("promotions that sold 40% more than the model expected give a shop multiplier above 1 that would have helped", () => {
   const promo = find(measureFactors(promoWeeks(1.4), "2026-08-20"), "PROMOTION", { scope: "SHOP" });
   assert.equal(promo.status, "READY");
-  assert.ok(promo.value > 1.3 && promo.value <= 1.4, `got ${promo.value}`);
+  // Five promotions keep 5/(5+3) of the 40%: the pull towards 1 counts promotions, not the product-days in them.
+  assert.ok(promo.value > 1.2 && promo.value <= 1.3, `got ${promo.value}`);
   assert.equal(promo.evidence.occasions, 5);
   assert.ok(promo.check.after < promo.check.before);
 });
@@ -84,6 +120,15 @@ test("a promotion factor is checked on its newest promotions, so it still holds 
   });
   const waiting = find(measureFactors(thin, "2026-08-20"), "PROMOTION", { scope: "SHOP" });
   assert.deepEqual([waiting.status, waiting.waitingFor], ["WAITING", "CHECK"]);
+});
+
+test("a shop with more products is not trusted more on the same promotions: the pull towards 1 counts occasions", () => {
+  const small = find(measureFactors(promoWeeks(1.4, 10, 4), "2026-08-20"), "PROMOTION", { scope: "SHOP" });
+  const large = find(measureFactors(promoWeeks(1.4, 10, 40), "2026-08-20"), "PROMOTION", { scope: "SHOP" });
+  assert.equal(large.evidence.days, small.evidence.days * 10);
+  assert.equal(small.evidence.occasions, large.evidence.occasions);
+  assert.equal(small.value, large.value);
+  assert.equal(large.value, 1.25);
 });
 
 test("a promotion the model already got right needs no change, and too few promotions wait", () => {
@@ -120,7 +165,8 @@ test("gift days lift the products that react to them but not the others: each se
   const shop = find(result, "EVENT", { scope: "SHOP", group: "gift", phase: "BUILDUP" });
   assert.equal(lip.evidence.occasions, 2);
   assert.ok(lip.value > shop.value && shop.value > clean.value, `lip ${lip.value} shop ${shop.value} clean ${clean.value}`);
-  assert.ok(lip.value > 1.5 && clean.value < 1.2);
+  // Two occasions keep 2/(2+3) of how far lipstick stood from the shop.
+  assert.ok(lip.value > 1.35 && clean.value < 1.2);
   assert.equal(lip.status, "READY");
 });
 
@@ -141,7 +187,7 @@ test("an event that only ever fell on weekends is measured on top of the weekend
   // 1.3 a weekend sells, nor the more a week read on its weekdays alone would make of it.
   assert.ok(gift.value < 1.1, `got ${gift.value}`);
   const saturday = find(result, "WEEKDAY").values[5];
-  assert.ok(gift.value * saturday < 1.35 && gift.value * saturday > 1.25, `together ${gift.value * saturday}`);
+  assert.ok(gift.value * saturday < 1.35 && gift.value * saturday > 1.2, `together ${gift.value * saturday}`);
 });
 
 test("an event seen once waits for a second occasion", () => {
@@ -256,8 +302,8 @@ const overlapWeeks = (together, overlapping = [3, 7, 9]) => shopDays({
 });
 
 test("promotions inside gift build-ups are a context of their own: where the two saturate, it pulls their product down", () => {
-  // Together they sold 1.47 times the model, well below the 1.4 x 1.5 the two factors multiplied would forecast.
-  const result = measureFactors(overlapWeeks(1.4 * 1.5 * 0.7), "2026-08-20");
+  // Together they sold 1.26 times the model, well below the 1.4 x 1.5 the two factors multiplied would forecast.
+  const result = measureFactors(overlapWeeks(1.4 * 1.5 * 0.6), "2026-08-20");
   const promo = find(result, "PROMOTION", { scope: "SHOP" });
   const gift = find(result, "EVENT", { scope: "SHOP", group: "gift", phase: "BUILDUP" });
   assert.deepEqual([promo.status, gift.status], ["READY", "READY"]);
@@ -266,9 +312,10 @@ test("promotions inside gift build-ups are a context of their own: where the two
   const context = find(result, "PROMO_EVENT", { group: "gift", phase: "BUILDUP" });
   assert.equal(context.status, "READY");
   assert.equal(context.evidence.occasions, 3);
-  assert.ok(context.value < 0.9, `got ${context.value}`);
-  // All told the shop's promotion days in a gift build-up sell about 1.5 times the model, not the 1.9 of the product.
-  assert.ok(context.combined > 1.4 && context.combined < 1.7, `got ${context.combined}`);
+  assert.ok(context.value < 0.95, `got ${context.value}`);
+  // All told the shop's promotion days in a gift build-up are forecast about 1.4 times the model, not the 1.54 of the product
+  // of the promotion and gift factors (each still pulled towards 1 on three or four occasions).
+  assert.ok(context.combined > 1.3 && context.combined < 1.5, `got ${context.combined}`);
   assert.ok(Math.abs(context.combined - promo.value * gift.value * context.value) < 0.01);
   assert.ok(context.check.after < context.check.before);
   assert.equal(find(result, "PROMO_EVENT", { group: "gift", phase: "AFTER" }), undefined, "no such day, no row");

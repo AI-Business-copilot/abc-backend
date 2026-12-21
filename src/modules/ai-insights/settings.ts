@@ -1,5 +1,5 @@
 import { HttpError } from "../../shared/http/http-error";
-import { SALES_WINDOW_DAYS, type ClosedRange, type InsightSettings } from "./types";
+import { FORECAST_HISTORY_DAYS, type ClosedRange, type InsightSettings } from "./types";
 
 export const DEFAULT_SETTINGS: InsightSettings = {
   minHistoryDays: 14,
@@ -72,7 +72,7 @@ function readNumber(source: unknown, path: NumberSettingPath, fallback: number):
 const MAX_CLOSED_RANGES = 40;
 const MAX_CLOSED_RANGE_DAYS = 45;
 /** A closed range that ended longer ago than the sales history the forecast looks at no longer changes anything. */
-export const CLOSED_RANGE_KEEP_DAYS = SALES_WINDOW_DAYS;
+export const CLOSED_RANGE_KEEP_DAYS = FORECAST_HISTORY_DAYS;
 const MAX_CLOSED_RANGE_AHEAD_DAYS = 365;
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const DAY_MS = 86_400_000;

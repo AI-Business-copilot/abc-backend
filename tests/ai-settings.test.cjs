@@ -98,14 +98,14 @@ test("closed ranges: overlap names both ranges, and today's date drops the ones 
   assert.throws(() => resolveSettings({ forecast: { closedRanges: [{ from: "2026-12-10", to: "2026-12-15" }, { from: "2026-12-15", to: "2026-12-18" }] } }), /15\/12\/2026 – 18\/12\/2026 chồng lên đợt nghỉ 10\/12\/2026 – 15\/12\/2026/);
   assert.throws(() => resolveSettings({ forecast: { closedRanges: [{ from: "2026-12-10", to: "" }] } }), /Đợt nghỉ 1 cần có đủ ngày/);
   const ranges = [
-    { from: "2026-08-01", to: "2026-08-05" },
-    { from: "2026-10-05", to: "2026-10-07" },
+    { from: "2026-07-28", to: "2026-08-04" },
+    { from: "2026-08-05", to: "2026-08-07" },
     { from: "2026-12-20", to: "2026-12-25" },
   ];
   const result = limitClosedRanges(ranges, TODAY);
-  assert.equal(result.dropped, 1, "ended before the last 60 days of sales");
-  assert.deepEqual(result.ranges.map((range) => range.from), ["2026-10-05", "2026-12-20"]);
-  assert.equal(limitClosedRanges([{ from: "2026-10-04", to: "2026-10-04" }, { from: "2026-10-03", to: "2026-10-03" }], TODAY).dropped, 1, "the 60th day back still counts");
+  assert.equal(result.dropped, 1, "ended before the last 120 days of sales the forecast reads");
+  assert.deepEqual(result.ranges.map((range) => range.from), ["2026-08-05", "2026-12-20"]);
+  assert.equal(limitClosedRanges([{ from: "2026-08-05", to: "2026-08-05" }, { from: "2026-08-04", to: "2026-08-04" }], TODAY).dropped, 1, "the 120th day back still counts");
   assert.throws(() => limitClosedRanges([{ from: "2028-01-01", to: "2028-01-03" }], TODAY), /trong vòng 1 năm tới/);
   assert.equal(limitClosedRanges([{ from: "2027-12-03", to: "2027-12-03" }], TODAY).dropped, 0);
 });
@@ -172,7 +172,7 @@ test("the settings screen gets values, limits and the plans in one read, with th
   assert.equal("defaults" in screen, false);
   assert.deepEqual(screen.serviceLevels, [80, 85, 90, 95, 97, 99]);
   assert.equal(screen.plans.filter((plan) => plan.system).length, 3);
-  assert.equal(screen.closedRangeKeepDays, 60);
+  assert.equal(screen.closedRangeKeepDays, 120);
 });
 
 test("saved plans: names are trimmed and unique, limited to ten, and cannot copy a built-in name", async () => {

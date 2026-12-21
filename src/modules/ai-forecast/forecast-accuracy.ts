@@ -1,5 +1,5 @@
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
-import { daysBetween } from "../ai-insights/snapshot/build-snapshot";
+import { addDays, daysBetween } from "../ai-insights/snapshot/build-snapshot";
 import type { ForecastCorrection } from "./forecast";
 import { FACTOR_RULES, plain, type FactorDay } from "./forecast-factors";
 import { forecastHistoryAsOf } from "./forecast-history.service";
@@ -91,7 +91,10 @@ export function accuracyWindows(items: readonly HistoryItemLike[]): AccuracyWind
 }
 
 /** What the level correction reads of one past week: what sold and what the forecast before its level said. */
-export type CorrectionWindow = Pick<AccuracyWindow, "asOf" | "actual" | "rawPredicted">;
+export type CorrectionWindow = Pick<AccuracyWindow, "asOf" | "actual" | "rawPredicted"> & {
+  /** Ordinary days the week counted; absent for a whole week. */
+  days?: number;
+};
 
 /**
  * The past weeks of each product read on their ordinary days only: no promotion and no event phase. The level is what a
@@ -111,7 +114,7 @@ export function ordinaryWindows(days: readonly FactorDay[]): Map<string, Correct
   for (const week of weeks.values()) {
     if (week.count < FACTOR_RULES.minLevelDays || !(week.rawPredicted > 0)) continue;
     const list = result.get(week.variantId) ?? [];
-    list.push({ asOf: week.asOf, actual: week.actual, rawPredicted: week.rawPredicted });
+    list.push({ asOf: week.asOf, actual: week.actual, rawPredicted: week.rawPredicted, days: week.count });
     result.set(week.variantId, list);
   }
   for (const list of result.values()) list.sort((a, b) => b.asOf.localeCompare(a.asOf));
@@ -149,24 +152,35 @@ const median = (values: number[]) => {
 export function computeCorrection(windows: readonly CorrectionWindow[]): ForecastCorrection {
   const used = windows.slice(0, CORRECTION.maxWindows);
   const ratios = used.map((window) => window.actual / window.rawPredicted);
+  const recentCount = Math.min(3, ratios.length);
+  const sold = used.reduce((sum, window) => sum + window.actual, 0);
+  const expected = used.reduce((sum, window) => sum + window.rawPredicted, 0);
+  const band = expected > 0 ? CORRECTION.minEvidence * Math.sqrt(SALES_DISPERSION / expected) : 0;
+  // What the screen shows of the decision: the weeks read and, once there are enough, the band chance alone explains.
+  const shown = {
+    weeks: used.map((window) => ({
+      from: addDays(window.asOf, 1), to: addDays(window.asOf, 7), days: window.days ?? 7,
+      actual: round(window.actual, 1), predicted: round(window.rawPredicted, 1),
+    })),
+    recent: recentCount,
+    noise: used.length >= CORRECTION.minWindows && sold > 0 ? { ratio: round(sold / expected, 3), low: round(Math.exp(-band), 3), high: round(Math.exp(band), 3) } : null,
+  };
   const none = (reason: ForecastCorrection["reason"]): ForecastCorrection => ({
-    scale: 1, reason, windows: used.length, medianRatio: ratios.length ? round(median(ratios), 3) : null,
+    scale: 1, reason, windows: used.length, medianRatio: ratios.length ? round(median(ratios), 3) : null, ...shown,
   });
   if (used.length < CORRECTION.minWindows) return none("NOT_ENOUGH_WINDOWS");
-  const recent = ratios.slice(0, Math.min(3, ratios.length));
+  const recent = ratios.slice(0, recentCount);
   const up = recent.every((ratio) => ratio > 1 + CORRECTION.minDeviation);
   const down = recent.every((ratio) => ratio < 1 - CORRECTION.minDeviation);
   if (!up && !down) return none("INCONSISTENT");
   // Off by more than chance: the pooled log ratio against its standard error (variance dispersion / expected units).
-  const sold = used.reduce((sum, window) => sum + window.actual, 0);
-  const expected = used.reduce((sum, window) => sum + window.rawPredicted, 0);
-  if (!(sold > 0) || Math.abs(Math.log(sold / expected)) < CORRECTION.minEvidence * Math.sqrt(SALES_DISPERSION / expected)) return none("WITHIN_NOISE");
+  if (!(sold > 0) || Math.abs(Math.log(sold / expected)) < band) return none("WITHIN_NOISE");
   const ratio = median(ratios);
   const scale = 1 + (ratio - 1) * (used.length / (used.length + 1));
   if (Math.abs(scale - 1) < CORRECTION.deadband) return none("SMALL_DEVIATION");
   return {
     scale: round(Math.min(CORRECTION.max, Math.max(CORRECTION.min, scale))),
-    reason: "APPLIED", windows: used.length, medianRatio: round(ratio, 3),
+    reason: "APPLIED", windows: used.length, medianRatio: round(ratio, 3), ...shown,
   };
 }
 

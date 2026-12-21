@@ -6,7 +6,9 @@ const { accuracyWindows, computeCorrection, correctionsOf, scalesOf, measureAccu
 const week = (actual, predicted, rawPredicted = predicted, status = "COMPARABLE") =>
   ({ days: 7, status, actual, predicted, rawPredicted });
 const item = (asOf, evaluation) => ({ asOf, evaluations: [evaluation, { days: 14, status: "PENDING", actual: null, predicted: 0, rawPredicted: 0 }] });
-const win = (asOf, actual, predicted, rawPredicted = predicted) => ({ asOf, actual, predicted, rawPredicted });
+/** "d3" is the third week of the fixture (a real date, a week after "d2"). */
+const dayOf = (name) => (/^d\d+$/.test(name) ? new Date(Date.UTC(2026, 9, 1 + 7 * Number(name.slice(1)))).toISOString().slice(0, 10) : name);
+const win = (asOf, actual, predicted, rawPredicted = predicted) => ({ asOf: dayOf(asOf), actual, predicted, rawPredicted });
 
 test("only comparable 7-day weeks count, newest first and a week apart", () => {
   const windows = accuracyWindows([
@@ -173,4 +175,16 @@ test("the level is read on ordinary days only, so a misjudged promotion or gift 
   const waiting = levelWindows([...days, ...special], new Map([["s", [win("d3", 9, 5)]]]));
   assert.deepEqual(waiting.get("s"), []);
   assert.equal(computeCorrection(waiting.get("s")).reason, "NOT_ENOUGH_WINDOWS");
+});
+
+test("the decision carries what the screen shows of it: the weeks read, how many must agree and the band chance explains", () => {
+  const mixed = computeCorrection([{ ...win("d3", 3, 10), days: 4 }, win("d2", 14, 10), win("d1", 10, 10)]);
+  assert.equal(mixed.reason, "INCONSISTENT");
+  assert.deepEqual(mixed.weeks[0], { from: "2026-10-23", to: "2026-10-29", days: 4, actual: 3, predicted: 10 });
+  assert.equal(mixed.weeks[2].days, 7);
+  assert.equal(mixed.recent, 3);
+  assert.deepEqual(mixed.noise, { ratio: 0.9, low: 0.639, high: 1.564 });
+  // One week: nothing to weigh against chance yet.
+  assert.equal(computeCorrection([win("d1", 200, 100)]).noise, null);
+  assert.equal(computeCorrection([win("d2", 160, 100), win("d1", 160, 100)]).recent, 2);
 });

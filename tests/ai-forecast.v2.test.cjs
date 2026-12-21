@@ -471,15 +471,17 @@ test("parses each scored week, newest first, one per counted week", () => {
   const week = (asOf, extra = {}) => ({ as_of: asOf, actual: 14, model: 12, mean_28: 15, weekday: 13, ses: 16, croston: 11, ...extra });
   const base = { count: 2, actual: 28, model: { mae: 1, wape: 0.3, bias: 0 }, mean_28: { mae: 1.2, wape: 0.4, bias: 0.1 } };
   const parse = (weeks) => parseForecastResponseV2(envelope([okResult("v", { backtest: { ...base, weeks } })]), "r", "2026-01-31", lengths).get("v").details.backtest.weeks;
-  assert.deepEqual(parse([week("2026-01-24", { served: 13.5 }), week("2026-01-17")]), [
-    { asOf: "2026-01-24", actual: 14, model: 12, mean28: 15, weekday: 13, ses: 16, croston: 11, served: 13.5 },
-    { asOf: "2026-01-17", actual: 14, model: 12, mean28: 15, weekday: 13, ses: 16, croston: 11 },
+  assert.deepEqual(parse([week("2026-01-24", { served: 13.5, days: 5 }), week("2026-01-17")]), [
+    { asOf: "2026-01-24", days: 5, actual: 14, model: 12, mean28: 15, weekday: 13, ses: 16, croston: 11, served: 13.5 },
+    { asOf: "2026-01-17", actual: 14, model: 12, mean28: 15, weekday: 13, ses: 16, croston: 11 }, // an older service: whole weeks
   ]);
   const bad = (weeks) => assert.throws(() => parse(weeks), /không hợp lệ/);
   bad([week("2026-01-24")]);                          // fewer weeks than counted
   bad([week("2026-01-17"), week("2026-01-24")]);      // oldest first
   bad([week("2026-01-24"), week("24/01", {})]);       // not a date
   bad([week("2026-01-24", { model: -1 }), week("2026-01-17")]);
+  bad([week("2026-01-24", { days: 8 }), week("2026-01-17")]);
+  bad([week("2026-01-24", { days: 4.5 }), week("2026-01-17")]);
 });
 
 test("each past week is sent with the corrections of its own time, never learned from that week", () => {
@@ -498,4 +500,16 @@ test("each past week is sent with the corrections of its own time, never learned
   const early = new Map([["v", ["2026-01-03", "2025-12-27", "2025-12-20"].map((asOf) => ({ asOf, actual: 150, predicted: 100, rawPredicted: 100 }))]]);
   assert.deepEqual(pastCorrections("2026-03-01", evidence, early, ["v"]).get("v").map((entry) => entry.as_of),
     ["2026-02-22", "2026-02-15", "2026-02-08", "2026-02-01", "2026-01-25", "2026-01-18"]);
+});
+
+test("the decision of today carries the decision each past scored week got, so the screen shows from which week it corrected", () => {
+  const { withPastDecisions } = require("../src/modules/ai-forecast/forecast-backtest-corrections");
+  const windows = new Map([["v", ["2026-02-21", "2026-02-14", "2026-02-07", "2026-01-31"].map((asOf) => ({ asOf, actual: 150, rawPredicted: 100 }))]]);
+  const today = { scale: 1.4, reason: "APPLIED", windows: 4, medianRatio: 1.5 };
+  const past = withPastDecisions("2026-03-01", new Map([["v", today]]), windows).get("v").past;
+  assert.deepEqual(past.map((entry) => [entry.asOf, entry.reason]), [
+    ["2026-02-22", "APPLIED"], ["2026-02-15", "APPLIED"], ["2026-02-08", "NOT_ENOUGH_WINDOWS"], ["2026-02-01", "NOT_ENOUGH_WINDOWS"],
+    ["2026-01-25", "NOT_ENOUGH_WINDOWS"], ["2026-01-18", "NOT_ENOUGH_WINDOWS"],
+  ]);
+  assert.ok(past[0].scale > 1 && past[2].scale === 1);
 });

@@ -63,9 +63,14 @@ export type MethodScore = { mae: number; wape: number | null; bias: number | nul
 export const SIMPLE_METHODS = ["weekday", "ses", "croston"] as const;
 export type SimpleMethod = typeof SIMPLE_METHODS[number];
 
-/** One past week the forecast was scored on: its last known day, what sold over the next 7 days and each method's total. */
+/**
+ * One past week the forecast was scored on: its last known day, what sold over the next 7 days and each method's total, all
+ * over the same `days` of them: the days out of stock or of unknown stock are left out of every figure.
+ */
 export interface BacktestWeek {
   asOf: string;
+  /** Days of the week scored (4-7); absent from older services, which scored whole weeks only (7). */
+  days?: number;
   actual: number;
   model: number;
   mean28: number;
@@ -151,7 +156,17 @@ export interface ForecastCorrection {
   windows: number;
   /** Median of actual sales divided by the forecast before correction; null without windows. */
   medianRatio: number | null;
+  /** The weeks the decision read, newest first: their first and last day, the ordinary days counted, what sold and the forecast before correction. */
+  weeks?: CorrectionWeek[];
+  /** The newest weeks that must all be off the same way (up to three). */
+  recent?: number;
+  /** The weeks' total sold over their total forecast, and the band chance alone explains at those sales; null with nothing sold. */
+  noise?: { ratio: number; low: number; high: number } | null;
+  /** The decision at each past week the service scores (its last known day): the level correction the forecast of that week got. */
+  past?: Array<{ asOf: string; scale: number; reason: CorrectionReason }>;
 }
+
+export interface CorrectionWeek { from: string; to: string; days: number; actual: number; predicted: number }
 
 export interface ForecastResult {
   status: "OK" | "INSUFFICIENT_DATA";

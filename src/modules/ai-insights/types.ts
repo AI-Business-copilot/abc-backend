@@ -31,6 +31,11 @@ export const INSIGHT_STATUSES = ["OPEN", "ACKNOWLEDGED", "DISMISSED", "RESOLVED"
 export type InsightStatus = (typeof INSIGHT_STATUSES)[number];
 
 export const SALES_WINDOW_DAYS = 60;
+/**
+ * The sales history sent to the forecast, longer than the rules' window: the service re-runs each forecast on six past
+ * weeks and needs 28 days before the oldest, and the model was trained on long histories. The rules still see 60 days.
+ */
+export const FORECAST_HISTORY_DAYS = 120;
 
 /** Where a lot stands as its expiry day nears: time to plan, to discount, or to clear it out. */
 export type ExpiryStage = "PLAN" | "DISCOUNT" | "CLEARANCE";
@@ -118,7 +123,7 @@ export interface VariantSnapshot {
   ageDays: number;
   /** Net units sold per day, oldest first, last element is the as-of day. Length SALES_WINDOW_DAYS. */
   dailySales: number[];
-  /** Gross POS units sold per day, used as the demand forecasting target. */
+  /** Gross POS units sold per day, oldest first, used as the demand forecasting target. Length FORECAST_HISTORY_DAYS. */
   grossDailySales?: number[];
   sold7: number;
   sold14: number;
@@ -128,7 +133,7 @@ export interface VariantSnapshot {
   avgDaily30: number;
   /** Per day, oldest first, same length as dailySales: true when end-of-day stock was zero. */
   stockoutDays: boolean[];
-  /** Forecast-only closing-stock evidence; null means the ledger cannot verify the day. */
+  /** Forecast-only closing-stock evidence, aligned with grossDailySales; null means the ledger cannot verify the day. */
   forecastStockoutDays: Array<boolean | null>;
   daysSinceLastSale: number | null;
   possibleStockoutBias: boolean;
