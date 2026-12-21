@@ -32,10 +32,11 @@ export type InsightStatus = (typeof INSIGHT_STATUSES)[number];
 
 export const SALES_WINDOW_DAYS = 60;
 /**
- * The sales history sent to the forecast, longer than the rules' window: the service re-runs each forecast on six past
- * weeks and needs 28 days before the oldest, and the model was trained on long histories. The rules still see 60 days.
+ * The sales history sent to the forecast, longer than the rules' window: the model reads up to 400 days, so a shop with
+ * more than a year of sales gets the same season of last year into its forecast. A shorter history is sent as it is.
+ * The service also re-runs each forecast on six past weeks, which needs 28 days before the oldest. The rules still see 60 days.
  */
-export const FORECAST_HISTORY_DAYS = 120;
+export const FORECAST_HISTORY_DAYS = 400;
 
 /** Where a lot stands as its expiry day nears: time to plan, to discount, or to clear it out. */
 export type ExpiryStage = "PLAN" | "DISCOUNT" | "CLEARANCE";

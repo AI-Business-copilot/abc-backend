@@ -98,14 +98,14 @@ test("closed ranges: overlap names both ranges, and today's date drops the ones 
   assert.throws(() => resolveSettings({ forecast: { closedRanges: [{ from: "2026-12-10", to: "2026-12-15" }, { from: "2026-12-15", to: "2026-12-18" }] } }), /15\/12\/2026 – 18\/12\/2026 chồng lên đợt nghỉ 10\/12\/2026 – 15\/12\/2026/);
   assert.throws(() => resolveSettings({ forecast: { closedRanges: [{ from: "2026-12-10", to: "" }] } }), /Đợt nghỉ 1 cần có đủ ngày/);
   const ranges = [
-    { from: "2026-07-28", to: "2026-08-04" },
-    { from: "2026-08-05", to: "2026-08-07" },
+    { from: "2025-10-21", to: "2025-10-28" },
+    { from: "2025-10-29", to: "2025-10-31" },
     { from: "2026-12-20", to: "2026-12-25" },
   ];
   const result = limitClosedRanges(ranges, TODAY);
-  assert.equal(result.dropped, 1, "ended before the last 120 days of sales the forecast reads");
-  assert.deepEqual(result.ranges.map((range) => range.from), ["2026-08-05", "2026-12-20"]);
-  assert.equal(limitClosedRanges([{ from: "2026-08-05", to: "2026-08-05" }, { from: "2026-08-04", to: "2026-08-04" }], TODAY).dropped, 1, "the 120th day back still counts");
+  assert.equal(result.dropped, 1, "ended before the last 400 days of sales the forecast reads");
+  assert.deepEqual(result.ranges.map((range) => range.from), ["2025-10-29", "2026-12-20"]);
+  assert.equal(limitClosedRanges([{ from: "2025-10-29", to: "2025-10-29" }, { from: "2025-10-28", to: "2025-10-28" }], TODAY).dropped, 1, "the 400th day back still counts");
   assert.throws(() => limitClosedRanges([{ from: "2028-01-01", to: "2028-01-03" }], TODAY), /trong vòng 1 năm tới/);
   assert.equal(limitClosedRanges([{ from: "2027-12-03", to: "2027-12-03" }], TODAY).dropped, 0);
 });
@@ -144,7 +144,7 @@ test("the built-in plans are valid, different from each other and hold no closed
 });
 
 test("saving drops old closed days, reports it, and stores who and when", async () => {
-  const saved = await store.saveInsightSettings(BUSINESS, "user-1", { forecast: { closedRanges: [{ from: "2026-06-01", to: "2026-06-03" }, { from: "2026-12-20", to: "2026-12-22" }] } });
+  const saved = await store.saveInsightSettings(BUSINESS, "user-1", { forecast: { closedRanges: [{ from: "2025-06-01", to: "2025-06-03" }, { from: "2026-12-20", to: "2026-12-22" }] } });
   assert.equal(saved.droppedClosedRanges, 1);
   assert.deepEqual(saved.settings.forecast.closedRanges.map((range) => range.from), ["2026-12-20"]);
   assert.equal(upserts[0].updatedBy, "user-1");
@@ -172,7 +172,7 @@ test("the settings screen gets values, limits and the plans in one read, with th
   assert.equal("defaults" in screen, false);
   assert.deepEqual(screen.serviceLevels, [80, 85, 90, 95, 97, 99]);
   assert.equal(screen.plans.filter((plan) => plan.system).length, 3);
-  assert.equal(screen.closedRangeKeepDays, 120);
+  assert.equal(screen.closedRangeKeepDays, 400);
 });
 
 test("saved plans: names are trimmed and unique, limited to ten, and cannot copy a built-in name", async () => {
