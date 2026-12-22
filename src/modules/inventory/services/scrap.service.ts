@@ -1611,12 +1611,28 @@ export class ScrapService {
       if (locked.status !== "PENDING") {
         throw new HttpError(409, `Phiếu hủy đang ${scrapStatusLabel(locked.status)} không thể bị từ chối.`);
       }
-      // The held mark is cleared on rejection: the order did not approve a loss, so the stock
-      // stays exactly as it was when the order was raised.
+      // Rejecting is a decision on the two counts, just like approving. The Owner cannot dismiss
+      // an order before the second counter has actually sent their number.
+      if (!locked.second_counter_user_id || locked.second_counter_status !== "ACCEPTED") {
+        throw new HttpError(409, "Phiếu chưa có người kiểm kê thứ hai xác nhận. Hãy chờ họ nhận việc và gửi số đếm.");
+      }
       const order = await tx.scrapOrder.findFirstOrThrow({
         where: { id: scrapOrderId, businessId },
         select: { id: true, variantId: true, lotItemId: true, scrapQty: true, unitCost: true, scrapScope: true },
       });
+      const counts = await tx.scrapOrderCount.findMany({
+        where: { orderId: scrapOrderId },
+        select: { countedQty: true, submittedAt: true },
+      });
+      const agreement = order.scrapQty === null
+        ? null
+        : resolveScrapCountAgreement({ secondCounterUserId: locked.second_counter_user_id, scrapQty: order.scrapQty, counts });
+      if (agreement !== "AGREED" && agreement !== "CONFLICT") {
+        throw new HttpError(409, "Người kiểm kê thứ hai chưa gửi số đếm. Hãy chờ họ hoàn tất rồi mới từ chối phiếu.");
+      }
+      // The held mark is cleared on rejection: the order did not approve a loss, so the stock
+      // stays exactly as it was when the order was raised. The order row is locked, so a second
+      // count cannot be submitted between the check and this decision.
       if (order.scrapScope === "SELLABLE_UNITS" || order.scrapScope === "DEFECTIVE_UNITS") {
         await this.returnHeldUnits(tx, businessId, order, actor);
       }
