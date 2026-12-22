@@ -1389,21 +1389,6 @@ export class ScrapService {
           createdBy: actor.userId,
         },
       });
-      await tx.inventoryLedger.create({
-        data: {
-          businessId,
-          variantId: order.variantId,
-          lotItemId: order.lotItemId,
-          transactionType: "SCRAP_PHYSICALLY_DISPOSED",
-          quantityChanged: 0,
-          balanceAfter: variantTotal._sum.quantityOnHand ?? 0,
-          unitCost: valuation.unitCost,
-          totalCostValue: new Prisma.Decimal(0),
-          referenceDocType: "SCRAP_ORDER",
-          referenceDocId: scrapOrderId,
-          createdBy: actor.userId,
-        },
-      });
 
       // The lot item is SCRAPPED only when nothing is left on it; otherwise it keeps what is still quarantined.
       let lotScrapped = false;
