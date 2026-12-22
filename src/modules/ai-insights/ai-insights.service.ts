@@ -6,7 +6,7 @@ import { withoutFinanceMetrics } from "../../shared/finance/finance-access";
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import { businessDataService } from "../business-data/business-data.service";
 import { attachForecasts } from "../ai-forecast/forecast-client";
-import { correctionsOf, loadAccuracyWindows, measureAccuracy, levelWindows, type AccuracyWindow, type ForecastAccuracy } from "../ai-forecast/forecast-accuracy";
+import { correctionsOf, loadAccuracyWindows, measureAccuracy, levelWindows, withModelChange, type AccuracyWindow, type ForecastAccuracy } from "../ai-forecast/forecast-accuracy";
 import { loadPromotionContext } from "../ai-forecast/forecast-context";
 import type { ForecastFactors } from "../ai-forecast/forecast-factors";
 import { factorsOf, loadFactorEvidence } from "../ai-forecast/forecast-factors.service";
@@ -426,8 +426,8 @@ export class AiInsightsService {
         try {
           const evidence = await loadFactorEvidence(businessId, snapshot.variants, today, settings.forecast.closedRanges);
           factors = factorsOf(evidence);
-          const level = levelWindows(evidence.days, windows);
-          corrections = withPastDecisions(snapshot.asOf, correctionsOf(level), level);
+          const level = levelWindows(evidence.days, windows, evidence.models);
+          corrections = withModelChange(withPastDecisions(snapshot.asOf, correctionsOf(level), level), evidence.modelSince);
           backtestCorrections = pastCorrections(snapshot.asOf, evidence, level, ids);
         } catch (error) {
           console.error(`Forecast factors unavailable for business ${businessId}.`, error);

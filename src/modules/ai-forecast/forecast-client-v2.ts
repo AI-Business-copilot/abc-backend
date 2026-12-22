@@ -113,6 +113,12 @@ function drivers(value: unknown): ForecastDriver[] {
     if (row.max_discount !== undefined) driver.maxDiscount = nonnegative(row.max_discount);
     if (row.days_in_14 !== undefined) driver.daysIn14 = nonnegative(row.days_in_14);
     if (row.overlap_days !== undefined) driver.overlapDays = nonnegative(row.overlap_days);
+    if (row.change_date !== undefined) {
+      if (typeof row.change_date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(row.change_date)) return fail();
+      const from = nonnegative(row.from_price), to = nonnegative(row.to_price);
+      if (!(from > 0) || !(to > 0)) return fail();
+      driver.priceChange = { date: row.change_date, from, to };
+    }
     return driver;
   });
 }
@@ -221,14 +227,21 @@ export interface V2Variant {
   variant_id: string;
   category: string | null;
   age_days: number;
-  history: Array<{ date: string; units_sold: number; stockout: boolean | null; discount: number; store_open: boolean }>;
-  plan: ReturnType<typeof buildPlan>;
+  history: Array<{ date: string; units_sold: number; stockout: boolean | null; discount: number; store_open: boolean; regular_price?: number }>;
+  plan: Array<ReturnType<typeof buildPlan>[number] & { regular_price?: number }>;
   /** Level correction of this product learned from its own past forecasts; left out when there is none. */
   calibration_scale?: number;
   /** The shop's weekday, promotion and event factors that passed the check; left out when there is none. */
   adjustments?: ForecastAdjustments;
   /** The corrections of each past week the service scores, so the forecast as served is scored too; left out when unknown. */
   backtest_corrections?: PastCorrection[];
+}
+
+/** Largest list price the forecast service accepts. */
+const MAX_FORECAST_PRICE = 1_000_000_000;
+
+function validPrice(value: number | null | undefined): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 && value <= MAX_FORECAST_PRICE ? Math.round(value * 100) / 100 : undefined;
 }
 
 /** Shapes one snapshot variant into the v2 payload; throws when the verified history is missing or misaligned. */
@@ -239,6 +252,7 @@ export function toV2Variant(variant: VariantSnapshot, asOf: string, settings: In
   const sales = days ? variant.grossDailySales.slice(-days) : [];
   const flags = days ? variant.forecastStockoutDays.slice(-days) : [];
   const discounts = days ? (variant.historyDiscount ?? []).slice(-days) : [];
+  const prices = days ? (variant.historyRegularPrice ?? []).slice(-days) : [];
   if (flags.length !== days) throw new HttpError(500, "Dữ liệu tồn kho không khớp lịch sử bán.");
   const closed = settings.forecast.closedRanges;
   return {
@@ -249,12 +263,18 @@ export function toV2Variant(variant: VariantSnapshot, asOf: string, settings: In
     history: sales.map((units, index) => {
       const date = addDays(asOf, index - days + 1);
       const discount = discounts.length === days ? discounts[index] : 0;
+      const price = prices.length === days ? validPrice(prices[index]) : undefined;
       return {
         date, units_sold: units, stockout: flags[index],
         discount: Math.min(MAX_FORECAST_DISCOUNT, Math.max(0, discount)), store_open: !isClosed(date, closed),
+        ...(price === undefined ? {} : { regular_price: price }),
       };
     }),
-    plan: buildPlan(asOf, variant, promotions, closed),
+    // The list price the shop has set now holds for the coming days; a change after the last sale shows up here first.
+    plan: buildPlan(asOf, variant, promotions, closed).map((day) => {
+      const price = validPrice(variant.basePrice);
+      return price === undefined ? day : { ...day, regular_price: price };
+    }),
   };
 }
 
@@ -264,6 +284,39 @@ export type PriceResponse =
     status: "OK"; days: 7 | 14 | 28; model: "LIGHTGBM_V2" | "MEAN_28"; selectionReason: SelectionReason; clipped: boolean;
     levels: Array<{ discount: number; units: number; uplift: number; low: number; high: number }>;
   };
+
+export type ListPriceResponse =
+  | { status: "UNAVAILABLE"; reason: string }
+  | {
+    status: "OK"; days: 7 | 14 | 28; model: "LIGHTGBM_V2" | "MEAN_28"; selectionReason: SelectionReason; clipped: boolean;
+    currentPrice: number;
+    levels: Array<{ listPrice: number; units: number; uplift: number; low: number; high: number }>;
+  };
+
+/** Validates the list-price answer: same request, ascending distinct prices that include today's, units never rising as the price does. */
+export function parseListPriceResponse(value: unknown, requestId: string, asOf: string, days: 7 | 14 | 28): ListPriceResponse {
+  const body = object(value);
+  if (body.request_id !== requestId || body.as_of !== asOf || body.api_version !== "v2" || body.days !== days) return fail();
+  if (body.status === "UNAVAILABLE") {
+    if (typeof body.reason !== "string") return fail();
+    return { status: "UNAVAILABLE", reason: body.reason };
+  }
+  if (body.status !== "OK" || (body.model !== "LIGHTGBM_V2" && body.model !== "MEAN_28") ||
+      !SELECTION_REASONS.includes(body.selection_reason as SelectionReason) || typeof body.clipped !== "boolean" ||
+      !Array.isArray(body.levels) || body.levels.length < 2 || body.levels.length > 13) return fail();
+  const currentPrice = nonnegative(body.current_price);
+  const levels = body.levels.map((entry: unknown) => {
+    const row = object(entry);
+    const listPrice = nonnegative(row.list_price);
+    if (!(listPrice > 0) || listPrice > MAX_FORECAST_PRICE) return fail();
+    return { listPrice, units: nonnegative(row.units), uplift: finite(row.uplift), low: nonnegative(row.low), high: nonnegative(row.high) };
+  });
+  for (let index = 1; index < levels.length; index++) {
+    if (levels[index].listPrice <= levels[index - 1].listPrice || levels[index].units > levels[index - 1].units + EPSILON) return fail();
+  }
+  if (!levels.some((level) => level.listPrice === currentPrice) || levels.some((level) => level.low > level.units + EPSILON || level.high + EPSILON < level.units)) return fail();
+  return { status: "OK", days, model: body.model, selectionReason: body.selection_reason as SelectionReason, clipped: body.clipped, currentPrice, levels };
+}
 
 /** Validates the price-response answer: same request, ascending distinct discounts that include 0, units never falling as the discount deepens. */
 export function parsePriceResponse(value: unknown, requestId: string, asOf: string, days: 7 | 14 | 28): PriceResponse {

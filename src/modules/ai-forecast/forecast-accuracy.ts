@@ -64,10 +64,13 @@ export interface AccuracyWindow {
   actual: number;
   predicted: number;
   rawPredicted: number;
+  /** The model that made the forecast, when it was recorded. */
+  modelVersion?: string;
 }
 
 interface HistoryItemLike {
   asOf: string;
+  modelVersion?: unknown;
   evaluations: Array<{ days: number; status: string; actual: number | null; predicted: number; rawPredicted: number }>;
 }
 
@@ -85,13 +88,16 @@ export function accuracyWindows(items: readonly HistoryItemLike[]): AccuracyWind
     if (!week || week.status !== "COMPARABLE" || week.actual === null || !(week.rawPredicted > 0)) continue;
     const last = windows[windows.length - 1];
     if (last && daysBetween(item.asOf, last.asOf) < CORRECTION.spacingDays) continue;
-    windows.push({ asOf: item.asOf, actual: week.actual, predicted: week.predicted, rawPredicted: week.rawPredicted });
+    windows.push({
+      asOf: item.asOf, actual: week.actual, predicted: week.predicted, rawPredicted: week.rawPredicted,
+      ...(typeof item.modelVersion === "string" && item.modelVersion ? { modelVersion: item.modelVersion } : {}),
+    });
   }
   return windows;
 }
 
 /** What the level correction reads of one past week: what sold and what the forecast before its level said. */
-export type CorrectionWindow = Pick<AccuracyWindow, "asOf" | "actual" | "rawPredicted"> & {
+export type CorrectionWindow = Pick<AccuracyWindow, "asOf" | "actual" | "rawPredicted" | "modelVersion"> & {
   /** Ordinary days the week counted; absent for a whole week. */
   days?: number;
 };
@@ -103,10 +109,11 @@ export type CorrectionWindow = Pick<AccuracyWindow, "asOf" | "actual" | "rawPred
  * stock to count; the days are the judged days of the factors (a week apart, newest first).
  */
 export function ordinaryWindows(days: readonly FactorDay[]): Map<string, CorrectionWindow[]> {
-  const weeks = new Map<string, { variantId: string; asOf: string; actual: number; rawPredicted: number; count: number }>();
+  const weeks = new Map<string, { variantId: string; asOf: string; actual: number; rawPredicted: number; count: number; modelVersion?: string }>();
   for (const day of days) {
     if (!plain(day)) continue;
-    const entry = weeks.get(day.block) ?? { variantId: day.variantId, asOf: day.asOf, actual: 0, rawPredicted: 0, count: 0 };
+    const entry = weeks.get(day.block)
+      ?? { variantId: day.variantId, asOf: day.asOf, actual: 0, rawPredicted: 0, count: 0, ...(day.modelVersion ? { modelVersion: day.modelVersion } : {}) };
     entry.actual += day.actual; entry.rawPredicted += day.predicted * day.factor; entry.count += 1;
     weeks.set(day.block, entry);
   }
@@ -114,7 +121,10 @@ export function ordinaryWindows(days: readonly FactorDay[]): Map<string, Correct
   for (const week of weeks.values()) {
     if (week.count < FACTOR_RULES.minLevelDays || !(week.rawPredicted > 0)) continue;
     const list = result.get(week.variantId) ?? [];
-    list.push({ asOf: week.asOf, actual: week.actual, rawPredicted: week.rawPredicted, days: week.count });
+    list.push({
+      asOf: week.asOf, actual: week.actual, rawPredicted: week.rawPredicted, days: week.count,
+      ...(week.modelVersion ? { modelVersion: week.modelVersion } : {}),
+    });
     result.set(week.variantId, list);
   }
   for (const list of result.values()) list.sort((a, b) => b.asOf.localeCompare(a.asOf));
@@ -124,14 +134,23 @@ export function ordinaryWindows(days: readonly FactorDay[]): Map<string, Correct
 /**
  * The weeks each product's level is read from: its ordinary days when it has model forecasts judged day by day, otherwise
  * (a product only ever forecast by the fallback, which has no promotion or event shape) its whole comparable weeks.
+ * Only weeks of the model behind the product's latest forecast count (`models`, else the newest week's model): how far a
+ * model is off says nothing of the next one, so a new model starts with no correction and earns one from its own weeks.
  */
-export function levelWindows(days: readonly FactorDay[], weeks: ReadonlyMap<string, readonly CorrectionWindow[]>): Map<string, readonly CorrectionWindow[]> {
+export function levelWindows(
+  days: readonly FactorDay[], weeks: ReadonlyMap<string, readonly CorrectionWindow[]>, models?: ReadonlyMap<string, string | undefined>,
+): Map<string, readonly CorrectionWindow[]> {
   const ordinary = ordinaryWindows(days);
   const judged = new Set(days.map((day) => day.variantId));
-  const result = new Map<string, readonly CorrectionWindow[]>(ordinary);
+  const result = new Map<string, readonly CorrectionWindow[]>();
+  const sameModel = (variantId: string, list: readonly CorrectionWindow[]) => {
+    const current = models?.has(variantId) ? models.get(variantId) : list[0]?.modelVersion;
+    return list.filter((window) => window.modelVersion === current);
+  };
+  for (const [variantId, list] of ordinary) result.set(variantId, sameModel(variantId, list));
   // A judged product whose recent weeks all held a promotion or an event has no ordinary week yet: it waits for one.
   for (const variantId of judged) if (!result.has(variantId)) result.set(variantId, []);
-  for (const [variantId, list] of weeks) if (!judged.has(variantId)) result.set(variantId, list);
+  for (const [variantId, list] of weeks) if (!judged.has(variantId)) result.set(variantId, sameModel(variantId, list));
   return result;
 }
 
@@ -284,6 +303,14 @@ export async function loadAccuracyWindows(businessId: string, variantIds: readon
     }));
   }
   return result;
+}
+
+/** Marks the corrections that wait for weeks only because the forecast service changed model (`modelSince`), with since when. */
+export function withModelChange(corrections: ReadonlyMap<string, ForecastCorrection>, since: ReadonlyMap<string, string> | undefined): Map<string, ForecastCorrection> {
+  return new Map([...corrections].map(([variantId, correction]) => {
+    const day = since?.get(variantId);
+    return [variantId, day && correction.reason === "NOT_ENOUGH_WINDOWS" ? { ...correction, modelSince: day } : correction];
+  }));
 }
 
 export function correctionsOf(windows: ReadonlyMap<string, readonly CorrectionWindow[]>): Map<string, ForecastCorrection> {

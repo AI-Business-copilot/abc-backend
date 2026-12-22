@@ -188,3 +188,55 @@ test("the decision carries what the screen shows of it: the weeks read, how many
   assert.equal(computeCorrection([win("d1", 200, 100)]).noise, null);
   assert.equal(computeCorrection([win("d2", 160, 100), win("d1", 160, 100)]).recent, 2);
 });
+
+test("only weeks of the model behind the latest forecast correct the level, so a new model starts with no correction", () => {
+  const { ordinaryWindows, levelWindows } = require("../src/modules/ai-forecast/forecast-accuracy");
+  const { addDays } = require("../src/modules/ai-insights/snapshot/build-snapshot");
+  // Three ordinary weeks of the old model selling 40% over its forecast, then one of the new model selling as forecast.
+  const days = [];
+  for (const [asOf, model, actual] of [["2026-11-01", "old", 14], ["2026-11-08", "old", 14], ["2026-11-15", "old", 14], ["2026-11-22", "new", 10]]) {
+    for (let step = 1; step <= 7; step++) {
+      days.push({
+        block: `v|${asOf}`, variantId: "v", asOf, day: addDays(asOf, step), predicted: 10, factor: 1, actual,
+        plannedDiscount: 0, actualDiscount: 0, events: [], modelVersion: model,
+      });
+    }
+  }
+  assert.deepEqual(ordinaryWindows(days).get("v").map((w) => w.modelVersion), ["new", "old", "old", "old"]);
+  const fresh = levelWindows(days, new Map(), new Map([["v", "new"]]));
+  assert.deepEqual(fresh.get("v").map((w) => w.asOf), ["2026-11-22"]);
+  assert.equal(computeCorrection(fresh.get("v")).reason, "NOT_ENOUGH_WINDOWS");
+  // The night the service changes model the latest forecast is still the old model's: its weeks keep counting until then.
+  const before = levelWindows(days.filter((day) => day.modelVersion === "old"), new Map(), new Map([["v", "old"]])).get("v");
+  assert.deepEqual([before.length, computeCorrection(before).reason], [3, "APPLIED"]);
+  // Once the new model's first forecast is the latest, the old model's weeks no longer count, even before its own are judged.
+  assert.deepEqual(levelWindows(days.filter((day) => day.modelVersion === "old"), new Map(), new Map([["v", "new"]])).get("v"), []);
+  // Without the map the newest week's model is taken; a fallback-only product is filtered the same way.
+  assert.deepEqual(levelWindows(days, new Map()).get("v").map((w) => w.modelVersion), ["new"]);
+  const whole = [{ ...win("d3", 10, 10), modelVersion: "new" }, { ...win("d2", 14, 10), modelVersion: "old" }];
+  assert.deepEqual(levelWindows([], new Map([["f", whole]]), new Map([["f", "new"]])).get("f"), [whole[0]]);
+  // Forecasts recorded before the model was stored count together, as before.
+  const legacy = [win("d2", 14, 10), win("d1", 14, 10)];
+  assert.equal(levelWindows([], new Map([["f", legacy]])).get("f").length, 2);
+});
+
+test("the comparable weeks carry the model that made the forecast", () => {
+  const windows = accuracyWindows([{ ...item("2026-11-01", week(10, 10)), modelVersion: "V4-deploy-price-abc" }, item("2026-11-08", week(10, 10))]);
+  assert.deepEqual(windows.map((w) => w.modelVersion), [undefined, "V4-deploy-price-abc"]);
+});
+
+test("a correction that waits only because the model changed says since when the new model forecasts", () => {
+  const { withModelChange } = require("../src/modules/ai-forecast/forecast-accuracy");
+  const { currentModelSince } = require("../src/modules/ai-forecast/forecast-factors.service");
+  const at = (asOf, modelVersion) => ({ asOf, issuedAt: new Date(`${asOf}T02:00:00Z`), ...(modelVersion ? { modelVersion } : {}) });
+  assert.equal(currentModelSince([at("2026-12-23", "new"), at("2026-12-21", "new"), at("2026-12-20", "old"), at("2026-12-19", "old")]), "2026-12-21");
+  assert.equal(currentModelSince([at("2026-12-21", "new"), at("2026-12-20")]), "2026-12-21");
+  assert.equal(currentModelSince([at("2026-12-21", "old"), at("2026-12-20", "old")]), null);
+  assert.equal(currentModelSince([]), null);
+  const waiting = computeCorrection([]);
+  const applied = computeCorrection([win("d2", 160, 100), win("d1", 160, 100)]);
+  const marked = withModelChange(new Map([["a", waiting], ["b", applied], ["c", waiting]]), new Map([["a", "2026-12-21"], ["b", "2026-12-01"]]));
+  assert.equal(marked.get("a").modelSince, "2026-12-21");
+  assert.equal(marked.get("b").modelSince, undefined);
+  assert.equal(marked.get("c").modelSince, undefined);
+});

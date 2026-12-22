@@ -17,7 +17,7 @@ function shopDays({ weeks, products = 6, segments = [null], shape = () => 1, tag
       const segment = segments[p % segments.length];
       for (let step = 1; step <= 7; step++) {
         const day = addDays(asOf, step);
-        const base = { block: `v${p}|${asOf}`, variantId: `v${p}`, segments: { PROMOTION: segment, gift: segment }, segment, asOf, day, weekday: weekdayOf(day), predicted: 2, factor: 1,
+        const base = { block: `v${p}|${asOf}`, variantId: `v${p}`, segments: { PROMOTION: segment, gift: segment }, segment, asOf, day, weekday: weekdayOf(day), predicted: 2, factor: 1, scale: 1,
           plannedDiscount: 0, actualDiscount: 0, promotionId: null, events: [] };
         const row = { ...base, ...tag(base, w, p) };
         days.push({ ...row, actual: 2 * shape(row, w, p) });
@@ -364,4 +364,96 @@ test("a product's next forecast takes the factors that passed the check: its seg
   assert.deepEqual(result.get("new").events, { gift: { buildup: 1.2 } });
   assert.equal(result.get("new").promotion, undefined, "no change needed is not sent");
   assert.equal(adjustmentsOf(null, ["x"]).size, 0);
+});
+
+// Month cycle: phases 1–10, 11–20, 21 to the end; ~10 months of weekly forecasts from June 2026.
+const phaseOf = (day) => { const date = Number(day.slice(8, 10)); return date <= 10 ? 0 : date <= 20 ? 1 : 2; };
+const PHASE_DAYS = [10, 10, 365.25 / 12 - 20];
+const weightedMean = (values) => values.reduce((sum, value, index) => sum + value * PHASE_DAYS[index], 0) / PHASE_DAYS.reduce((a, b) => a + b, 0);
+
+test("a shop that sells more early in the month gets a month-cycle factor once it has eight full months, checked on the newest two", () => {
+  const cycle = [1.15, 1, 0.88];
+  const result = measureFactors(shopDays({ weeks: 44, shape: (row) => cycle[phaseOf(row.day)] }), "2027-04-15");
+  const month = find(result, "MONTH_CYCLE");
+  assert.equal(month.status, "READY", JSON.stringify(month));
+  assert.ok(month.values[0] > 1.06 && month.values[2] < 0.95, `got ${month.values}`);
+  assert.ok(month.values.every((value) => value >= 0.8 && value <= 1.2));
+  assert.ok(Math.abs(weightedMean(month.values) - 1) < 0.002, "the factor keeps the level, weighted by the days of each phase");
+  assert.ok(month.evidence.occasions >= 8 && month.check.after < month.check.before);
+  assert.deepEqual(adjustmentsOf(result, ["v0"]).get("v0").month_cycle, month.values);
+  const late = find(measureFactors(shopDays({ weeks: 44, shape: (row) => [0.9, 0.95, 1.15][phaseOf(row.day)] }), "2027-04-15"), "MONTH_CYCLE");
+  assert.ok(late.values[2] > 1.05 && late.values[0] < 0.97, `got ${late.values}`);
+});
+
+test("with fewer than eight full months the month cycle waits for data and sends nothing", () => {
+  const month = find(measureFactors(shopDays({ weeks: 24, shape: (row) => [1.15, 1, 0.88][phaseOf(row.day)] }), "2026-11-20"), "MONTH_CYCLE");
+  assert.deepEqual([month.status, month.waitingFor, month.required.occasions], ["WAITING", "DATA", 8]);
+  assert.ok(month.evidence.occasions < 8);
+  assert.equal(month.values, undefined);
+});
+
+test("a weekend the model underrates is not read as a busy phase of the month, even where phases hold unequal weekends", () => {
+  // No month cycle at all, weekends sell 40% above the forecast; some phases hold four weekend days, others two.
+  const days = shopDays({ weeks: 44, shape: (row) => (row.weekday >= 5 ? 1.4 : 1) });
+  const month = find(measureFactors(days, "2027-04-15"), "MONTH_CYCLE");
+  assert.ok(month.values.every((value) => Math.abs(value - 1) < 0.02), `got ${month.values}`);
+  assert.notEqual(month.status, "READY");
+});
+
+test("phases are compared on the weekdays they share: a phase missing its weekends is not thereby a slow phase", () => {
+  // Weekends sell 40% above the forecast; early-month Sundays are never ordinary (a promotion every time).
+  const sundayPromo = (row) => (row.weekday === 6 && phaseOf(row.day) === 0 ? { plannedDiscount: 0.2, actualDiscount: 0.2, promotionId: `p-${row.day}` } : {});
+  const days = shopDays({ weeks: 44, shape: (row) => (row.weekday >= 5 ? 1.4 : 1), tag: sundayPromo });
+  const month = find(measureFactors(days, "2027-04-15"), "MONTH_CYCLE");
+  assert.ok(month.evidence.occasions >= 8, `months ${month.evidence.occasions}`);
+  assert.ok(month.values.every((value) => Math.abs(value - 1) < 0.02), `got ${month.values}`);
+  // With three weekdays lost from a phase too few remain in common, and no month counts.
+  const thin = shopDays({ weeks: 44, tag: (row) => (row.weekday >= 4 && phaseOf(row.day) === 0 ? { plannedDiscount: 0.2, actualDiscount: 0.2, promotionId: `p-${row.day}` } : {}) });
+  const none = find(measureFactors(thin, "2027-04-15"), "MONTH_CYCLE");
+  assert.deepEqual([none.status, none.evidence.occasions], ["WAITING", 0]);
+});
+
+test("double days and fixed public holidays are left out of the month cycle", () => {
+  // Only the double days and 1/1 sell three times the forecast; nothing else moves.
+  const special = (day) => day.slice(5, 7) === day.slice(8, 10) || day.endsWith("-01-01");
+  const month = find(measureFactors(shopDays({ weeks: 44, shape: (row) => (special(row.day) ? 3 : 1) }), "2027-04-15"), "MONTH_CYCLE");
+  assert.ok(month.values.every((value) => Math.abs(value - 1) < 0.01), `got ${month.values}`);
+});
+
+test("the month's phases average 1 weighted by their days after clamping", () => {
+  const values = boundedNormalize([1.4, 1, 0.7], 0.8, 1.2, PHASE_DAYS);
+  assert.ok(values.every((value) => value >= 0.8 && value <= 1.2), `got ${values}`);
+  assert.ok(Math.abs(weightedMean(values) - 1) < 1e-9);
+});
+
+test("a factor that passes its own check is still not used when the forecast as served would not get closer", () => {
+  // Promotions lift 40% over each week's own level. In the newest promotion weeks (6 and 8) the whole shop sold 28% less and
+  // the level correction of that time had not followed: the forecast as served was then already right on promotion days.
+  const days = (scaleThen) => shopDays({
+    products: 8, weeks: 10,
+    tag: (row, w) => ({
+      ...(w % 2 === 0 && row.day <= addDays(row.asOf, 3) ? { plannedDiscount: 0.2, actualDiscount: 0.2, promotionId: `promo-${w}` } : {}),
+      ...(w === 6 || w === 8 ? { scale: scaleThen } : {}),
+    }),
+    shape: (row, w) => (row.actualDiscount > 0 ? 1.4 : 1) * (w === 6 || w === 8 ? 0.72 : 1),
+  });
+  const lagging = find(measureFactors(days(1), "2026-08-20"), "PROMOTION", { scope: "SHOP" });
+  assert.ok(lagging.check.after < lagging.check.before, "its own check, against each week's own level, still passes");
+  assert.deepEqual([lagging.status, lagging.rejectedBy], ["NOT_HELPFUL", "SYSTEM"]);
+  assert.ok(lagging.systemCheck.after >= lagging.systemCheck.before * 0.95, JSON.stringify(lagging.systemCheck));
+  assert.equal(adjustmentsOf({ factors: [lagging] }, ["v0"]).size, 0, "a factor that failed the whole check is not sent");
+  // Once the level correction had followed the drop, the same promotions make the forecast as served closer.
+  const followed = find(measureFactors(days(0.72), "2026-08-20"), "PROMOTION", { scope: "SHOP" });
+  assert.equal(followed.status, "READY");
+  assert.equal(followed.rejectedBy, undefined);
+  assert.ok(followed.systemCheck.after < followed.systemCheck.before * 0.95, JSON.stringify(followed.systemCheck));
+});
+
+test("factors are taken up in order, the weekday pattern first, each checked on the forecast as served", () => {
+  // The level is right overall; weekends sell 30% more and weekdays 12% less than the model spread them.
+  const result = measureFactors(shopDays({ weeks: 12, shape: (row) => (row.weekday >= 5 ? 1.3 : 0.88) }), "2026-09-01");
+  const weekday = find(result, "WEEKDAY");
+  assert.equal(weekday.status, "READY");
+  assert.ok(weekday.systemCheck && weekday.systemCheck.after < weekday.systemCheck.before, JSON.stringify(weekday.systemCheck));
+  assert.deepEqual(result.factors.slice(0, 2).map((factor) => factor.key), ["WEEKDAY", "MONTH_CYCLE"]);
 });

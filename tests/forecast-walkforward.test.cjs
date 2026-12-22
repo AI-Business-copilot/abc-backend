@@ -62,6 +62,12 @@ test("the factors are applied as the forecast service applies them", () => {
   assert.ok(Math.abs(dayMultiplier({ ...adjustments, weekday: undefined }, day) - 1.3 * 1.4 * 0.8) < 1e-9);
   assert.ok(Math.abs(dayMultiplier(adjustments, { ...day, plannedDiscount: 0.03 }) - 1.2 * 1.4) < 1e-9);
   assert.equal(dayMultiplier(undefined, day), 1);
+  // The month's phase goes on top of the weekday: days 1–10, 11–20, 21 to the end.
+  const plainDay = { weekday: 5, plannedDiscount: 0, events: [] };
+  const month = { weekday: [1, 1, 1, 1, 1, 1.2, 1], month_cycle: [1.1, 1, 0.9] };
+  assert.ok(Math.abs(dayMultiplier(month, { ...plainDay, day: "2026-12-05" }) - 1.2 * 1.1) < 1e-9);
+  assert.ok(Math.abs(dayMultiplier(month, { ...plainDay, day: "2026-12-20" }) - 1.2) < 1e-9);
+  assert.ok(Math.abs(dayMultiplier(month, { ...plainDay, day: "2026-12-31" }) - 1.2 * 0.9) < 1e-9);
   assert.equal(dayKind({ plannedDiscount: 0, actualDiscount: 0.3, events: day.events }), "PROMO_EVENT");
   assert.equal(dayKind({ plannedDiscount: 0, actualDiscount: 0, events: [] }), "ORDINARY");
 });

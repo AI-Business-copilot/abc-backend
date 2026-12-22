@@ -295,6 +295,24 @@ export function costOn(product: ProductSpec, day: number) {
   return (COST_CHANGES[product.code] ?? []).filter((change) => change.from <= day).reduce((_, change) => change.cost, product.cost);
 }
 
+/**
+ * List prices the shop changes, so the forecast has price changes to explain and the price simulation a history to start
+ * from: the night cream follows its dearer supplier price the next day (its margin had fallen under 35%), the mascara is
+ * cut to move it. Both products run no promotion, so a change is the only thing that moves their sales. Every SKU of the
+ * product gets the new price before the shop opens.
+ */
+export const PRICE_CHANGES: Record<string, Array<{ from: number; price: number }>> = {
+  "MP-KDD": [{ from: -24, price: 380_000 }],
+  "MP-MASCARA": [{ from: -10, price: 209_000 }],
+};
+
+/** How strongly customers answer a list price: 10% dearer sells about 13% fewer. */
+export const PRICE_ELASTICITY = 1.4;
+
+export function priceOn(product: ProductSpec, day: number) {
+  return (PRICE_CHANGES[product.code] ?? []).filter((change) => change.from <= day).reduce((_, change) => change.price, product.price);
+}
+
 /** Two early sales of the windbreaker, then nothing: money tied up in stock. */
 export const ONE_OFF_SALES = [{ product: "TT-KHOACGIO", afterFirstDay: 3 }, { product: "TT-KHOACGIO", afterFirstDay: 8 }];
 export const DEAD_STOCK_UNITS = 30;
@@ -317,6 +335,8 @@ export function demandOn(product: ProductSpec, day: number, iso: string, storeSa
   }
   if (product.code === "TT-HOODIE" && day >= -40) mean = 1 + ((day + 40) / 40) * 2.2;
   if (product.code === "TT-SNEAKER" && day >= -30) mean *= 0.5;
+  const price = priceOn(product, day);
+  if (price !== product.price) mean *= (price / product.price) ** -PRICE_ELASTICITY;
   const promotion = promotionOn(product, day, addDays(iso, -day));
   if (promotion) mean *= promotion.lift ?? reactionOf(product).promotion;
   mean *= eventLift(product, iso);

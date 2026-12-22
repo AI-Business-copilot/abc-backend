@@ -2,8 +2,8 @@ import { Prisma } from "@prisma/client";
 
 import { HttpError } from "../../shared/http/http-error";
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
-import { fetchPriceResponse } from "../ai-forecast/forecast-client";
-import { toV2Variant, type PriceResponse, type V2Variant } from "../ai-forecast/forecast-client-v2";
+import { fetchListPriceResponse, fetchPriceResponse } from "../ai-forecast/forecast-client";
+import { toV2Variant, type ListPriceResponse, type PriceResponse, type V2Variant } from "../ai-forecast/forecast-client-v2";
 import type { ForecastAdjustments } from "../ai-forecast/forecast";
 import { loadPromotionContext } from "../ai-forecast/forecast-context";
 import { aiInsightsService } from "../ai-insights/ai-insights.service";
@@ -315,7 +315,7 @@ export function servedCorrections(result: unknown): { adjustments?: ForecastAdju
 }
 
 /** The price-response answer at the forecast's level: the service applies the shop's factors, not the product's scale. */
-export function scaledAnswer(answer: PriceResponse, scale: number): PriceResponse {
+export function scaledAnswer<T extends PriceResponse | ListPriceResponse>(answer: T, scale: number): T {
   if (answer.status !== "OK" || scale === 1) return answer;
   return { ...answer, levels: answer.levels.map((level) => ({ ...level, units: level.units * scale, low: level.low * scale, high: level.high * scale })) };
 }
@@ -360,6 +360,42 @@ export async function getPriceResponse(businessId: string, query: Record<string,
     levels: answer.levels.map((level) => ({
       discountPercent: Math.round(level.discount * 100), units: round1(level.units), upliftPercent: Math.round(level.uplift * 100),
       low: round1(level.low), high: round1(level.high),
+    })),
+  };
+}
+
+/** List price changes simulated, against today's price: as far as the model was trained on (one change of up to 20%). */
+export const LIST_PRICE_STEPS = [-0.2, -0.15, -0.1, -0.05, 0.05, 0.1, 0.15, 0.2];
+
+/** The prices to ask for: each step from today's price, rounded to the thousand (to the unit below 20 000), distinct and not today's. */
+export function listPriceLevels(current: number): number[] {
+  const unit = current >= 20_000 ? 1000 : 1;
+  const prices = LIST_PRICE_STEPS.map((step) => Math.round((current * (1 + step)) / unit) * unit).filter((price) => price > 0 && price !== current);
+  return [...new Set(prices)];
+}
+
+const NO_LIST_PRICE_RESPONSE = "Chưa đủ dữ liệu bán ổn định để ước lượng theo giá bán mới.";
+
+/**
+ * How many units this SKU is expected to sell over the next `days` days if its list price changed tomorrow to each of a
+ * few prices around today's and stayed there. Planned promotions stay in the plan, on top of the new price.
+ */
+export async function getListPriceResponse(businessId: string, query: Record<string, unknown>) {
+  const id = variantId(query.variantId);
+  const days = horizon(Number(query.days));
+  const context = await priceContext(businessId, id);
+  if (!context.ok) return { status: "UNAVAILABLE" as const, reason: context.reason };
+  const current = Number(context.variant.basePrice);
+  if (!(current > 0)) return { status: "UNAVAILABLE" as const, reason: "Sản phẩm chưa có giá bán nên chưa ước lượng được theo giá bán mới." };
+  const answer = scaledAnswer(await fetchListPriceResponse(context.payload, context.asOf, days, listPriceLevels(current)), context.scale);
+  if (answer.status !== "OK") return { status: "UNAVAILABLE" as const, reason: NO_LIST_PRICE_RESPONSE };
+  return {
+    status: "READY" as const, start: addDays(context.today, 1), days, model: answer.model, selectionReason: answer.selectionReason, clipped: answer.clipped,
+    currentPrice: answer.currentPrice,
+    plannedPromotion: context.payload.plan.slice(1, 1 + days).some((day) => day.discount > 0),
+    levels: answer.levels.map((level) => ({
+      price: level.listPrice, changePercent: Math.round((level.listPrice / answer.currentPrice - 1) * 100),
+      units: round1(level.units), upliftPercent: Math.round(level.uplift * 100), low: round1(level.low), high: round1(level.high),
     })),
   };
 }

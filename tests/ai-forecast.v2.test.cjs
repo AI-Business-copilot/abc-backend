@@ -2,7 +2,7 @@ require("ts-node/register/transpile-only");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { attachForecasts } = require("../src/modules/ai-forecast/forecast-client");
-const { parseForecastResponseV2, parsePriceResponse } = require("../src/modules/ai-forecast/forecast-client-v2");
+const { parseForecastResponseV2, parseListPriceResponse, parsePriceResponse } = require("../src/modules/ai-forecast/forecast-client-v2");
 const { buildPlan, effectiveDiscount, isClosed } = require("../src/modules/ai-forecast/forecast-context");
 const { quantileSafetyStock } = require("../src/modules/ai-forecast/replenishment");
 const { resolveSettings } = require("../src/modules/ai-insights/settings");
@@ -166,6 +166,91 @@ test("v2 requests carry the plan, realised discounts, closed days and the true a
   assert.equal(result.variants[0].forecast.details.plannedDiscounts.length, 28);
   assert.equal(result.variants[0].forecast.details.plannedDiscounts[4], 0.2);
   assert.equal(result.variants[0].forecast.details.modelCategory.source, "UNKNOWN");
+});
+
+function useService(t) {
+  const saved = Object.fromEntries(["FORECAST_RESEARCH_URL", "FORECAST_RESEARCH_TOKEN", "FORECAST_SERVICE_API"].map((key) => [key, process.env[key]]));
+  process.env.FORECAST_RESEARCH_URL = "http://127.0.0.1:8001";
+  process.env.FORECAST_RESEARCH_TOKEN = "token";
+  delete process.env.FORECAST_SERVICE_API;
+  t.after(() => { for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value; });
+}
+
+const pricedVariant = () => ({
+  variantId: "a", category: null, ageDays: 400, grossDailySales: Array(60).fill(2), forecastStockoutDays: Array(60).fill(false),
+  historyDiscount: Array(60).fill(0), productTemplateId: "t", categoryId: null, basePrice: 132000,
+  // 120k until ten days ago, 132k since; no sale (and so no price) on one day.
+  historyRegularPrice: [...Array(50).fill(120000), null, ...Array(9).fill(132000)],
+});
+
+test("v2 requests carry the list price of each day with a sale and the shop's current price for the plan", async (t) => {
+  useService(t);
+  let body;
+  t.mock.method(global, "fetch", async (url, init) => {
+    body = JSON.parse(init.body);
+    const payload = envelope([okResult("a")]);
+    payload.request_id = body.request_id;
+    payload.as_of = body.as_of;
+    return new Response(JSON.stringify(payload), { status: 200 });
+  });
+  await attachForecasts({ asOf: "2026-01-31", today: "2026-02-01", variants: [pricedVariant()] },
+    { forecast: { minSeriesDays: 28, closedRanges: [] } }, { promotions: contextOf() });
+  const sent = body.variants[0];
+  assert.equal(sent.history[0].regular_price, 120000);
+  assert.equal("regular_price" in sent.history[50], false, "a day without a sale has no price");
+  assert.equal(sent.history.at(-1).regular_price, 132000);
+  assert.ok(sent.plan.every((day) => day.regular_price === 132000));
+  const { toV2Variant } = require("../src/modules/ai-forecast/forecast-client-v2");
+  const unpriced = toV2Variant({ ...pricedVariant(), basePrice: 0, historyRegularPrice: undefined }, "2026-01-31",
+    { forecast: { minSeriesDays: 28, closedRanges: [] } }, contextOf());
+  assert.ok(unpriced.history.every((day) => !("regular_price" in day)) && unpriced.plan.every((day) => !("regular_price" in day)));
+});
+
+test("an older service that refuses list prices gets the request again without them, and later batches leave them out", async (t) => {
+  useService(t);
+  const requests = [];
+  t.mock.method(global, "fetch", async (url, init) => {
+    const request = JSON.parse(init.body);
+    requests.push(request);
+    const priced = request.variants.some((item) => [...item.history, ...item.plan].some((day) => "regular_price" in day));
+    if (priced) return new Response("{}", { status: 422 });
+    const payload = envelope(request.variants.map((item) => okResult(item.variant_id)));
+    payload.request_id = request.request_id;
+    payload.as_of = request.as_of;
+    return new Response(JSON.stringify(payload), { status: 200 });
+  });
+  const warn = t.mock.method(console, "warn", () => {});
+  const variants = Array.from({ length: 201 }, (_, index) => ({ ...pricedVariant(), variantId: `v${index}` }));
+  const result = await attachForecasts({ asOf: "2026-01-31", today: "2026-02-01", variants },
+    { forecast: { minSeriesDays: 28, closedRanges: [] } }, { promotions: contextOf() });
+  assert.equal(requests.length, 3, "refused once, sent again, then the second batch goes without prices at once");
+  assert.equal(result.variants[200].forecast.status, "OK");
+  assert.equal(warn.mock.callCount(), 1);
+});
+
+test("a price response refused over the newer fields is asked again without them", async (t) => {
+  useService(t);
+  const { fetchPriceResponse } = require("../src/modules/ai-forecast/forecast-client");
+  const { toV2Variant } = require("../src/modules/ai-forecast/forecast-client-v2");
+  const bodies = [];
+  t.mock.method(global, "fetch", async (url, init) => {
+    const body = JSON.parse(init.body);
+    bodies.push(body);
+    if ([...body.variant.history, ...body.variant.plan].some((day) => "regular_price" in day) || body.variant.adjustments?.month_cycle) {
+      return new Response("{}", { status: 422 });
+    }
+    return new Response(JSON.stringify({
+      request_id: body.request_id, as_of: body.as_of, api_version: "v2", days: body.days, status: "OK", model: "LIGHTGBM_V2",
+      selection_reason: "MODEL", clipped: false, levels: [{ discount: 0, units: 10, uplift: 0, low: 8, high: 12 }, { discount: 0.1, units: 12, uplift: 0.2, low: 9, high: 15 }],
+    }), { status: 200 });
+  });
+  t.mock.method(console, "warn", () => {});
+  const variant = { ...toV2Variant(pricedVariant(), "2026-01-31", { forecast: { minSeriesDays: 28, closedRanges: [] } }, contextOf()),
+    adjustments: { promotion: 1.2, month_cycle: [1.1, 1, 0.9] } };
+  const result = await fetchPriceResponse(variant, "2026-01-31", 7, [0.1]);
+  assert.equal(result.status, "OK");
+  assert.equal(bodies.length, 2);
+  assert.deepEqual(bodies[1].variant.adjustments, { promotion: 1.2 });
 });
 
 test("a recognised product is sent in the model's own product group", async (t) => {
@@ -392,6 +477,61 @@ test("price response is accepted only when it is consistent", () => {
   bad(priceAnswer([[0, 10], [0.1, 12]], { selection_reason: "NOPE" }));
   assert.deepEqual(parsePriceResponse({ request_id: "r", as_of: "2026-01-31", api_version: "v2", days: 7, status: "UNAVAILABLE", reason: "SHORT_HISTORY" }, "r", "2026-01-31", 7),
     { status: "UNAVAILABLE", reason: "SHORT_HISTORY" });
+});
+
+test("a price driver carries the newest list price change; a malformed one is refused", () => {
+  const price = { key: "price", effect: -0.12, change_date: "2026-01-20", from_price: 200000, to_price: 230000 };
+  const result = parseForecastResponseV2(envelope([okResult("v", { drivers: [price] })]), "r", "2026-01-31", lengths).get("v");
+  assert.deepEqual(result.details.drivers[0], { key: "price", effect: -0.12, priceChange: { date: "2026-01-20", from: 200000, to: 230000 } });
+  for (const broken of [{ change_date: "20/01/2026" }, { from_price: 0 }, { to_price: undefined }]) {
+    assert.throws(() => parseForecastResponseV2(envelope([okResult("v", { drivers: [{ ...price, ...broken }] })]), "r", "2026-01-31", lengths), /không hợp lệ/);
+  }
+});
+
+const listAnswer = (levels, extra = {}) => ({
+  request_id: "r", as_of: "2026-01-31", api_version: "v2", days: 7, status: "OK", model: "LIGHTGBM_V2", selection_reason: "MODEL",
+  clipped: false, current_price: 100000, levels: levels.map(([price, units]) => ({ list_price: price, units, uplift: units / 10 - 1, low: units * 0.8, high: units * 1.2 })), ...extra,
+});
+
+test("a list price response is accepted only when it is consistent", () => {
+  const ok = parseListPriceResponse(listAnswer([[90000, 12], [100000, 10], [110000, 9]]), "r", "2026-01-31", 7);
+  assert.equal(ok.status, "OK");
+  assert.equal(ok.currentPrice, 100000);
+  assert.deepEqual(ok.levels.map((level) => level.listPrice), [90000, 100000, 110000]);
+  const bad = (answer) => assert.throws(() => parseListPriceResponse(answer, "r", "2026-01-31", 7), /không hợp lệ/);
+  bad(listAnswer([[110000, 9], [100000, 10]]));                    // prices must ascend
+  bad(listAnswer([[100000, 10], [110000, 11]]));                   // a dearer price cannot sell more
+  bad(listAnswer([[90000, 12], [110000, 9]]));                     // today's price must be one of them
+  bad(listAnswer([[100000, 10], [110000, 9]], { current_price: undefined }));
+});
+
+test("a list price request goes to the price response with list_prices; a service without them is reported, not retried", async (t) => {
+  useService(t);
+  const { fetchListPriceResponse } = require("../src/modules/ai-forecast/forecast-client");
+  const { toV2Variant } = require("../src/modules/ai-forecast/forecast-client-v2");
+  const bodies = [];
+  let refuse = false;
+  t.mock.method(global, "fetch", async (url, init) => {
+    const body = JSON.parse(init.body);
+    bodies.push({ url, body });
+    if (refuse) return new Response("{}", { status: 422 });
+    return new Response(JSON.stringify({ ...listAnswer([[90000, 12], [100000, 10]]), request_id: body.request_id }), { status: 200 });
+  });
+  const variant = toV2Variant(pricedVariant(), "2026-01-31", { forecast: { minSeriesDays: 28, closedRanges: [] } }, contextOf());
+  const result = await fetchListPriceResponse(variant, "2026-01-31", 7, [90000]);
+  assert.equal(result.status, "OK");
+  assert.match(bodies[0].url, /price-response/);
+  assert.deepEqual(bodies[0].body.list_prices, [90000]);
+  assert.equal("discounts" in bodies[0].body, false);
+  refuse = true;
+  await assert.rejects(fetchListPriceResponse(variant, "2026-01-31", 7, [90000]), (error) => error.statusCode === 503);
+  assert.equal(bodies.length, 2);
+});
+
+test("list prices simulated are steps around today's price, rounded and distinct", () => {
+  const { listPriceLevels } = require("../src/modules/business-data/profit-simulation.service");
+  assert.deepEqual(listPriceLevels(250000), [200000, 213000, 225000, 238000, 263000, 275000, 288000, 300000]);
+  assert.deepEqual(listPriceLevels(10), [8, 9, 11, 12]);
 });
 
 test("reads the weekday reference line and the simple methods' backtest; older services may leave both out", () => {

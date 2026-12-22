@@ -37,7 +37,7 @@ import { salesService } from "../../src/modules/sales/sales.service";
 import { vendorReturnsService } from "../../src/modules/vendor-returns/vendor-returns.service";
 import { AUDIT_CATEGORY, PRODUCTS, markDays, productByCode, supplierByKey, type ProductSpec, type SupplierKey } from "./catalog";
 import {
-  AUDIT, AUTO_ORDER_UNTIL, DEAD_STOCK_UNITS, LAUNCHES, LOT_EVENTS, MANUAL_ORDERS, ONE_OFF_SALES, PROMOTION_NOTICE_DAYS, SELL_OUTS,
+  AUDIT, AUTO_ORDER_UNTIL, DEAD_STOCK_UNITS, LAUNCHES, LOT_EVENTS, MANUAL_ORDERS, ONE_OFF_SALES, PRICE_CHANGES, PROMOTION_NOTICE_DAYS, SELL_OUTS,
   SPECIAL_LOTS, TOP_UPS, addDays, analysisOn, atShop, demandScale, setDemandScale, costOn, customerReturnOn, daysBetween, demandOn, doubleDay, expensesOn, hm, isoDay, paidInCash,
   payrollDue, planDay, promotionsFor, roundUp, shiftExpenseOn, specialLotQty, type LotEvent, type PlannedOrder,
 } from "./scenario";
@@ -331,6 +331,7 @@ class DemoShop {
       this.at(day, hm(6, 30));
       await this.receiveDue(day);
       if (day === AUDIT.day) await this.audit(day);
+      await this.listPrices(day);
       if (!isToday) await this.promotions(day);
       await this.openShift(day);
       if (day === this.firstDay) await this.payOpeningStock(day);
@@ -375,6 +376,22 @@ class DemoShop {
   }
 
   // --- The till ---------------------------------------------------------------------------------------------------
+
+  /** The shop sets a new list price on every SKU of the product before opening, as the product screen saves it. */
+  private async listPrices(day: number) {
+    this.at(day, hm(7, 30));
+    for (const [code, changes] of Object.entries(PRICE_CHANGES)) {
+      // A change from before the history holds from its first day.
+      const change = day === this.firstDay ? changes.filter((item) => item.from <= day).pop() : changes.find((item) => item.from === day);
+      if (!change) continue;
+      const templateId = this.base.templates.get(code);
+      if (!templateId) throw new Error(`Không thấy sản phẩm ${code} để đổi giá.`);
+      const updated = await retry(`đổi giá ${code}`, () => prisma.productVariant.updateMany({
+        where: { businessId: this.businessId, templateId }, data: { basePrice: new Prisma.Decimal(change.price), updatedAt: new Date() },
+      }));
+      console.log(`    Đổi giá bán ${code}: ${change.price.toLocaleString("vi-VN")} đ (${updated.count} SKU).`);
+    }
+  }
 
   private async drawer() {
     const shift = await prisma.cashShift.findUniqueOrThrow({ where: { id: this.shiftId! }, include: { cashTransactions: true } });

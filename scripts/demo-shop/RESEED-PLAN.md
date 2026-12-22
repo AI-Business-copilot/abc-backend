@@ -125,6 +125,21 @@ Rủi ro, cần kiểm tra bằng `preview.ts` (Bước 2):
 
 Nghiệm thu sau seed: mở tab 1 của từng sản phẩm trong bảng, xem đúng trạng thái, thanh mốc, khối "Hàng nhập đến đâu rồi?" và đơn vị.
 
+### Bước 3c. Đổi giá bán (thêm 22/12/2026, đã viết code, chưa seed)
+
+Để dự báo có mục "Đổi giá bán" và trang mô phỏng có lịch sử giá, kịch bản đổi giá niêm yết của hai sản phẩm (`PRICE_CHANGES` trong `scenario.ts`):
+
+| Sản phẩm | Ngày | Giá | Câu chuyện |
+|---|---|---|---|
+| MP-KDD (Kem dưỡng đêm) | −24 | 350.000 → 380.000 đ (+8,6%) | Giá nhập lên 232.000 đ từ ngày −25 làm biên lãi tụt còn 34%, chủ shop tăng giá bán hôm sau (biên về 39%). |
+| MP-MASCARA | −10 | 225.000 → 209.000 đ (−7,1%) | Giảm giá để đẩy hàng (biên 35%). |
+
+- Trước giờ mở cửa ngày đổi giá, `run.ts` cập nhật giá mọi SKU của sản phẩm, giống màn hình sản phẩm lưu giá. Đơn bán sau đó mang giá mới. Backend đọc giá niêm yết từng ngày từ tổng tiền trước giảm giá của đơn.
+- Khách phản ứng theo giá với độ co giãn 1,4 (`PRICE_ELASTICITY`): đắt hơn 10% thì bán ít hơn khoảng 13%. Kem dưỡng đêm bán ít hơn khoảng 11%, mascara bán nhiều hơn khoảng 11%.
+- Hai sản phẩm này không nằm trong đợt khuyến mãi nào, nên chỉ việc đổi giá làm số bán thay đổi. Có test kiểm tra điều này.
+- Nếu số ngày lịch sử ngắn hơn ngày đổi giá, giá mới được áp ngay từ ngày đầu.
+- Nghiệm thu sau seed: trên trang Dự báo của hai sản phẩm có mục "Đổi giá bán" với đúng ngày và giá. Trang mô phỏng hiện bảng "Đổi giá bán thì bán được bao nhiêu?" với giá hiện tại 380.000 đ và 209.000 đ. Mục này chỉ hiện khi ML đang chạy là bản có giá bán (V4-deploy-price), tức sau khi triển khai ML mới hoặc khi backend trỏ tới ML local.
+
 ### Bước 4. Quét chọn seed
 
 - Ngày quét D là đúng **ngày sẽ bắt đầu seed** (Mục 4). Chạy cho từng seed (ví dụ 2026–2100) với `--today D`, `D+1` và `D+2`. ML local phải chạy ở 127.0.0.1:8001.

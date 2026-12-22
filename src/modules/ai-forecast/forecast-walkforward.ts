@@ -1,7 +1,7 @@
 import { addDays, daysBetween } from "../ai-insights/snapshot/build-snapshot";
 import type { ForecastAdjustments } from "./forecast";
 import { chanceError, computeCorrection, ordinaryWindows, SALES_DISPERSION } from "./forecast-accuracy";
-import { adjustmentsOf, FACTOR_RULES, type FactorDay } from "./forecast-factors";
+import { adjustmentsOf, FACTOR_RULES, servedMultiplier, type FactorDay } from "./forecast-factors";
 import { factorsAsOf, type FactorEvidence, type DailySales } from "./forecast-factors.service";
 import { measureIntervals, quantileLoss, scaleBand, scalesFor, type IntervalWeek } from "./forecast-intervals";
 
@@ -19,8 +19,6 @@ export const DAY_KINDS = ["ORDINARY", "PROMOTION", "EVENT", "PROMO_EVENT"] as co
 export type DayKind = (typeof DAY_KINDS)[number];
 export type Slice = DayKind | "ALL";
 
-/** The bounds the forecast service keeps a day's product of factors in (abc-ml `adjustments.py`). */
-const SERVED_BOUNDS = { min: 0.5, max: 2 } as const;
 /** Days the 28-day mean needs that ended in stock before it is trusted. */
 const MEAN_MIN_DAYS = 7;
 const WEEK_DAYS = 7;
@@ -31,18 +29,7 @@ export const dayKind = (day: FactorDay): DayKind => {
 };
 
 /** What the forecast service multiplies a day by for the shop's factors, as `day_multipliers` does it. */
-export function dayMultiplier(adjustments: ForecastAdjustments | undefined, day: FactorDay): number {
-  if (!adjustments) return 1;
-  let factor = adjustments.weekday?.[day.weekday] ?? 1;
-  const promoted = day.plannedDiscount >= FACTOR_RULES.promotion.minDiscount;
-  if (promoted && adjustments.promotion !== undefined) factor *= adjustments.promotion;
-  for (const event of day.events) {
-    const key = event.phase === "BUILDUP" ? "buildup" : "after";
-    factor *= adjustments.events?.[event.group]?.[key] ?? 1;
-    if (promoted) factor *= adjustments.overlaps?.[event.group]?.[key] ?? 1;
-  }
-  return Math.min(SERVED_BOUNDS.max, Math.max(SERVED_BOUNDS.min, factor));
-}
+export const dayMultiplier = (adjustments: ForecastAdjustments | undefined, day: FactorDay): number => servedMultiplier(adjustments, day);
 
 /** The mean of the 28 days up to `asOf` that ended in stock; null with fewer than a week of them. */
 export function mean28(record: DailySales | undefined, asOf: string): number | null {

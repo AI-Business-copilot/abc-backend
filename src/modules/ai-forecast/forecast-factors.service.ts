@@ -28,6 +28,7 @@ interface HistoryRow {
   planned: unknown;
   multipliers: unknown;
   band7: unknown;
+  modelVersion: unknown;
 }
 
 const numbers = (value: unknown): number[] | null =>
@@ -50,6 +51,7 @@ export function recordForecastOf(row: HistoryRow): RecordForecast | null {
     dailyRates, scale, byModel: row.reason === "MODEL", events: eventsOf(row.events), plannedDiscounts: numbers(row.planned) ?? undefined,
     factorMultipliers: numbers(row.multipliers)?.every((value) => value > 0) ? numbers(row.multipliers)! : undefined,
     serviceBand7: bandOf(row.band7),
+    ...(typeof row.modelVersion === "string" && row.modelVersion ? { modelVersion: row.modelVersion } : {}),
   };
 }
 
@@ -111,6 +113,10 @@ export interface FactorEvidence {
   weeks?: IntervalWeek[];
   /** Each product's daily sales the days were judged on, when asked for (`withSales`): the walk-forward check reads them. */
   sales?: Map<string, DailySales>;
+  /** The model of each product's latest official forecast: the one the next forecast comes from, unless the service changed. */
+  models?: Map<string, string | undefined>;
+  /** For products forecast by an earlier model before the current one: the first day of the current model's forecasts. */
+  modelSince?: Map<string, string>;
 }
 
 export interface DailySales {
@@ -155,7 +161,8 @@ export async function loadFactorEvidence(
              h."result"->'dailyRates' AS "dailyRates", h."result"->'details'->'calibrationScale' AS "scale",
              h."result"->'details'->'selectionReason' AS "reason", h."result"->'details'->'events' AS "events",
              h."result"->'details'->'plannedDiscounts' AS "planned", h."result"->'details'->'factorMultipliers' AS "multipliers",
-             COALESCE(h."result"->'details'->'serviceQuantiles'->'d7', h."result"->'details'->'quantiles'->'d7') AS "band7"
+             COALESCE(h."result"->'details'->'serviceQuantiles'->'d7', h."result"->'details'->'quantiles'->'d7') AS "band7",
+             h."result"->>'modelVersion' AS "modelVersion"
       FROM "ai_forecast_history" h
       JOIN "ai_insight_runs" r ON r."id" = h."run_id" AND r."business_id" = h."business_id" AND r."status" = 'SUCCEEDED'
         AND r."trigger_type" = 'SCHEDULED'
@@ -183,6 +190,11 @@ export async function loadFactorEvidence(
     byVariant.set(row.variantId, [...(byVariant.get(row.variantId) ?? []), forecast]);
   }
   const events = shopEventsOf([...byVariant.values()].flat());
+  const models = new Map([...byVariant].map(([variantId, list]) => [variantId, latestOf(list).modelVersion]));
+  const modelSince = new Map([...byVariant].flatMap(([variantId, list]) => {
+    const since = currentModelSince(list);
+    return since ? [[variantId, since] as const] : [];
+  }));
   const calendar = calendarEvents(addDays(salesSince, -60), addDays(today, 60));
 
   // Every product's own sales, read once: what it reacted to, and what its past forecasts are compared with.
@@ -214,9 +226,25 @@ export async function loadFactorEvidence(
   }
   const weeks = intervalWeeksOf(days, byVariant);
   return withSales
-    ? { measuredAt, days, behaviour, weeks, sales: new Map([...records].map(([id, record]) => [id, { firstDay: record.firstDay, sales: record.sales, stockout: record.stockout }])) }
-    : { measuredAt, days, behaviour, weeks };
+    ? { measuredAt, days, behaviour, weeks, models, modelSince, sales: new Map([...records].map(([id, record]) => [id, { firstDay: record.firstDay, sales: record.sales, stockout: record.stockout }])) }
+    : { measuredAt, days, behaviour, weeks, models, modelSince };
 }
+
+/** The first day of the latest model's run of forecasts, when an earlier model forecast the product before it; else null. */
+export function currentModelSince(list: readonly RecordForecast[]): string | null {
+  const sorted = [...list].sort((a, b) => b.asOf.localeCompare(a.asOf) || b.issuedAt.getTime() - a.issuedAt.getTime());
+  if (!sorted.length) return null;
+  const current = sorted[0].modelVersion;
+  let since = sorted[0].asOf;
+  for (const forecast of sorted) {
+    if (forecast.modelVersion !== current) return since;
+    since = forecast.asOf;
+  }
+  return null;
+}
+
+const latestOf = (list: readonly RecordForecast[]) =>
+  list.reduce((best, forecast) => forecast.asOf > best.asOf || (forecast.asOf === best.asOf && forecast.issuedAt > best.issuedAt) ? forecast : best);
 
 const planOf = (variant: VariantSnapshot) => ({ productTemplateId: variant.productTemplateId, categoryId: variant.categoryId, basePrice: variant.basePrice });
 

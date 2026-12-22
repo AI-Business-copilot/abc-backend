@@ -140,6 +140,32 @@ test('cost changes apply from their day on', () => {
   assert.equal(scenario.costOn(product('MP-SERUM'), -3), 195000);
 });
 
+test('list price changes apply from their day on, keep the margin and move demand by the elasticity', () => {
+  assert.equal(scenario.priceOn(product('MP-KDD'), -25), 350000);
+  assert.equal(scenario.priceOn(product('MP-KDD'), -24), 380000);
+  assert.equal(scenario.priceOn(product('MP-MASCARA'), -11), 225000);
+  assert.equal(scenario.priceOn(product('MP-MASCARA'), 0), 209000);
+  assert.equal(scenario.priceOn(product('MP-SERUM'), 0), 320000);
+  for (const [code, changes] of Object.entries(scenario.PRICE_CHANGES)) {
+    for (const change of changes) {
+      const margin = (change.price - scenario.costOn(product(code), change.from)) / change.price;
+      assert.ok(margin >= 0.35 && margin <= 0.45, `${code} margin ${margin.toFixed(2)} after the change`);
+    }
+  }
+  const weekday = '2026-11-04'; // same calendar day, so only the price differs
+  const ratio = scenario.demandOn(product('MP-KDD'), -20, weekday, null) / scenario.demandOn(product('MP-KDD'), -30, weekday, null);
+  assert.ok(Math.abs(ratio - (380000 / 350000) ** -scenario.PRICE_ELASTICITY) < 1e-9);
+  assert.ok(scenario.demandOn(product('MP-MASCARA'), -5, weekday, null) > scenario.demandOn(product('MP-MASCARA'), -15, weekday, null));
+});
+
+test('a product whose list price changes runs no promotion, so the change alone moves its sales', () => {
+  for (const today of ['2026-12-22', '2027-03-10', '2027-06-01']) {
+    for (const promotion of scenario.promotionsFor(today)) {
+      for (const code of Object.keys(scenario.PRICE_CHANGES)) assert.ok(!promotion.products.includes(code), `${promotion.key} on ${code}`);
+    }
+  }
+});
+
 test('days added later keep a weekly analysis and a Thursday return', () => {
   assert.ok(scenario.analysisOn(-7, -200) && scenario.analysisOn(0, -200) && scenario.analysisOn(7, -200));
   assert.ok(!scenario.analysisOn(-8, -200) && !scenario.analysisOn(3, -200));

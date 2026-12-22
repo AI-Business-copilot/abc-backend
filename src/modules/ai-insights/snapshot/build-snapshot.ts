@@ -424,19 +424,24 @@ export async function buildSnapshot(businessId: string, today: string, options: 
   const salesById = new Map<string, number[]>();
   const grossSalesById = new Map<string, number[]>();
   const discountById = new Map<string, number[]>();
+  const regularPriceById = new Map<string, Array<number | null>>();
   for (const row of sales) {
     const series = salesById.get(row.variantId) ?? new Array<number>(FORECAST_HISTORY_DAYS).fill(0);
     const gross = grossSalesById.get(row.variantId) ?? new Array<number>(FORECAST_HISTORY_DAYS).fill(0);
     const discount = discountById.get(row.variantId) ?? new Array<number>(FORECAST_HISTORY_DAYS).fill(0);
+    const price = regularPriceById.get(row.variantId) ?? new Array<number | null>(FORECAST_HISTORY_DAYS).fill(null);
     const index = daysBetween(longFrom, row.day);
     if (index >= 0 && index < FORECAST_HISTORY_DAYS) {
       series[index] += row.units;
       gross[index] += row.grossUnits;
       discount[index] = row.grossAmount > 0 ? Math.min(MAX_FORECAST_DISCOUNT, Math.max(0, row.discountAmount / row.grossAmount)) : 0;
+      // Gross sales are quantity × list price, before any discount: their mean per unit is the day's list price.
+      price[index] = row.grossUnits > 0 && row.grossAmount > 0 ? row.grossAmount / row.grossUnits : null;
     }
     salesById.set(row.variantId, series);
     grossSalesById.set(row.variantId, gross);
     discountById.set(row.variantId, discount);
+    regularPriceById.set(row.variantId, price);
   }
 
   const expiryOverrides = await loadExpiryOverrides(businessId, ids ?? undefined);
@@ -491,6 +496,7 @@ export async function buildSnapshot(businessId: string, today: string, options: 
         productTemplateId: row.templateId,
         categoryId: row.categoryId,
         historyDiscount: discountById.get(row.id) ?? new Array<number>(FORECAST_HISTORY_DAYS).fill(0),
+        historyRegularPrice: regularPriceById.get(row.id) ?? new Array<number | null>(FORECAST_HISTORY_DAYS).fill(null),
         incoming: (incomingByVariant.get(row.id) ?? []).sort((a, b) => a.arrivalDate.localeCompare(b.arrivalDate)),
         supply: resolveSupply(
           row,

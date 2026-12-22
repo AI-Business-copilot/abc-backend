@@ -49,6 +49,8 @@ export interface ForecastDriver {
    * average of switching it off first and last), so their split is the model's estimate.
    */
   overlapDays?: number;
+  /** "price" only: the newest list price change, past or planned (its first day, the price before and after). */
+  priceChange?: { date: string; from: number; to: number };
 }
 
 export interface ForecastEvent {
@@ -124,6 +126,8 @@ export interface ForecastDetails {
   modelCategory?: ModelCategoryMatch;
   /** The shop's weekday, promotion and event factors sent with the forecast; set by the analysis. */
   adjustments?: ForecastAdjustments;
+  /** Days of the last 28 that ended out of stock, as the ledger verifies them; set by the analysis. */
+  stockoutDays28?: number;
   /** What each of the 28 days of the model's forecast was multiplied by for them (1 = nothing); absent from older services. */
   factorMultipliers?: number[];
   /**
@@ -140,6 +144,8 @@ export type AdjustedEventGroup = "tet" | "gift" | "shopping_day" | "school";
 export interface ForecastAdjustments {
   /** Monday first. */
   weekday?: number[];
+  /** Days 1–10, 11–20 and 21 to the end of the month (named as the service reads it). */
+  month_cycle?: number[];
   promotion?: number;
   events?: Partial<Record<AdjustedEventGroup, { buildup?: number; after?: number }>>;
   /** Promotion days inside an event phase: multiplied on top of the promotion and event factors. */
@@ -164,6 +170,11 @@ export interface ForecastCorrection {
   noise?: { ratio: number; low: number; high: number } | null;
   /** The decision at each past week the service scores (its last known day): the level correction the forecast of that week got. */
   past?: Array<{ asOf: string; scale: number; reason: CorrectionReason }>;
+  /**
+   * Set while the correction waits for weeks because the forecast service changed model: the first day the current model
+   * forecast this product. The weeks of the earlier model were set aside (`levelWindows`).
+   */
+  modelSince?: string;
 }
 
 export interface CorrectionWeek { from: string; to: string; days: number; actual: number; predicted: number }

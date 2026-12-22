@@ -148,6 +148,8 @@ export interface VariantSnapshot {
   categoryId?: string | null;
   /** Realised average discount per day (0–0.9), aligned with grossDailySales. */
   historyDiscount?: number[];
+  /** List price per unit before discounts on each day with a sale (gross sales / units), null on days without one; aligned with grossDailySales. */
+  historyRegularPrice?: Array<number | null>;
   supply?: SupplyProfile;
   /** Set by attachForecasts before analysis. */
   forecast?: ForecastResult;

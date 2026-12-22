@@ -5,7 +5,7 @@ import type { InsightSettings, Snapshot } from "../ai-insights/types";
 import type { Confidence, ForecastAdjustments, ForecastComparison, ForecastCorrection, ForecastModelName, ForecastResult, ForecastTotals, NextDayForecast } from "./forecast";
 import type { PastCorrection } from "./forecast-backtest-corrections";
 import type { PromotionContext } from "./forecast-context";
-import { parseForecastResponseV2, parsePriceResponse, toV2Variant, type PriceResponse, type V2Variant } from "./forecast-client-v2";
+import { parseForecastResponseV2, parseListPriceResponse, parsePriceResponse, toV2Variant, type ListPriceResponse, type PriceResponse, type V2Variant } from "./forecast-client-v2";
 import { modelCategoryOf } from "./forecast-category";
 import { calendarEvents } from "./forecast-calendar";
 import { eventsOn } from "./forecast-factors";
@@ -135,11 +135,20 @@ export interface ForecastContext {
   intervals?: IntervalCalibration | null;
 }
 
-/** The shop's factors as sent: without the promotion-inside-event factors when the service does not take them. */
+/** The shop's factors as sent: without the promotion-inside-event and month-cycle factors when the service does not take them. */
 function withoutOverlaps(adjustments: ForecastAdjustments | undefined, keep: boolean): ForecastAdjustments | undefined {
-  if (!adjustments || keep || adjustments.overlaps === undefined) return adjustments;
-  const { overlaps: _left, ...rest } = adjustments;
+  if (!adjustments || keep || (adjustments.overlaps === undefined && adjustments.month_cycle === undefined)) return adjustments;
+  const { overlaps: _left, month_cycle: _month, ...rest } = adjustments;
   return Object.keys(rest).length ? rest : undefined;
+}
+
+/** A v2 product without the list prices, for a service that does not take them. */
+function withoutPrices(variant: V2Variant): V2Variant {
+  const strip = <T extends { regular_price?: number }>(day: T): Omit<T, "regular_price"> => {
+    const { regular_price: _price, ...rest } = day;
+    return rest;
+  };
+  return { ...variant, history: variant.history.map(strip), plan: variant.plan.map(strip) };
 }
 
 export async function attachForecasts(snapshot: Snapshot, settings: InsightSettings, context: ForecastContext = {}): Promise<Snapshot> {
@@ -152,11 +161,14 @@ export async function attachForecasts(snapshot: Snapshot, settings: InsightSetti
   let sendCorrections = context.backtestCorrections !== undefined;
   // Likewise the promotion-inside-event factors: an older service refuses the whole request over them.
   let sendOverlaps = true;
+  // And the list prices of each day.
+  let sendPrices = true;
   for (let start = 0; start < snapshot.variants.length; start += 200) {
     const batch = snapshot.variants.slice(start, start + 200);
     let variants = api === "v2"
       ? batch.map((variant) => {
-        const payload = toV2Variant(variant, snapshot.asOf, settings, context.promotions);
+        const built = toV2Variant(variant, snapshot.asOf, settings, context.promotions);
+        const payload = sendPrices ? built : withoutPrices(built);
         const scale = context.corrections?.get(variant.variantId)?.scale;
         const adjustments = withoutOverlaps(context.adjustments?.get(variant.variantId), sendOverlaps);
         return {
@@ -199,15 +211,19 @@ export async function attachForecasts(snapshot: Snapshot, settings: InsightSetti
       }
     };
     let response = await post(variants);
-    const newer = (variant: (typeof variants)[number]) => "backtest_corrections" in variant || (variant as V2Variant).adjustments?.overlaps !== undefined;
+    const priced = (variant: V2Variant) => variant.history?.some((day) => day.regular_price !== undefined) || variant.plan?.some((day) => day.regular_price !== undefined);
+    const newer = (variant: (typeof variants)[number]) => "backtest_corrections" in variant || (variant as V2Variant).adjustments?.overlaps !== undefined
+      || (variant as V2Variant).adjustments?.month_cycle !== undefined || (api === "v2" && priced(variant as V2Variant));
     if (response.status === 422 && variants.some(newer)) {
-      // Only what the older service does not know is left out: the forecast as served goes unscored and promotions inside an
-      // event take the promotion and event factors alone; everything else it answers as before.
-      console.warn("Forecast service refused the newer fields; sending again without past corrections and overlaps.");
+      // Only what the older service does not know is left out: the forecast as served goes unscored, promotions inside an
+      // event take the promotion and event factors alone, the month cycle is not applied and list price changes are not
+      // seen; everything else it answers as before.
+      console.warn("Forecast service refused the newer fields; sending again without past corrections, overlaps, month cycle and list prices.");
       sendCorrections = false;
       sendOverlaps = false;
+      sendPrices = false;
       variants = variants.map((variant) => {
-        const { backtest_corrections: _left, ...rest } = variant as V2Variant;
+        const { backtest_corrections: _left, ...rest } = withoutPrices(variant as V2Variant);
         const adjustments = withoutOverlaps(rest.adjustments, false);
         const { adjustments: _old, ...plain } = rest;
         return adjustments ? { ...plain, adjustments } : plain;
@@ -232,6 +248,7 @@ export async function attachForecasts(snapshot: Snapshot, settings: InsightSetti
         forecast.details = {
           ...forecast.details,
           plannedDiscounts: (request.payload as V2Variant).plan.map((day) => day.discount),
+          stockoutDays28: request.variant.forecastStockoutDays.slice(-28).filter((day) => day === true).length,
           modelCategory: modelCategoryOf(request.variant.name, request.variant.categoryPath ?? [request.variant.category]),
           ...((request.payload as V2Variant).adjustments ? { adjustments: (request.payload as V2Variant).adjustments } : {}),
         };
@@ -255,10 +272,14 @@ export async function attachForecasts(snapshot: Snapshot, settings: InsightSetti
 
 
 /** One variant's expected sales over a period for each discount level; throws HttpError(502/503) like the forecast run. */
-export async function fetchPriceResponse(
-  variant: V2Variant, asOf: string, days: 7 | 14 | 28, discounts: number[],
-): Promise<PriceResponse> {
-  if (forecastApi() !== "v2") throw new HttpError(503, "Ước lượng theo mức giảm giá cần dịch vụ dự báo v2.");
+/**
+ * Units at each list price held from tomorrow on. A service from before list prices refuses the request (422): then the
+ * simulation is not offered, since without prices there is nothing to answer.
+ */
+export async function fetchListPriceResponse(
+  variant: V2Variant, asOf: string, days: 7 | 14 | 28, listPrices: number[],
+): Promise<ListPriceResponse> {
+  if (forecastApi() !== "v2") throw new HttpError(503, "Ước lượng theo giá bán mới cần dịch vụ dự báo v2.");
   const service = endpoint("v2", "price-response");
   const requestId = randomUUID();
   let response: Response;
@@ -266,13 +287,47 @@ export async function fetchPriceResponse(
     response = await fetch(service.url, {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Forecast-Token": service.token },
-      body: JSON.stringify({ request_id: requestId, as_of: asOf, days, discounts, variant }),
+      body: JSON.stringify({ request_id: requestId, as_of: asOf, days, list_prices: listPrices, variant }),
       signal: AbortSignal.timeout(30_000),
       redirect: "error",
     });
   } catch (error) {
-    console.error("Price response request failed.", error);
+    console.error("List price response request failed.", error);
     throw new HttpError(503, "Không kết nối được dịch vụ dự báo.");
+  }
+  if (response.status === 422) throw new HttpError(503, "Dịch vụ dự báo đang chạy chưa hỗ trợ ước lượng theo giá bán mới.");
+  if (!response.ok) throw new HttpError(502, `Dịch vụ dự báo trả lỗi HTTP ${response.status}.`);
+  let payload: unknown;
+  try { payload = await response.json(); } catch { throw new HttpError(502, "Dịch vụ dự báo trả JSON không hợp lệ."); }
+  return parseListPriceResponse(payload, requestId, asOf, days);
+}
+
+export async function fetchPriceResponse(
+  variant: V2Variant, asOf: string, days: 7 | 14 | 28, discounts: number[],
+): Promise<PriceResponse> {
+  if (forecastApi() !== "v2") throw new HttpError(503, "Ước lượng theo mức giảm giá cần dịch vụ dự báo v2.");
+  const service = endpoint("v2", "price-response");
+  const requestId = randomUUID();
+  const post = async (sent: V2Variant) => {
+    try {
+      return await fetch(service.url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Forecast-Token": service.token },
+        body: JSON.stringify({ request_id: requestId, as_of: asOf, days, discounts, variant: sent }),
+        signal: AbortSignal.timeout(30_000),
+        redirect: "error",
+      });
+    } catch (error) {
+      console.error("Price response request failed.", error);
+      throw new HttpError(503, "Không kết nối được dịch vụ dự báo.");
+    }
+  };
+  let response = await post(variant);
+  const older = withoutPrices({ ...variant, adjustments: withoutOverlaps(variant.adjustments, false) });
+  if (response.status === 422 && JSON.stringify(older) !== JSON.stringify(variant)) {
+    console.warn("Forecast service refused the newer fields of a price response; sending again without them.");
+    const { adjustments, ...rest } = older;
+    response = await post(adjustments ? older : rest);
   }
   if (!response.ok) throw new HttpError(502, `Dịch vụ dự báo trả lỗi HTTP ${response.status}.`);
   let payload: unknown;

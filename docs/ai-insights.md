@@ -78,11 +78,13 @@ Menu: **Gợi ý nhập hàng** (`/app/replenishment`). Dự báo chạy trong `
 
 `FORECAST_SERVICE_API=v2` (mặc định) gọi `POST /v2/forecasts:predict`; đặt `v1` để quay lại API cũ ngay, không cần migration (kết quả lưu là JSONB, các trường mới nằm trong `details`).
 
-- **Dữ liệu gửi:** tối đa 60 ngày lịch sử kèm mức giảm giá thực tế mỗi ngày (`discount_amount / gross_sales` của bảng metric POS), tuổi thật của sản phẩm, danh mục và **kế hoạch 28 ngày tới**: mức giảm giá hiệu lực của từng ngày và ngày cửa hàng mở/nghỉ.
+- **Dữ liệu gửi:** tối đa 400 ngày lịch sử (`FORECAST_HISTORY_DAYS`) kèm mức giảm giá thực tế mỗi ngày (`discount_amount / gross_sales` của bảng metric POS), giá niêm yết mỗi ngày (`regular_price` = tiền hàng trước giảm giá / số lượng, bỏ trống ngày không bán; các ngày tới dùng giá hiện tại; dịch vụ cũ trả 422 thì gửi lại không kèm giá), tuổi thật của sản phẩm, danh mục và **kế hoạch 28 ngày tới**: mức giảm giá hiệu lực của từng ngày và ngày cửa hàng mở/nghỉ.
 - **Mức giảm giá hiệu lực** (`effectiveDiscount`): lấy khuyến mãi `ACTIVE` giao với ngày (múi giờ `Asia/Ho_Chi_Minh`), đúng phạm vi `STORE`/`CATEGORY` (kể cả danh mục cha)/`PRODUCT`, chọn mức lớn nhất; khuyến mãi chỉ phủ một phần ngày được tính theo tỷ lệ. `FIXED_AMOUNT` chỉ quy đổi được cho phạm vi sản phẩm (`giá trị / giá bán`); khuyến mãi có `minOrderAmount` không được xem là giảm giá theo sản phẩm. Giá trị trên 0,9 bị kẹp; mô hình huấn luyện tới 0,5 nên service trả cảnh báo `PROMOTION_DEPTH_CLIPPED` khi vượt.
 - **Ngày nghỉ:** `settings.forecast.closedRanges` (tối đa 40 đợt, mỗi đợt ≤ 45 ngày, không chồng nhau). Mặc định cửa hàng mở cửa mọi ngày; chủ cửa hàng khai báo nghỉ Tết/lễ trong trang cài đặt.
 - **Kết quả:** dự báo từng ngày (`dailyRates`, 28 ngày), tổng 7/14/28 ngày, phân vị P05–P95 đã hiệu chuẩn (`details.quantiles`), các yếu tố tác động (`details.drivers`: khuyến mãi, sự kiện, nghỉ), sự kiện trong kỳ, kiểm tra lại 4 tuần gần nhất của từng sản phẩm (`details.backtest`) và lý do dùng phương pháp (`details.selectionReason`). Sản phẩm có quá ít ngày bán sạch, hoặc kỳ dự báo ngoài lịch hỗ trợ (2019–2028), dùng trung bình 28 ngày thay cho mô hình.
-- **Độ tin cậy** HIGH/MEDIUM/LOW chia theo độ rộng tương đối của khoảng P10–P90 (ngưỡng chọn trên dữ liệu validation; sai số thực tế giảm dần từ LOW đến HIGH).
+- **Độ tin cậy** HIGH/MEDIUM/LOW chia theo độ rộng tương đối của khoảng P10–P90 (ngưỡng chọn trên dữ liệu validation; sai số thực tế giảm dần từ LOW đến HIGH). Giao diện hạ nhãn xuống "Còn hạn chế" khi các tuần kiểm tra lại lệch từ 50% trở lên.
+- **Số ngày hết hàng 28 ngày qua** (`details.stockoutDays28`): giao diện dùng để giải thích vì sao số đã bán thấp hơn mức bán ngày còn hàng.
+- **Hệ số mức bán** (`forecast-accuracy.ts`): chỉ tính các tuần mà dự báo đến từ đúng `modelVersion` của dự báo chính thức mới nhất của sản phẩm; các hệ số thứ, chu kỳ tháng, khuyến mãi, dịp lễ vẫn dùng toàn bộ lịch sử. Khi phiên bản mới chưa đủ 2 tuần, kết quả có `modelSince` (ngày đầu của phiên bản mới) để giao diện báo đang chờ. Nếu một backend local và backend đã triển khai cùng chạy lịch đêm trên một cơ sở dữ liệu với hai phiên bản ML khác nhau, hệ số sẽ liên tục bị đặt lại: chỉ để một nơi chạy lịch.
 - **Tồn an toàn từ phân vị:** `phân vị mức phục vụ của cầu trong lead time − kỳ vọng`, nội suy theo √ngày giữa các tổng 7/14/28 ngày; ngoài mức 80–95% hoặc khi không có phân vị dùng `z × σ × √lead time`. Nguồn ghi ở `details.safetyStockSource` (`AUTO_QUANTILE_90PCT`, `AUTO_90PCT`, `PRODUCT_SETTING`).
 - Dịch vụ vẫn do `abc-ml/start-service.ps1` khởi chạy (nạp model v2 từ `MODEL_V2_DIR`).
 
@@ -397,6 +399,15 @@ Các gợi ý "Giảm giá 5%/10%" chỉ đổi mức giảm và giữ nguyên s
 - **Cách tính:** dựng lại đúng dữ liệu của lần dự báo cho riêng SKU đó (`buildSnapshot` có tham số `variantId` để không đọc cả cửa hàng), kế hoạch khuyến mãi và ngày nghỉ hiện có; trong kỳ, mức giảm đồng đều thay cho khuyến mãi đang lên kế hoạch (giao diện báo nếu có). SKU bán chậm hoặc ít ngày bán ổn định dùng mức bán nền là trung bình 28 ngày, chỉ phần tăng do giảm giá lấy từ mô hình.
 - **Lợi nhuận gộp ước tính** tính ở trình duyệt: `min(số bán, tồn có thể bán + đang về) × (giá × (1 − mức giảm) − giá vốn)`; hàng "Lợi nhuận cao nhất" được đánh dấu và nút "Thử mức này" điền mức giảm và số lượng vào kịch bản.
 - **Độ tin cậy:** mô hình chỉ thấy khuyến mãi từ 10% đến 50% khi huấn luyện nên không ước lượng dưới 10% (thử nghiệm: mức 5% bị đoán cao gấp đôi). Trên dữ liệu kiểm tra, mức tăng trung bình theo dự đoán sát mức tăng thật ở 10–40% (giảm 20%: +62% so với +65%) nhưng thấp hơn ở 50% (+203% so với +263%), và độ nhạy từng SKU chỉ được nắm một phần (tương quan giữa các SKU khoảng 0,2): đây là mức tăng điển hình, không phải độ co giãn riêng của mặt hàng, và chưa được đo bằng dữ liệu bán thật. Giao diện ghi rõ điều này.
+
+### Bảng "Đổi giá bán thì bán được bao nhiêu?" – `getListPriceResponse`
+
+Ước lượng số bán của một SKU trong kỳ 7/14/28 ngày nếu **giá niêm yết** đổi hẳn từ ngày mai (khác với giảm giá khuyến mãi). API `GET /api/business-data/profit-simulation/list-price-response?variantId=...&days=7|14|28` (cùng quyền và cùng điều kiện với bảng giảm giá) gọi `POST /v2/forecasts:price-response` với `list_prices`.
+
+- Các mức giá: ±5, 10, 15, 20% quanh giá hiện tại (`LIST_PRICE_STEPS`), làm tròn đến nghìn đồng (dưới 20.000 đ làm tròn đến đồng), bỏ mức trùng. Mô hình chỉ học đổi giá tối đa ±20%; dịch vụ báo `clipped` nếu vượt.
+- Khuyến mãi đã lên kế hoạch vẫn giữ, cộng thêm trên giá mới (`plannedPromotion` để giao diện báo). Giá cao hơn không bao giờ bán nhiều hơn.
+- Chỉ có kết quả khi ML đang chạy là bản có giá niêm yết (`V4-deploy-price`); sản phẩm chưa có giá bán trả `UNAVAILABLE`.
+- Lợi nhuận gộp trong bảng tính ở trình duyệt trên số nguyên cái (`min(làm tròn số bán, tồn nguyên)`), giống kịch bản khi bấm "Thử mức này".
 
 Tính bằng Decimal: tiền hàng = lượng × giá; giảm giá = lượng × giá × tỷ lệ / 100; giá vốn = lượng × giá vốn/đơn vị. Làm tròn từng khoản tiền đến hai chữ số theo HALF_UP; doanh thu sau giảm giá = tiền hàng − giảm giá; lợi nhuận gộp = doanh thu sau giảm giá − giá vốn. Kết quả sau chi phí chỉ tính khi đã nhập chi phí; chênh lệch sau chi phí chỉ tính nếu cả hai kịch bản đều có chi phí. Tỷ lệ thay đổi chỉ tính khi giá trị cơ sở dương.
 
