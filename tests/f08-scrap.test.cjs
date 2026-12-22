@@ -234,6 +234,7 @@ const db = {
     },
   },
   inventoryLedger: {
+    count: async () => 0,
     create: async (args) => {
       calls.push(["ledgerCreate", args]);
     },
@@ -939,7 +940,9 @@ test("a smaller chosen count returns the excess held units to the shelf", async 
   const result = await service.approveScrapOrder(BUSINESS, ownerActor, ORDER, { reviewedImageIds: [IMAGE_1], countSource: "SECOND_COUNTER" });
 
   const updates = calls.filter(([key]) => key === "balanceUpdateMany").map(([, args]) => args);
-  assert.equal(updates[0].data.quantityOnHand.increment, 2, "the two held units above the chosen count go back on the shelf");
+  // New scrap orders only mark held units: the shelf was never reduced, so the excess mark is
+  // cleared instead of being added back to quantityOnHand.
+  assert.equal(updates[0].data.quantityOnHand, undefined);
   assert.equal(updates[0].data.heldQuantity.decrement, 2);
   assert.equal(updates[1].data.heldQuantity.decrement, 3, "only the chosen quantity is written off the held bucket");
   assert.equal(result.inventoryReduced, 3);
@@ -974,12 +977,11 @@ test("the second counter counts blind: they never receive the creator's number o
   assert.equal(forOwner.countAgreement, "CONFLICT");
   assert.deepEqual(forOwner.counts.map((c) => c.countedQty), [3, 2]);
 
-  // The ceiling is everything the lot still holds (held + on shelf + broken), the same pool the
-  // count is checked against on the server, so the input never accepts a refused number.
-  const maxCountable = 10 + 0;
+  // New orders keep held units on the shelf, so the ceiling is plain quantityOnHand (10, then 1).
+  const maxCountable = 10;
   assert.equal(forOwner.maxCountable, maxCountable);
   assert.equal(forSecond.maxCountable, maxCountable);
   assert.equal(forCreator.maxCountable, maxCountable);
   state.balance = { ...state.balance, quantityOnHand: 1, damagedQuantity: 0, heldQuantity: 5 };
-  assert.equal((await service.getScrapOrder(BUSINESS, ORDER, false, { userId: SECOND, role: "STAFF" })).maxCountable, 6);
+  assert.equal((await service.getScrapOrder(BUSINESS, ORDER, false, { userId: SECOND, role: "STAFF" })).maxCountable, 1);
 });

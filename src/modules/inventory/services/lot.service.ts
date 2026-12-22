@@ -318,7 +318,7 @@ export class LotService {
     if (ids.length === 0) return sums;
     const rows = await prisma.scrapOrder.groupBy({
       by: ["lotItemId"],
-      where: { businessId, lotItemId: { in: ids }, scrapScope: "DEFECTIVE_UNITS", status: "COMPLETED", disposalDate: null },
+      where: { businessId, lotItemId: { in: ids }, scrapScope: "DEFECTIVE_UNITS", scrapSource: { not: "SELLABLE_STOCK" }, status: "COMPLETED", disposalDate: null },
       _sum: { approvedQty: true },
     });
     for (const row of rows) {
