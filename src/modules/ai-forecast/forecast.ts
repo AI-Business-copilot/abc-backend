@@ -1,3 +1,4 @@
+import type { IntervalStratum } from "./forecast-intervals";
 import type { ModelCategoryMatch } from "./forecast-category";
 
 export type ForecastModelName = "MEAN_28" | "SES" | "CROSTON_SBA" | "LIGHTGBM" | "LIGHTGBM_V2";
@@ -43,6 +44,11 @@ export interface ForecastDriver {
   effect: number;
   maxDiscount?: number;
   daysIn14?: number;
+  /**
+   * Promotion days the events also moved: there promotion and events share what they did together (each credited the
+   * average of switching it off first and last), so their split is the model's estimate.
+   */
+  overlapDays?: number;
 }
 
 export interface ForecastEvent {
@@ -115,6 +121,12 @@ export interface ForecastDetails {
   adjustments?: ForecastAdjustments;
   /** What each of the 28 days of the model's forecast was multiplied by for them (1 = nothing); absent from older services. */
   factorMultipliers?: number[];
+  /**
+   * The ranges as the service gave them, kept when the shop's own calibration moved `quantiles`, with which kind of week each
+   * window was calibrated as; set by the analysis. Later calibrations learn from these, never from ranges already moved.
+   */
+  serviceQuantiles?: ForecastQuantiles;
+  intervalStrata?: Record<keyof ForecastQuantiles, IntervalStratum>;
 }
 
 export type AdjustedEventGroup = "tet" | "gift" | "shopping_day" | "school";
@@ -125,9 +137,11 @@ export interface ForecastAdjustments {
   weekday?: number[];
   promotion?: number;
   events?: Partial<Record<AdjustedEventGroup, { buildup?: number; after?: number }>>;
+  /** Promotion days inside an event phase: multiplied on top of the promotion and event factors. */
+  overlaps?: Partial<Record<AdjustedEventGroup, { buildup?: number; after?: number }>>;
 }
 
-export type CorrectionReason = "APPLIED" | "NOT_ENOUGH_WINDOWS" | "INCONSISTENT" | "SMALL_DEVIATION";
+export type CorrectionReason = "APPLIED" | "NOT_ENOUGH_WINDOWS" | "INCONSISTENT" | "WITHIN_NOISE" | "SMALL_DEVIATION";
 
 export interface ForecastCorrection {
   /** The factor sent to the forecast service; 1 when nothing is corrected. */

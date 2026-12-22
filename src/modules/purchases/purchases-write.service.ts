@@ -1,3 +1,5 @@
+import { lockCostVariants, postInventoryCost } from "../inventory/inventory-cost";
+import { previewReceiptSellingPrices, assertSellingPricePreview, receiptPriceChoices, recordSellingPrice } from "../products/selling-price.service";
 import { supplierInput } from "./suppliers.input";
 import { validateSupplierOrder } from "./supplier-order";
 import { Prisma } from "@prisma/client";
@@ -7,7 +9,9 @@ import { generateLotItemBarcode } from "../inventory/services/lot-code";
 
 import { money, object, orderInput, purchaseToday, receiptInput, purchaseAmount } from "./purchases.input";
 import { uuid } from "./purchases.query";
-import { recordSupplierPayment } from "./purchases-payments.service";
+import { recordSupplierPayment, parseSupplierPayment, initialPaymentProofs, paymentCashSource } from "./purchases-payments.service";
+import { lockSupplier, receiptBalances, assertNoUnlinkedReturns } from "./supplier-debt";
+import { storedPaymentEvidence, type PaymentEvidence } from "./payment-evidence";
 import { actor, atomic, supplierInBusiness, changeDebt, ownerActor, isPurchaseOwner } from "./purchases-transaction";
 import { orderFingerprint } from "./purchases-fingerprint";
 import { receiptDocumentInclude, receiptDocumentSnapshot } from "./receipt-document";
@@ -101,6 +105,7 @@ export class PurchasesWriteService {
       if (!owner && input.paidAmount.gt(0)) throw new HttpError(403, "Nhân viên chỉ ghi nhận hàng. Khoản chi NCC phải được chủ cửa hàng kiểm tra và xác nhận riêng.");
       const order = await tx.purchaseOrder.findFirst({ where: { id, businessId }, include: { purchaseOrderItems: true } });
       if (!order) throw new HttpError(404, "Purchase order not found.");
+      await lockSupplier(tx, businessId, order.supplierId);
       if (expectedOrderFingerprint) {
         const actual = orderFingerprint(order);
         if (actual !== expectedOrderFingerprint) throw new HttpError(409, "Purchase order changed since counting. Preview again.");
@@ -109,6 +114,7 @@ export class PurchasesWriteService {
       assertReceiptPayment(order, input.totalAmount, input.paidAmount);
       if (order.orderDate && purchaseDateOf(input.receivedAt) < order.orderDate.toISOString().slice(0, 10)) throw new HttpError(400, "Thời điểm nhận hàng không được trước ngày đặt.");
       await supplierInBusiness(tx, businessId, order.supplierId);
+      await lockCostVariants(tx, businessId, order.purchaseOrderItems.map(item => item.variantId));
       const poItems = new Map(order.purchaseOrderItems.map((item) => [item.id, item]));
       const incoming = new Map<string, number>();
       for (const line of input.items) {
@@ -124,6 +130,11 @@ export class PurchasesWriteService {
         include: { template: { select: { hasLotTracking: true } } },
       });
       const variantMap = new Map(variants.map((variant) => [variant.id, variant]));
+      const priceProposals = await previewReceiptSellingPrices(tx, businessId, order.supplierId,
+        input.items.map(line => ({ variantId: poItems.get(line.poItemId)!.variantId, quantity: line.receivedQty, amount: purchaseAmount(line, line.receivedQty, line.actualCost) })));
+      const priceBody = object(value);
+      assertSellingPricePreview(priceProposals, priceBody.sellingPriceSnapshot);
+      const priceChoices = receiptPriceChoices(priceBody.sellingPriceChoices, owner, priceProposals, Array.isArray(priceBody.sellingPriceSnapshot));
       // A lot line keeps the near-expiry return terms it was bought on: what the line states, else the supplier's policy
       // as it stands now (a line ordered below the policy's minimum order is not returnable).
       const policies = await supplierPolicies(tx, businessId, order.supplierId, input.items.map((line) => poItems.get(line.poItemId)!.variantId));
@@ -132,10 +143,16 @@ export class PurchasesWriteService {
         totalAmount: input.totalAmount, paidAmount: input.paidAmount, paymentCount: input.paidAmount.gt(0) ? 1 : 0, status: "RECEIVED",
         receivedAt: input.receivedAt, deliveryReference: input.deliveryReference, deliveryNote: input.deliveryNote,
       } });
-      await recordSupplierPayment(tx, businessId, createdBy, receipt.id, input.paidAmount, object(value).shiftId);
+      if (input.paidAmount.gt(0)) {
+        await assertNoUnlinkedReturns(tx, businessId, order.supplierId);
+        const initial = object(object(value).initialPayment);
+        const payment = parseSupplierPayment({ ...initial, paymentRequestId: receipt.id, paymentMethod: initial.paymentMethod ?? "CASH" }, initialPaymentProofs(initial, evidencePhotos));
+        if (payment.paidAt.getTime() < Math.floor(input.receivedAt.getTime() / 60000) * 60000) throw new HttpError(400, "Ngày thực trả không được trước thời điểm nhận hàng.");
+        await recordSupplierPayment(tx, businessId, createdBy, receipt.id, input.paidAmount, object(value).shiftId, payment);
+      }
       // Stable SKU order reduces deadlocks when different POs share SKUs.
       const lines = [...input.items].sort((a, b) => poItems.get(a.poItemId)!.variantId.localeCompare(poItems.get(b.poItemId)!.variantId));
-      const costing = new Map<string, { quantity: number; value: Prisma.Decimal }>();
+
       for (const line of lines) {
         const item = poItems.get(line.poItemId)!;
         const variant = variantMap.get(item.variantId);
@@ -186,14 +203,10 @@ export class PurchasesWriteService {
         const total = await tx.inventoryBalance.aggregate({ where: { businessId, variantId: variant.id }, _sum: { quantityOnHand: true } });
         const onHand = total._sum.quantityOnHand ?? 0;
         if (onHand + line.receivedQty > 2_147_483_647) throw new HttpError(400, "Inventory quantity exceeds supported range.");
-        // Keep unrounded totals across multiple lots of the same SKU in this receipt.
-        const cost = costing.get(variant.id) ?? { quantity: Math.max(0, onHand), value: variant.costPrice.mul(Math.max(0, onHand)) };
-        cost.quantity += line.receivedQty;
-        cost.value = cost.value.plus(purchaseAmount(line, line.receivedQty, line.actualCost));
-        costing.set(variant.id, cost);
-        const costPrice = cost.value.div(cost.quantity).toDecimalPlaces(2);
-        await tx.productVariant.update({ where: { id: variant.id }, data: { costPrice, updatedAt: new Date() } });
-        variant.costPrice = costPrice;
+        const valuation = await postInventoryCost(tx, { businessId, variantId: variant.id,
+          quantityChanged: line.receivedQty, valueChanged: purchaseAmount(line, line.receivedQty, line.actualCost),
+          referenceDocType: "PURCHASE_RECEIPT", referenceDocId: receipt.id, createdBy });
+        variant.costPrice = valuation.costAfter;
         const balance = await tx.inventoryBalance.findFirst({ where: { businessId, variantId: variant.id, lotItemId } });
         if (balance) {
           if (balance.quantityOnHand + line.receivedQty > 2_147_483_647) throw new HttpError(400, "Lot inventory exceeds supported range.");
@@ -210,6 +223,9 @@ export class PurchasesWriteService {
           unitCost: line.actualCost, totalCostValue: purchaseAmount(line, line.receivedQty, line.actualCost),
           referenceDocType: "PURCHASE_RECEIPT", referenceDocId: receipt.id, createdBy,
         } });
+      }
+      for (const proposal of priceProposals) {
+        await recordSellingPrice(tx, businessId, proposal, "PURCHASE_RECEIPT", receipt.id, createdBy, priceChoices.get(proposal.variantId));
       }
       for (const [itemId, receivedQty] of incoming) {
         await tx.purchaseOrderItem.update({ where: { id: itemId }, data: { receivedQty: { increment: receivedQty } } });
@@ -250,37 +266,37 @@ export class PurchasesWriteService {
     });
   }
 
-  async updatePayment(businessId: string, authUserId: string, receiptId: string, value: unknown) {
+  async updatePayment(businessId: string, authUserId: string, receiptId: string, value: unknown, evidence: PaymentEvidence[] = []) {
     const id = uuid(receiptId, "receiptId");
     const body = object(value);
     const paidAmount = money(body.paidAmount, "paidAmount", 14);
     const expectedPaidAmount = money(body.expectedPaidAmount, "expectedPaidAmount", 14);
-    const paymentRequestId = uuid(body.paymentRequestId, "paymentRequestId");
-    const paidAt = actualTime(body.paidAt, "paidAt");
-    if (body.paymentMethod !== "CASH") throw new HttpError(400, "Luồng chi từ ca hiện chỉ ghi nhận tiền mặt (CASH).");
-    const paymentReference = optionalText(body.paymentReference, "paymentReference", 255);
+    const payment = parseSupplierPayment(body, evidence);
+    const { paymentRequestId, paidAt } = payment;
     const amount = paidAmount.minus(expectedPaidAmount);
     if (amount.lte(0)) throw new HttpError(400, "Số tiền trả lần này phải lớn hơn 0.");
     return atomic(async (tx) => {
       const createdBy = await ownerActor(tx, businessId, authUserId);
-      const receipt = await tx.purchaseReceipt.findFirst({ where: { id, businessId }, include: { po: { select: { paymentPolicy: true, maxPayments: true } } } });
+      const receipt = await tx.purchaseReceipt.findFirst({ where: { id, businessId }, include: { po: { select: { paymentPolicy: true, maxPayments: true } }, purchaseReceiptItems: { select: { purchaseQty: true, unitsPerPurchase: true } } } });
       if (!receipt) throw new HttpError(404, "Purchase receipt not found.");
+      await lockSupplier(tx, businessId, receipt.supplierId);
       if (receipt.status !== "RECEIVED") throw new HttpError(409, "Only received documents can be paid.");
-      const prior = await tx.cashTransaction.findFirst({ where: { businessId, paymentRequestId } });
+      const prior = await tx.supplierPayment.findFirst({ where: { businessId, paymentRequestId } });
       if (prior) {
-        if (prior.refDocId !== id || !prior.amount.eq(amount) || prior.createdBy !== createdBy || prior.paidAt?.getTime() !== paidAt.getTime() || prior.paymentReference !== paymentReference) throw new HttpError(409, "Mã lần trả đã được dùng cho nội dung khác.");
-        return { ...receipt, debtAmount: receipt.totalAmount.minus(receipt.paidAmount).toFixed(2), repeated: true };
+        if (prior.receiptId !== id || !prior.amount.eq(amount) || prior.createdBy !== createdBy || prior.paidAt?.getTime() !== paidAt.getTime() || prior.paymentReference !== payment.paymentReference || prior.paymentMethod !== payment.paymentMethod || paymentCashSource(prior) !== payment.cashSource || prior.recipient !== payment.recipient || prior.bankSource !== payment.bankSource || JSON.stringify(storedPaymentEvidence(prior.evidence).map(p => [p.sha256, p.name])) !== JSON.stringify(evidence.map(p => [p.sha256, p.name]))) throw new HttpError(409, "Mã lần trả đã được dùng cho nội dung khác.");
+        return { ...receipt, ...(await receiptBalances(tx, businessId, [receipt])).get(id), repeated: true };
       }
       if (!receipt.paidAmount.eq(expectedPaidAmount)) throw new HttpError(409, "Số tiền đã trả đã thay đổi. Tải lại phiếu và kiểm tra khoản trả trước khi xác nhận.");
-      const returns = await tx.vendorReturn.aggregate({ where: { businessId, receiptId: id, status: "COMPLETED" }, _sum: { totalReturnValue: true } });
-      const payableTotal = receipt.totalAmount.minus(returns._sum.totalReturnValue ?? 0);
+      await assertNoUnlinkedReturns(tx, businessId, receipt.supplierId);
+      const balance = (await receiptBalances(tx, businessId, [receipt])).get(id)!;
+      const payableTotal = receipt.paidAmount.plus(balance.payableAmount);
       if (paidAmount.gt(payableTotal)) throw new HttpError(400, "Khoản trả vượt số nợ thực còn mở sau giảm trừ trả hàng.");
-      assertInstallment(receipt.po ?? {}, receipt.paymentCount, paidAmount, payableTotal);
+      assertInstallment(receipt.po ?? {}, receipt.paymentCount, paidAmount, payableTotal, receipt.paidAmount);
       if (receipt.receivedAt && paidAt.getTime() < Math.floor(receipt.receivedAt.getTime() / 60_000) * 60_000) throw new HttpError(400, "Ngày thực trả không được trước thời điểm nhận hàng.");
-      await recordSupplierPayment(tx, businessId, createdBy, id, amount, body.shiftId, { paymentRequestId, paidAt, paymentMethod: "CASH", paymentReference });
+      await recordSupplierPayment(tx, businessId, createdBy, id, amount, body.shiftId, payment);
       await changeDebt(tx, businessId, receipt.supplierId, receipt.paidAmount.minus(paidAmount));
       const updated = await tx.purchaseReceipt.update({ where: { id }, data: { paidAmount, paymentCount: receipt.paymentCount == null ? null : receipt.paymentCount + 1 } });
-      return { ...updated, debtAmount: updated.totalAmount.minus(updated.paidAmount).toFixed(2) };
+      return { ...updated, ...(await receiptBalances(tx, businessId, [updated])).get(id) };
     });
   }
 }

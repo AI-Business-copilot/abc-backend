@@ -51,6 +51,7 @@ export type ProductImportLine = {
   attributesRaw: string;
   attributes: ParsedAttribute[];
   costPrice: string;
+  costPriceProvided: boolean;
   basePrice: string;
   /** Ton kho tuyet doi theo don vi co so. null = khong doi ton. */
   stockQuantity: number | null;
@@ -83,7 +84,7 @@ const aliases: Record<ProductField, string[]> = {
   sku: ["ma sku", "sku", "ma bien the", "sku code"],
   barcode: ["ma vach", "barcode", "ma vach bien the"],
   attributes: ["thuoc tinh", "thuoc tinh bien the", "attributes", "attribute values", "bien the"],
-  costPrice: ["gia von", "gia nhap", "cost", "cost price"],
+  costPrice: ["don gia ton dau", "gia von", "gia nhap", "cost", "cost price"],
   basePrice: ["gia ban", "gia ban le", "gia niem yet", "price", "base price", "retail price"],
   stockQuantity: ["ton kho", "so luong ton", "so luong", "ton hien tai", "stock", "stock quantity", "on hand"],
   safetyStockQty: ["ton an toan", "ton toi thieu", "safety stock", "safety stock qty"],
@@ -319,6 +320,7 @@ export async function parseProductWorkbook(
       attributesRaw: "",
       attributes: [],
       costPrice: "0.00",
+      costPriceProvided: false,
       basePrice: "0.00",
       stockQuantity: null,
       safetyStockQty: 0,
@@ -355,6 +357,7 @@ export async function parseProductWorkbook(
       base.hasLotTrackingProvided = !!(raw.hasLotTracking ?? "").trim();
       base.hasLotTracking = bool(raw.hasLotTracking ?? "", false);
       base.attributes = parseAttributes(base.attributesRaw);
+      base.costPriceProvided = String(raw.costPrice ?? "").trim() !== "";
       base.costPrice = moneyText(raw.costPrice ?? "", "Giá vốn", false);
       base.basePrice = moneyText(raw.basePrice ?? "", "Giá bán", true);
       base.stockQuantity = quantityText(raw.stockQuantity ?? "", "Tồn kho");

@@ -62,6 +62,17 @@ test('missing, changed or disguised files fail before any storage or receipt wri
   assert.equal(savedPhotos, undefined);
 });
 
+test('storage rejects any eleventh receipt photo before upload and accepts exactly ten', async () => {
+  for (const [manifestCount, fileCount] of [[11, 11], [11, 10], [10, 11]]) {
+    await assert.rejects(saveReceiptPhotos(businessId, orderId, Array(manifestCount).fill(manifest[0]), Array(fileCount).fill(files[0])), error => error.statusCode === 400 && /10 ảnh/.test(error.message));
+  }
+  assert.equal(uploaded.length, 0);
+  assert.equal(savedPhotos, undefined);
+  const ten = await saveReceiptPhotos(businessId, orderId, Array(10).fill(manifest[0]), Array(10).fill(files[0]));
+  assert.equal(ten.length, 10);
+  assert.equal(uploaded.length, 10);
+});
+
 test('storage failure cleans attempted objects and does not create a receipt', async () => {
   uploadFailure = true;
   await assert.rejects(new PurchasesDraftsService().confirm(businessId, 'auth', orderId, { draftToken: token() }, files), /storage unavailable/);
@@ -133,6 +144,11 @@ test('multipart confirmation parses long draft tokens and binary camera files, a
     const rejected = await fetch(url, { method: 'POST', body: tooLarge });
     assert.equal(rejected.status, 413);
     assert.match((await rejected.json()).error, /5 MB/);
+    const tooMany = new FormData(); tooMany.append('draftToken', longToken);
+    for (let index = 0; index < 11; index++) tooMany.append('files', new Blob([png], { type: 'image/png' }), `delivery-${index}.png`);
+    const overflow = await fetch(url, { method: 'POST', body: tooMany });
+    assert.equal(overflow.status, 400);
+    assert.match((await overflow.json()).error, /10 ảnh/);
     assert.equal(uploaded.length, 1);
   } finally { await new Promise(resolve => server.close(resolve)); }
 });

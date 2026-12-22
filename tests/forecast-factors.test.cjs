@@ -17,7 +17,7 @@ function shopDays({ weeks, products = 6, segments = [null], shape = () => 1, tag
       const segment = segments[p % segments.length];
       for (let step = 1; step <= 7; step++) {
         const day = addDays(asOf, step);
-        const base = { block: `v${p}|${asOf}`, variantId: `v${p}`, segments: { PROMOTION: segment, gift: segment }, segment, asOf, day, weekday: weekdayOf(day), predicted: 2,
+        const base = { block: `v${p}|${asOf}`, variantId: `v${p}`, segments: { PROMOTION: segment, gift: segment }, segment, asOf, day, weekday: weekdayOf(day), predicted: 2, factor: 1,
           plannedDiscount: 0, actualDiscount: 0, promotionId: null, events: [] };
         const row = { ...base, ...tag(base, w, p) };
         days.push({ ...row, actual: 2 * shape(row, w, p) });
@@ -124,6 +124,26 @@ test("gift days lift the products that react to them but not the others: each se
   assert.equal(lip.status, "READY");
 });
 
+test("an event that only ever fell on weekends is measured on top of the weekend's own lift, not credited with it", () => {
+  // The shop sells 30% more at the weekend than the model thought, every week; three gift occasions fell on weekends and
+  // added nothing of their own.
+  const pattern = [0.9, 0.9, 0.9, 0.9, 1, 1.3, 1.2];
+  const occasions = { 2: "gift-a", 5: "gift-b", 8: "gift-c" };
+  const days = shopDays({
+    weeks: 10, products: 8,
+    tag: (row, w) => (occasions[w] && row.weekday >= 5 ? { events: [{ group: "gift", phase: "BUILDUP", occasion: occasions[w] }] } : {}),
+    shape: (row) => pattern[row.weekday],
+  });
+  const result = measureFactors(days, "2026-08-20");
+  assert.equal(find(result, "WEEKDAY").status, "READY");
+  const gift = find(result, "EVENT", { scope: "SHOP", group: "gift", phase: "BUILDUP" });
+  // Only what the weekday factor, still pulled towards 1, leaves of the weekend lift is left to the gift factor: not the
+  // 1.3 a weekend sells, nor the more a week read on its weekdays alone would make of it.
+  assert.ok(gift.value < 1.1, `got ${gift.value}`);
+  const saturday = find(result, "WEEKDAY").values[5];
+  assert.ok(gift.value * saturday < 1.35 && gift.value * saturday > 1.25, `together ${gift.value * saturday}`);
+});
+
 test("an event seen once waits for a second occasion", () => {
   const days = shopDays({
     weeks: 10,
@@ -153,7 +173,7 @@ test("the level of a week comes from its ordinary days, or from the product when
   assert.equal(FACTOR_RULES.minLevelDays, 3);
 });
 
-test("only days that ended in stock, with the shop open and not already selling at publication are observed", () => {
+test("only days that ended in stock, with the shop open and not begun before the forecast came out are observed", () => {
   const firstDay = "2026-06-01";
   const sales = Array(60).fill(3);
   const stockout = Array(60).fill(false);
@@ -163,10 +183,10 @@ test("only days that ended in stock, with the shop open and not already selling 
     dailyRates: Array(28).fill(2.4), scale: 1.2, byModel: true, events: [], ...extra });
   const record = {
     variantId: "v", segments: { gift: "gift:UP" }, plan: { productTemplateId: "t", categoryId: "c" }, firstDay, completeThrough: "2026-07-20",
-    sales, stockout, firstSale: (day) => (day === "2026-06-15" ? new Date("2026-06-14T19:00:00Z") : null),
+    sales, stockout,
     forecasts: [
       model("2026-06-07"), model("2026-06-10"), // three days after the first: skipped, the weeks would overlap
-      model("2026-06-14", { availableAt: new Date("2026-06-14T19:30:00Z") }), // published after the first sale of 15/6
+      model("2026-06-14", { availableAt: new Date("2026-06-15T00:30:00Z") }), // published at 7:30 on 15/6: that day is lost
       model("2026-06-21", { byModel: false }),
       model("2026-07-19"), // its week is not over
     ],
@@ -216,6 +236,56 @@ test("stored forecasts are read with their correction, events and plan, and only
   // A past event only stays in the forecasts made before it, so the shop's events are gathered from all of them.
   const later = recordForecastOf(row({ asOf: new Date("2026-11-20T00:00:00Z"), events: [{ id: "black_friday", date: "2026-11-27" }] }));
   assert.deepEqual(shopEventsOf([read, later, read]).map((event) => event.id), ["singles_day", "black_friday"]);
+});
+
+/**
+ * Ten weeks of eight products, the first three days of each week special: a promotion alone (weeks 0, 2, 4, 6), a gift
+ * build-up alone (1, 5, 8) or a promotion inside a gift build-up (3, 7, 9). A promotion sells 40% above the model, a
+ * gift build-up 50%, and both together `together` times the model.
+ */
+const overlapWeeks = (together, overlapping = [3, 7, 9]) => shopDays({
+  weeks: 10, products: 8,
+  tag: (row, w) => {
+    if (row.day > addDays(row.asOf, 3)) return {};
+    const promo = { plannedDiscount: 0.2, actualDiscount: 0.2, promotionId: `promo-${w}` };
+    const gift = { events: [{ group: "gift", phase: "BUILDUP", occasion: `gift-${w}` }] };
+    if (overlapping.includes(w)) return { ...promo, ...gift };
+    return [0, 2, 4, 6].includes(w) ? promo : [1, 5, 8].includes(w) ? gift : {};
+  },
+  shape: (row) => (row.actualDiscount > 0 && row.events.length ? together : row.actualDiscount > 0 ? 1.4 : row.events.length ? 1.5 : 1),
+});
+
+test("promotions inside gift build-ups are a context of their own: where the two saturate, it pulls their product down", () => {
+  // Together they sold 1.47 times the model, well below the 1.4 x 1.5 the two factors multiplied would forecast.
+  const result = measureFactors(overlapWeeks(1.4 * 1.5 * 0.7), "2026-08-20");
+  const promo = find(result, "PROMOTION", { scope: "SHOP" });
+  const gift = find(result, "EVENT", { scope: "SHOP", group: "gift", phase: "BUILDUP" });
+  assert.deepEqual([promo.status, gift.status], ["READY", "READY"]);
+  // The overlap days taught neither of them.
+  assert.equal(promo.evidence.days + gift.evidence.days, 7 * 3 * 8);
+  const context = find(result, "PROMO_EVENT", { group: "gift", phase: "BUILDUP" });
+  assert.equal(context.status, "READY");
+  assert.equal(context.evidence.occasions, 3);
+  assert.ok(context.value < 0.9, `got ${context.value}`);
+  // All told the shop's promotion days in a gift build-up sell about 1.5 times the model, not the 1.9 of the product.
+  assert.ok(context.combined > 1.4 && context.combined < 1.7, `got ${context.combined}`);
+  assert.ok(Math.abs(context.combined - promo.value * gift.value * context.value) < 0.01);
+  assert.ok(context.check.after < context.check.before);
+  assert.equal(find(result, "PROMO_EVENT", { group: "gift", phase: "AFTER" }), undefined, "no such day, no row");
+  // Every product's next forecast takes it on top of its promotion and event factors.
+  const sent = adjustmentsOf(result, ["v0"]).get("v0");
+  assert.deepEqual(sent.overlaps, { gift: { buildup: context.value } });
+  assert.ok(sent.promotion > 1 && sent.events.gift.buildup > 1);
+});
+
+test("where promotion and event feed each other the context lifts their product, and a single overlap waits", () => {
+  const feeding = find(measureFactors(overlapWeeks(1.4 * 1.5 * 1.3), "2026-08-20"), "PROMO_EVENT", { group: "gift", phase: "BUILDUP" });
+  assert.equal(feeding.status, "READY");
+  assert.ok(feeding.value > 1.2, `got ${feeding.value}`);
+  const once = measureFactors(overlapWeeks(1.4 * 1.5 * 0.7, [9]), "2026-08-20");
+  const waiting = find(once, "PROMO_EVENT", { group: "gift", phase: "BUILDUP" });
+  assert.deepEqual([waiting.status, waiting.waitingFor, waiting.evidence.occasions, waiting.value, waiting.combined], ["WAITING", "DATA", 1, null, null]);
+  assert.equal(adjustmentsOf(once, ["v0"]).get("v0").overlaps, undefined);
 });
 
 test("a product's next forecast takes the factors that passed the check: its segment's when that has evidence, else the shop's", () => {

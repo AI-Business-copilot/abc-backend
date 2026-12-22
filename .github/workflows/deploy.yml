@@ -104,7 +104,8 @@ jobs:
           docker compose pull backend
           # The schema comes first: a failed migration stops the deploy instead of shipping
           # code that reads a column the database does not have yet.
-          docker compose run --rm migrate
+          # -T and </dev/null prevent docker compose run from draining bash -s stdin.
+          docker compose run --rm -T migrate < /dev/null
           docker compose up -d --remove-orphans
           docker image prune -f
           # Smoke check: the release is only good once the app answers and its database does too.

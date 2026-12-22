@@ -3,16 +3,11 @@ import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import { addDays, businessToday, daysBetween, verifiedStockoutDays } from "../ai-insights/snapshot/build-snapshot";
 import { HttpError } from "../../shared/http/http-error";
 import type { NextDayForecast } from "./forecast";
+import { publishedTooLateFor } from "./forecast-publication";
 
 type Horizon = 7 | 14 | 28;
 const HORIZONS: Horizon[] = [7, 14, 28];
 const MAX_HISTORY_DAYS = 730;
-
-/**
- * When the first sale of a day was made, in the shop's days; null when nothing sold that day.
- * A forecast published before it has not seen any of that day's sales.
- */
-export type FirstSale = (day: string) => Date | null;
 
 function evaluateWindow(
   start: string,
@@ -23,18 +18,11 @@ function evaluateWindow(
   completeThrough: string,
   sales: number[],
   stockout: Array<boolean | null>,
-  firstSale?: FirstSale,
 ) {
   const end = addDays(start, days - 1);
   const offset = daysBetween(firstDay, start);
-  // The first day only counts as started when a sale was already made before the forecast was published.
-  const startedBefore = (published: Date) => {
-    if (published.getTime() < Date.parse(`${start}T00:00:00+07:00`)) return false;
-    if (!firstSale) return true;
-    const first = firstSale(start);
-    return first !== null && first.getTime() < published.getTime();
-  };
-  const partialStart = availableAt !== null && startedBefore(availableAt);
+  // A forecast published too late for its first day is not compared over that window, whatever that day sold.
+  const partialStart = availableAt !== null && publishedTooLateFor(start, availableAt);
   const base = { days, start, end, predicted, partialStart };
   if (end > completeThrough) return { ...base, status: "PENDING" as const, actual: null, absoluteError: null, stockoutDays: null, unknownDays: null };
   if (offset < 0 || offset + days > sales.length || offset + days > stockout.length) {
@@ -62,10 +50,9 @@ export function evaluateForecast(
   completeThrough: string,
   sales: number[],
   stockout: Array<boolean | null>,
-  firstSale?: FirstSale,
 ) {
   const start = addDays(asOf, 1);
-  return HORIZONS.map((days) => evaluateWindow(start, days, predictions[days], availableAt, firstDay, completeThrough, sales, stockout, firstSale));
+  return HORIZONS.map((days) => evaluateWindow(start, days, predictions[days], availableAt, firstDay, completeThrough, sales, stockout));
 }
 
 export function evaluateNextDayForecast(
@@ -76,10 +63,9 @@ export function evaluateNextDayForecast(
   completeThrough: string,
   sales: number[],
   stockout: Array<boolean | null>,
-  firstSale?: FirstSale,
 ) {
   const start = addDays(asOf, 2);
-  return HORIZONS.map((days) => evaluateWindow(start, days, predictions[days], availableAt, firstDay, completeThrough, sales, stockout, firstSale));
+  return HORIZONS.map((days) => evaluateWindow(start, days, predictions[days], availableAt, firstDay, completeThrough, sales, stockout));
 }
 
 export function evaluateForecastSegments(
@@ -90,13 +76,12 @@ export function evaluateForecastSegments(
   completeThrough: string,
   sales: number[],
   stockout: Array<boolean | null>,
-  firstSale?: FirstSale,
 ) {
   return [
     { start: addDays(asOf, 8), days: 7 as const, predicted: predictions[14] - predictions[7] },
     { start: addDays(asOf, 15), days: 14 as const, predicted: predictions[28] - predictions[14] },
   ].map(({ start, days, predicted }) =>
-    evaluateWindow(start, days, predicted, availableAt, firstDay, completeThrough, sales, stockout, firstSale));
+    evaluateWindow(start, days, predicted, availableAt, firstDay, completeThrough, sales, stockout));
 }
 
 function readTotals(totals: Prisma.JsonValue | undefined) {
@@ -134,7 +119,7 @@ function readForecast(value: Prisma.JsonValue) {
 
 /**
  * What a product sold each day from the day after `earliest` (at most two years back) up to yesterday, which days ended out of
- * stock, and when each day's first sale was made: what past forecasts are compared with.
+ * stock: what past forecasts are compared with.
  */
 export async function dailyRecordOf(tx: Prisma.TransactionClient, businessId: string, variantId: string, today: string, earliest: string) {
     const completeThrough = addDays(today, -1);
@@ -157,9 +142,8 @@ export async function dailyRecordOf(tx: Prisma.TransactionClient, businessId: st
           AND ("created_at" AT TIME ZONE 'Asia/Ho_Chi_Minh')::date BETWEEN ${firstDay}::date AND ${today}::date
         GROUP BY 1
       `,
-      tx.$queryRaw<Array<{ day: string; units: number; firstAt: Date }>>`
-        SELECT ((o."created_at" AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)::text AS "day", SUM(i."quantity")::int AS "units",
-               MIN(o."created_at") AS "firstAt"
+      tx.$queryRaw<Array<{ day: string; units: number }>>`
+        SELECT ((o."created_at" AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)::text AS "day", SUM(i."quantity")::int AS "units"
         FROM "orders" o JOIN "order_items" i ON i."order_id" = o."id"
         WHERE o."business_id" = ${businessId}::uuid AND i."variant_id" = ${variantId}::uuid AND o."status" = 'COMPLETED'
           AND (o."created_at" AT TIME ZONE 'Asia/Ho_Chi_Minh')::date BETWEEN ${firstDay}::date AND ${completeThrough}::date
@@ -170,7 +154,6 @@ export async function dailyRecordOf(tx: Prisma.TransactionClient, businessId: st
     const dailyChanges = Array<number>(length).fill(0);
     const ledgerSales = Array<number>(length).fill(0);
     const sales = Array<number>(length - 1).fill(0);
-    const firstSales = new Map<string, Date>();
     for (const row of changes) {
       const index = daysBetween(firstDay, row.day);
       if (index >= 0 && index < length) { dailyChanges[index] = row.change; ledgerSales[index] = row.sold; }
@@ -178,13 +161,11 @@ export async function dailyRecordOf(tx: Prisma.TransactionClient, businessId: st
     for (const row of salesRows) {
       const index = daysBetween(firstDay, row.day);
       if (index >= 0 && index < sales.length) sales[index] = row.units;
-      if (row.firstAt) firstSales.set(row.day, new Date(row.firstAt));
     }
-    const firstSale: FirstSale = (day) => firstSales.get(day) ?? null;
     const totals = totalsRows[0];
     const firstLedgerIndex = totals.firstDay ? Math.max(0, daysBetween(firstDay, totals.firstDay)) : 0;
     const flags = verifiedStockoutDays(stockRows[0].quantity, dailyChanges, ledgerSales, sales, totals.total, totals.invalid ? 0 : totals.count, firstLedgerIndex);
-    return { firstDay, completeThrough, sales, stockout: flags, firstSale };
+    return { firstDay, completeThrough, sales, stockout: flags };
 }
 
 export async function forecastHistory(businessId: string, variantId: string) {
@@ -211,7 +192,7 @@ export async function forecastHistoryInTransaction(tx: Prisma.TransactionClient,
     `;
     if (!histories.length) return { items: [] };
     const earliest = histories.map((row) => row.asOf.toISOString().slice(0, 10)).sort()[0];
-    const { firstDay, sales, stockout: flags, firstSale } = await dailyRecordOf(tx, businessId, variantId, today, earliest);
+    const { firstDay, sales, stockout: flags } = await dailyRecordOf(tx, businessId, variantId, today, earliest);
     return {
       items: histories.map((history) => {
         const asOf = history.asOf.toISOString().slice(0, 10);
@@ -224,13 +205,13 @@ export async function forecastHistoryInTransaction(tx: Prisma.TransactionClient,
         return {
           id: history.id, runId: history.runId, asOf, issuedAt: history.issuedAt, finishedAt: history.finishedAt,
           model: forecast.model, modelVersion: forecast.modelVersion, calibrationScale: scale,
-          evaluations: raw(evaluateForecast(asOf, availableAt, forecast.predictions, firstDay, completeThrough, sales, flags, firstSale)),
-          segmentEvaluations: raw(evaluateForecastSegments(asOf, availableAt, forecast.predictions, firstDay, completeThrough, sales, flags, firstSale)),
+          evaluations: raw(evaluateForecast(asOf, availableAt, forecast.predictions, firstDay, completeThrough, sales, flags)),
+          segmentEvaluations: raw(evaluateForecastSegments(asOf, availableAt, forecast.predictions, firstDay, completeThrough, sales, flags)),
           nextDayEvaluation: nextDay?.status === "OK" ? {
             status: "OK" as const,
             evaluations: raw(evaluateNextDayForecast(asOf, availableAt,
               { 7: nextDay.totals.d7, 14: nextDay.totals.d14, 28: nextDay.totals.d28 },
-              firstDay, completeThrough, sales, flags, firstSale)),
+              firstDay, completeThrough, sales, flags)),
           } : { status: "UNAVAILABLE" as const, reason: nextDay?.reason ?? "NOT_RECORDED" },
         };
       }),

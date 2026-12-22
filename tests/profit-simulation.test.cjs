@@ -209,3 +209,23 @@ test("analysis handles unprofitable or unreachable break-even cases and keeps th
   assert.equal(new Prisma.Decimal(parts.quantityEffect).plus(parts.priceEffect).plus(parts.costEffect).toFixed(2), dearer.changes.grossProfit.difference);
   assert.equal(parts.costEffect, "-60006.60");
 });
+test("a discount scenario is made with the corrections the SKU's served forecast was made with", () => {
+  const { servedCorrections, scaledAnswer } = require("../src/modules/business-data/profit-simulation.service");
+  const adjustments = { promotion: 1.3, overlaps: { gift: { buildup: 1.1 } } };
+  // A model forecast: the shop's factors go with the request and the product's level scales the answer.
+  assert.deepEqual(servedCorrections({ details: { selectionReason: "MODEL", calibrationScale: 0.8, adjustments } }), { adjustments, scale: 0.8 });
+  // The 28-day mean never took the shop's factors, only the product's level; odd or missing values change nothing.
+  assert.deepEqual(servedCorrections({ details: { selectionReason: "FEW_CLEAN_DAYS", calibrationScale: 1.2, adjustments } }), { scale: 1.2 });
+  assert.deepEqual(servedCorrections({ details: { selectionReason: "MODEL", calibrationScale: 9, adjustments: {} } }), { scale: 1.5 });
+  assert.deepEqual(servedCorrections({ details: { selectionReason: "MODEL" } }), { scale: 1 });
+  assert.deepEqual(servedCorrections(null), { scale: 1 });
+
+  const answer = {
+    status: "OK", days: 7, model: "LIGHTGBM_V2", selectionReason: "MODEL", clipped: false,
+    levels: [{ discount: 0, units: 10, uplift: 0, low: 6, high: 14 }, { discount: 0.2, units: 15, uplift: 0.5, low: 9, high: 21 }],
+  };
+  const scaled = scaledAnswer(answer, 0.8);
+  assert.deepEqual(scaled.levels.map((level) => [level.units, level.low, level.high, level.uplift].map((value) => Math.round(value * 1000) / 1000)), [[8, 4.8, 11.2, 0], [12, 7.2, 16.8, 0.5]]);
+  assert.equal(scaledAnswer(answer, 1), answer);
+  assert.deepEqual(scaledAnswer({ status: "UNAVAILABLE", reason: "x" }, 0.8), { status: "UNAVAILABLE", reason: "x" });
+});

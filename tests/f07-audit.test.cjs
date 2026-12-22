@@ -298,7 +298,10 @@ const db = {
       for (const row of state.countImages) Object.assign(row, args?.data ?? {});
     },
   },
+  inventoryCostEvent: { create: async ({ data }) => { calls.push(["costEvent", data]); return data; } },
   productVariant: {
+    findFirst: async ({ where }) => ({ id: where.id, costPrice: state.audit.stockAuditItems.find(item => item.variantId === where.id)?.variant.costPrice ?? 0 }),
+    update: async ({ data }) => data,
     findMany: async (args) => {
       calls.push(["variantFindMany", args]);
       return state.variants;
@@ -362,6 +365,7 @@ const db = {
   inventoryBalance: {
     findFirst: async (args) => {
       calls.push(["balanceFindFirst", args]);
+      if (state.applyBalanceByVariant) return args.where.variantId === VARIANT ? { id: "apply-balance", quantityOnHand: 5, damagedQuantity: 0 } : null;
       return state.balance;
     },
     create: async (args) => {
@@ -628,12 +632,12 @@ test("a count needs a non-negative quantity, an in-progress row and a discrepanc
     manufacturingDate: null,
     lot: { lotNumber: "LOT-1" },
   };
-  await rejects(() => auditService.updateCount(BUSINESS, "auth", AUDIT, ITEM, { countedQty: 3 }), 400);
+  await rejects(() => auditService.updateCount(BUSINESS, "auth", AUDIT, ITEM, { countedQty: 3 }, [{ buffer: jpegBuffer }]), 400);
 
   const saved = await auditService.updateCount(BUSINESS, "auth", AUDIT, ITEM, {
     countedQty: 3,
     discrepancyReason: "Hàng rơi",
-  });
+  }, [{ buffer: jpegBuffer }]);
   // The count lands in the employee's own counter row, not on the item.
   assert.equal(call("countUpsert")[1].create.countedQty, 3);
   assert.equal(call("countUpsert")[1].create.discrepancyReason, "Hàng rơi");
@@ -693,7 +697,7 @@ test("an existing lot row stores only the dates the employee corrected", async (
     countedQty: 4,
     discrepancyReason: "Sai hạn",
     newLotExpirationDate: "2027-02-01",
-  });
+  }, [{ buffer: jpegBuffer }]);
 
   // The date correction is stored on the employee's own counter row.
   const data = call("countUpsert")[1].create;
@@ -795,6 +799,7 @@ test("approving the last pending row applies the audit automatically", async () 
       },
     ],
   };
+  state.balance = { id: "audit-balance", quantityOnHand: 5, damagedQuantity: 0 };
   const applied = await auditService.approveAuditItem(BUSINESS, "auth", AUDIT, ITEM);
   assert.equal(applied.auditAutoApplied, true);
   assert.equal(call("auditUpdate")[1].data.status, "DONE");
@@ -856,6 +861,7 @@ test("applying an audit sets balances and writes a ledger row only when the coun
     ],
   };
   state.balance = null;
+  state.applyBalanceByVariant = true;
 
   const result = await auditService.applyAudit(BUSINESS, "auth", AUDIT);
 
@@ -872,9 +878,9 @@ test("applying an audit sets balances and writes a ledger row only when the coun
   assert.equal(ledger[0].totalCostValue.toFixed(2), "30.00");
 
   const created = calls.filter(([key]) => key === "balanceCreate").map(([, args]) => args.data);
-  assert.equal(created.length, 2);
-  assert.equal(created[0].quantityOnHand, 8);
-  assert.equal(created[1].quantityOnHand, 0);
+  assert.equal(created.length, 1);
+  assert.equal(created[0].quantityOnHand, 0);
+  assert.equal(call("balanceUpdate")[1].data.quantityOnHand, 8);
 
   assert.equal(call("variantUpdateMany")[1].data.isLockedForAudit, false);
   assert.equal(call("auditUpdate")[1].data.status, "DONE");
@@ -909,6 +915,7 @@ test("applying corrections unlocks a re-audit lot and preserves manual quarantin
     ],
   };
 
+  state.balance = { id: "audit-balance", quantityOnHand: 3, damagedQuantity: 0 };
   await auditService.applyAudit(BUSINESS, "auth", AUDIT);
 
   const update = call("lotItemUpdate")[1];
@@ -956,6 +963,7 @@ test("a re-audit keeps an expired lot quarantined and never revives a scrapped o
     stockAuditItems: [expiredItem("QUARANTINED")],
   };
 
+  state.balance = { id: "audit-balance", quantityOnHand: 2, damagedQuantity: 0 };
   await auditService.applyAudit(BUSINESS, "auth", AUDIT);
 
   const quarantined = call("lotItemUpdate")[1];
@@ -971,6 +979,7 @@ test("a re-audit keeps an expired lot quarantined and never revives a scrapped o
   state.audit.stockAuditItems = [
     { ...expiredItem("SCRAPPED"), lotItem: { ...expiredItem("SCRAPPED").lotItem, expirationDate: new Date("2099-01-01") } },
   ];
+  state.balance = { id: "audit-balance", quantityOnHand: 2, damagedQuantity: 0 };
   await auditService.applyAudit(BUSINESS, "auth", AUDIT);
 
   const scrapped = call("lotItemUpdate")[1];
@@ -1334,8 +1343,8 @@ test("a recount is written to the history before the numbers are cleared", async
     counts: state.counts,
   };
   state.counts = [
-    { id: "c1", counterUserId: STAFF, countedQty: 7, countedDamagedQty: 1, submittedAt: new Date() },
-    { id: "c2", counterUserId: STAFF_2, countedQty: 3, countedDamagedQty: 0, submittedAt: new Date() },
+    { id: "c1", counterUserId: STAFF, countedQty: 7, countedDamagedQty: 1, newLotExpirationDate: null, newLotManufacturingDate: null, submittedAt: new Date() },
+    { id: "c2", counterUserId: STAFF_2, countedQty: 3, countedDamagedQty: 0, newLotExpirationDate: null, newLotManufacturingDate: null, submittedAt: new Date() },
   ];
   state.formattedRow = itemRow({ secondCounterUserId: STAFF_2, counts: state.counts });
 
@@ -1430,8 +1439,8 @@ test("a disputed row cannot be approved until the owner chooses which count is o
   state.audit = { id: AUDIT, status: "IN_PROGRESS" };
   state.membership = { role: { code: "OWNER" } };
   state.counts = [
-    { id: "c1", counterUserId: STAFF, countedQty: 7, countedDamagedQty: 1, submittedAt: new Date() },
-    { id: "c2", counterUserId: STAFF_2, countedQty: 3, countedDamagedQty: 0, submittedAt: new Date() },
+    { id: "c1", counterUserId: STAFF, countedQty: 7, countedDamagedQty: 1, newLotExpirationDate: null, newLotManufacturingDate: null, submittedAt: new Date() },
+    { id: "c2", counterUserId: STAFF_2, countedQty: 3, countedDamagedQty: 0, newLotExpirationDate: null, newLotManufacturingDate: null, submittedAt: new Date() },
   ];
   state.item = itemRow({
     itemStatus: "PENDING_APPROVAL",
@@ -1450,8 +1459,8 @@ test("the owner can settle a disputed row that is still IN_PROGRESS", async () =
   state.audit = { id: AUDIT, status: "IN_PROGRESS" };
   state.membership = { role: { code: "OWNER" } };
   state.counts = [
-    { id: "c1", counterUserId: STAFF, countedQty: 7, countedDamagedQty: 0, submittedAt: new Date() },
-    { id: "c2", counterUserId: STAFF_2, countedQty: 3, countedDamagedQty: 0, submittedAt: new Date() },
+    { id: "c1", counterUserId: STAFF, countedQty: 7, countedDamagedQty: 0, newLotExpirationDate: null, newLotManufacturingDate: null, submittedAt: new Date() },
+    { id: "c2", counterUserId: STAFF_2, countedQty: 3, countedDamagedQty: 0, newLotExpirationDate: null, newLotManufacturingDate: null, submittedAt: new Date() },
   ];
   // A row counted before the conflict was opened to the owner keeps its old status.
   state.item = itemRow({
@@ -1464,7 +1473,8 @@ test("the owner can settle a disputed row that is still IN_PROGRESS", async () =
   await auditService.approveAuditItem(BUSINESS, "auth", AUDIT, ITEM, { countSource: "SECOND_COUNTER" });
 
   const updates = calls.filter(([key]) => key === "itemUpdate").map(([, args]) => args.data);
-  assert.deepEqual(updates[0], { countedQty: 3, countedDamagedQty: 0 });
+  // The chosen count brings its lot dates with its numbers.
+  assert.deepEqual(updates[0], { countedQty: 3, countedDamagedQty: 0, newLotExpirationDate: null, newLotManufacturingDate: null });
   assert.equal(updates[1].itemStatus, "APPROVED");
 });
 
@@ -1489,8 +1499,8 @@ test("choosing the second counter's count writes their number and approves the r
   state.audit = { id: AUDIT, status: "IN_PROGRESS" };
   state.membership = { role: { code: "OWNER" } };
   state.counts = [
-    { id: "c1", counterUserId: STAFF, countedQty: 7, countedDamagedQty: 1, submittedAt: new Date() },
-    { id: "c2", counterUserId: STAFF_2, countedQty: 3, countedDamagedQty: 0, submittedAt: new Date() },
+    { id: "c1", counterUserId: STAFF, countedQty: 7, countedDamagedQty: 1, newLotExpirationDate: null, newLotManufacturingDate: null, submittedAt: new Date() },
+    { id: "c2", counterUserId: STAFF_2, countedQty: 3, countedDamagedQty: 0, newLotExpirationDate: null, newLotManufacturingDate: null, submittedAt: new Date() },
   ];
   state.item = itemRow({
     itemStatus: "PENDING_APPROVAL",
@@ -1502,7 +1512,7 @@ test("choosing the second counter's count writes their number and approves the r
   await auditService.approveAuditItem(BUSINESS, "auth", AUDIT, ITEM, { countSource: "SECOND_COUNTER" });
 
   const updates = calls.filter(([key]) => key === "itemUpdate").map(([, args]) => args.data);
-  assert.deepEqual(updates[0], { countedQty: 3, countedDamagedQty: 0 }, "the chosen number becomes the row's number");
+  assert.deepEqual(updates[0], { countedQty: 3, countedDamagedQty: 0, newLotExpirationDate: null, newLotManufacturingDate: null }, "the chosen number becomes the row's number");
   assert.equal(updates[1].itemStatus, "APPROVED");
   assert.equal(updates[1].resolvedCountSource, "SECOND_COUNTER");
   assert.equal(updates[1].resolvedCountUserId, STAFF_2);
@@ -1512,8 +1522,8 @@ test("choosing the first counter's count keeps the creator's number", async () =
   state.audit = { id: AUDIT, status: "IN_PROGRESS" };
   state.membership = { role: { code: "OWNER" } };
   state.counts = [
-    { id: "c1", counterUserId: STAFF, countedQty: 7, countedDamagedQty: 1, submittedAt: new Date() },
-    { id: "c2", counterUserId: STAFF_2, countedQty: 3, countedDamagedQty: 0, submittedAt: new Date() },
+    { id: "c1", counterUserId: STAFF, countedQty: 7, countedDamagedQty: 1, newLotExpirationDate: null, newLotManufacturingDate: null, submittedAt: new Date() },
+    { id: "c2", counterUserId: STAFF_2, countedQty: 3, countedDamagedQty: 0, newLotExpirationDate: null, newLotManufacturingDate: null, submittedAt: new Date() },
   ];
   state.item = itemRow({
     itemStatus: "PENDING_APPROVAL",
@@ -1525,7 +1535,7 @@ test("choosing the first counter's count keeps the creator's number", async () =
   await auditService.approveAuditItem(BUSINESS, "auth", AUDIT, ITEM, { countSource: "FIRST_COUNTER" });
 
   const updates = calls.filter(([key]) => key === "itemUpdate").map(([, args]) => args.data);
-  assert.deepEqual(updates[0], { countedQty: 7, countedDamagedQty: 1 });
+  assert.deepEqual(updates[0], { countedQty: 7, countedDamagedQty: 1, newLotExpirationDate: null, newLotManufacturingDate: null });
   assert.equal(updates[1].resolvedCountSource, "FIRST_COUNTER");
   assert.equal(updates[1].resolvedCountUserId, STAFF);
 });
@@ -1706,19 +1716,21 @@ test("a count with broken goods stores the evidence photos with it", async () =>
   assert.ok(state.uploads[0].startsWith(`${BUSINESS}/audits/${AUDIT}/`), "the file is stored under the audit");
 });
 
-test("a count without broken goods needs no photo", async () => {
+test("a count without broken goods still needs a photo", async () => {
   state.audit = { id: AUDIT, status: "IN_PROGRESS" };
   state.item = { id: ITEM, itemStatus: "IN_PROGRESS", assignedToUserId: STAFF, lotItemId: null };
   asCounter();
 
-  await auditService.updateCount(BUSINESS, "auth", AUDIT, ITEM, {
-    countedQty: 3,
-    discrepancyReason: "Hàng rơi",
-  });
-
-  assert.equal(wrote("countUpsert"), true, "the count is saved");
-  assert.equal(wrote("countImageCreateMany"), false, "no photo row is written");
+  // Every count is the row's evidence, so even one with nothing broken is refused without a photo.
+  await rejects(
+    () => auditService.updateCount(BUSINESS, "auth", AUDIT, ITEM, { countedQty: 3, discrepancyReason: "Hàng rơi" }),
+    400,
+  );
+  assert.equal(wrote("countUpsert"), false, "the count is not saved");
   assert.equal(state.uploads.length, 0, "nothing is uploaded");
+
+  await auditService.updateCount(BUSINESS, "auth", AUDIT, ITEM, { countedQty: 3, discrepancyReason: "Hàng rơi" }, [{ buffer: jpegBuffer }]);
+  assert.equal(wrote("countUpsert"), true, "with a photo the count is saved");
 });
 
 test("a file that is not a real image is refused", async () => {

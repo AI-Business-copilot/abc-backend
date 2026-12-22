@@ -99,7 +99,7 @@ function measure(day: number): ForecastFactors {
     days.push(...observedDays({
       variantId: variant.id, segments, plan: { productTemplateId: variant.id, categoryId: null }, firstDay: iso(FIRST),
       completeThrough: iso(day), sales: units[position].slice(0, end), stockout: units[position].slice(0, end).map(() => false),
-      firstSale: () => null, forecasts,
+      forecasts,
     }, promotions[position], { categoryAncestors: {} }, [], events));
   });
   return { ...measureFactors(days, iso(day)), behaviour };
@@ -138,7 +138,8 @@ async function forecast(day: number, adjustments: Map<string, ForecastAdjustment
   const parsed = parseForecastResponseV2(await response.json(), requestId, asOf, new Map(payload.map((item) => [item.variant_id, item.history.length])), 28);
   for (const [id, result] of parsed) {
     if (result.status !== "OK") continue;
-    const issued = new Date(`${asOf}T15:00:00Z`);
+    // Made at 2 in the morning of the day after `asOf`, like the nightly analysis.
+    const issued = new Date(`${asOf}T19:00:00Z`);
     stored[byKey.get(id)!].push({
       asOf, issuedAt: issued, availableAt: issued, dailyRates: result.dailyRates, scale: 1, byModel: result.model === "LIGHTGBM_V2",
       events: [], plannedDiscounts: payload.find((item) => item.variant_id === id)!.plan.map((entry) => entry.discount),

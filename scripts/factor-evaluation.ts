@@ -103,7 +103,7 @@ function evaluate(world: World) {
           variantId: sku.id, segments, plan: { productTemplateId: sku.id, categoryId: null }, firstDay: world.start,
           completeThrough: addDays(today, -1), sales: sku.units.slice(0, end),
           stockout: sku.stockout.slice(0, end).map((value, offset) => (sku.listed[offset] ? Boolean(value) : null)),
-          firstSale: () => null, forecasts,
+          forecasts,
         }, promotions[index], { categoryAncestors: {} }, ranges, events));
       }
       const factors = { ...measureFactors(days, addDays(today, -1)), behaviour };
