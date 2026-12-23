@@ -959,6 +959,11 @@ export class ScrapService {
         throw new HttpError(403, "Chỉ chủ cửa hàng hoặc người lập phiếu được giao việc đếm thứ hai.");
       }
       if (locked.created_by === secondId) throw new HttpError(400, "Người kiểm kê thứ hai phải khác người lập phiếu.");
+      // A second counter already holds the task. It is only handed out again after that person
+      // declines (a decline clears the assignee), so an unanswered assignment stays locked.
+      if (locked.second_counter_user_id) {
+        throw new HttpError(409, "Đã có người đếm thứ hai được giao. Chỉ giao lại được khi người đó từ chối.");
+      }
       // Once the second counter has sent their number both counts are in, so the task cannot be
       // handed out again (that would wipe a submitted count).
       const submitted = await tx.scrapOrderCount.findFirst({

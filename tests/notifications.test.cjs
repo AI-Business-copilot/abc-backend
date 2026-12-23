@@ -42,13 +42,19 @@ test('sources are restricted to the store, current assignee and active workflow'
     return [{ id: 'lot-a', expirationDate: new Date('2026-11-20'), lot: { lotNumber: 'L01' }, variant: { sku: 'SKU1', template: { name: 'Sữa' } } }];
   });
   stub(t, 'scrapOrder', 'findMany', async query => {
-    // Three queries share this model: the pending orders the Owner must review, the pending
-    // orders handed to this member as second counter, and the settled ones this member was on.
-    if (query.where.secondCounterUserId) {
+    // Four queries share this model: the pending orders the Owner must review, the pending
+    // orders handed to this member as second counter, the pending orders this member raised,
+    // and the settled ones this member was on.
+    if (query.where.secondCounterUserId === 'member-a' && query.where.counts) {
       assert.equal(query.where.businessId, 'store-a');
-      assert.equal(query.where.secondCounterUserId, 'member-a');
-      assert.equal(query.where.secondCounterStatus, 'PENDING');
       assert.equal(query.where.status, 'PENDING');
+      assert.deepEqual(query.where.counts, { none: { counterUserId: 'member-a', submittedAt: { not: null } } });
+      return [];
+    }
+    if (query.where.createdBy === 'member-a') {
+      assert.equal(query.where.businessId, 'store-a');
+      assert.equal(query.where.status, 'PENDING');
+      assert.deepEqual(query.where.secondCounterUserId, { not: null });
       return [];
     }
     if (query.select.status) {
@@ -57,11 +63,11 @@ test('sources are restricted to the store, current assignee and active workflow'
       return [];
     }
     assert.deepEqual(query.where, { businessId: 'store-a', status: 'PENDING' });
-    return [{ id: 'scrap-a', scrapCode: 'H01', scrapQty: 2, createdAt: new Date('2026-11-17') }];
+    return [{ id: 'scrap-a', scrapCode: 'H01', scrapQty: 2, createdAt: new Date('2026-11-17'), secondCounterUserId: null, secondCounterStatus: 'PENDING', secondCounterNote: null, lotItem: { id: 'lot-a', lot: { lotNumber: 'L01' } }, counts: [] }];
   });
   stub(t, 'stockAuditItem', 'findMany', async query => {
-    assert.deepEqual(query.where, { assignedToUserId: 'member-a', itemStatus: 'IN_PROGRESS', audit: { businessId: 'store-a', status: 'IN_PROGRESS' } });
-    return [{ id: 'task-a', auditId: 'audit-a', rejectedAt: null, audit: { countStartAt: new Date('2026-11-16') }, variant: { sku: 'SKU1' } }];
+    assert.deepEqual(query.where, { OR: [{ assignedToUserId: 'member-a' }, { secondCounterUserId: 'member-a' }], itemStatus: 'IN_PROGRESS', audit: { businessId: 'store-a', status: 'IN_PROGRESS' } });
+    return [{ id: 'task-a', auditId: 'audit-a', rejectedAt: null, assignedToUserId: 'member-a', secondCounterUserId: null, lotNumber: 'L01', audit: { countStartAt: new Date('2026-11-16') }, assignedToUser: { fullName: 'An' }, secondCounterUser: null, variant: { sku: 'SKU1' } }];
   });
   const items = await activeNotifications(scope, new Date('2026-11-16T18:00:00Z'));
   assert.equal(items.length, 3);
@@ -101,7 +107,7 @@ test('a lot the Owner handed to a member shows up as a task for that member only
   assert.equal(items.length, 1);
   assert.equal(items[0].type, 'SCRAP_ASSIGNED');
   assert.equal(items[0].id, 'scrap-task:lot-b');
-  assert.equal(items[0].href, '/inventory/lots');
+  assert.equal(items[0].href, '/inventory/lots?focus=lot-b');
 });
 
 test('expiry escalation creates a new unread identity at warning, unusable and expired stages', async t => {  emptySources(t);
@@ -129,7 +135,7 @@ test('a settled scrap order tells the member who raised or counted it the outcom
 
 test('pagination counts all unread items, reads are isolated per user and store', async t => {
   emptySources(t);
-  prisma.scrapOrder.findMany.mock.mockImplementation(async query => query.select.status || query.where.secondCounterUserId ? [] : Array.from({ length: 25 }, (_, i) => ({ id: String(i), scrapCode: `H${i}`, scrapQty: 1, createdAt: new Date('2026-11-17') })));
+  prisma.scrapOrder.findMany.mock.mockImplementation(async query => query.select.status || query.where.secondCounterUserId || query.where.createdBy ? [] : Array.from({ length: 25 }, (_, i) => ({ id: String(i), scrapCode: `H${i}`, createdAt: new Date('2026-11-17'), secondCounterUserId: null, secondCounterStatus: 'PENDING', secondCounterNote: null, lotItem: null, counts: [] })));
   stub(t, 'notificationRead', 'findMany', async query => {
     assert.deepEqual(query.where, { businessId: 'store-a', userId: 'member-a' });
     return [{ notificationId: 'scrap:0', readAt: new Date('2026-11-17') }];
@@ -153,7 +159,7 @@ test('mark read rejects forged/unauthorized or resolved IDs and validates input 
 
 test('read writes are idempotent and store separate receipts for each member', async t => {
   emptySources(t);
-  prisma.scrapOrder.findMany.mock.mockImplementation(async () => [{ id: 'a', scrapCode: 'H1', scrapQty: 1, createdAt: null }]);
+  prisma.scrapOrder.findMany.mock.mockImplementation(async query => query.where.secondCounterUserId || query.where.createdBy ? [] : [{ id: 'a', scrapCode: 'H1', createdAt: null, secondCounterUserId: null, secondCounterStatus: 'PENDING', secondCounterNote: null, lotItem: null, counts: [] }]);
   stub(t, 'notificationRead', 'createMany', async query => {
     assert.equal(query.skipDuplicates, true);
     assert.deepEqual(query.data, [{ businessId: 'store-a', userId: 'member-a', notificationId: 'scrap:a' }]);
