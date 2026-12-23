@@ -244,6 +244,7 @@ export class InventoryController {
       const businessId = String(res.locals.businessId || "");
       const result = await auditService.listAudits(businessId, {
         status: String(req.query.status || ""),
+        search: String(req.query.search || ""),
         page: Number(req.query.page) || 1,
         pageSize: Number(req.query.pageSize) || 10,
         authUserId: authUserId(req),
