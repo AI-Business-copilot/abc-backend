@@ -106,11 +106,17 @@ function shapeScrapCounts<T extends { createdBy: string; secondCounterUserId: st
   const agreement = order.scrapQty === null ? null : resolveScrapCountAgreement({ secondCounterUserId: order.secondCounterUserId, scrapQty: order.scrapQty, counts });
   const visible = viewerIsOwner ? counts : viewerUserId ? counts.filter((c: any) => c.counterUserId === viewerUserId) : [];
   const viewerIsCreator = Boolean(viewerUserId && viewerUserId === order.createdBy);
+  // The settled source of the approved quantity, by name. The two counts stay masked above; only
+  // the result the Owner already decided on is named.
+  const rawSource = (order as any).countSourceChosen as string | null | undefined;
+  const approvedByQtySource =
+    rawSource === "SECOND_COUNTER" ? "SECOND_COUNTER" : rawSource === "CREATOR" ? "CREATOR" : null;
   return {
     ...order,
     scrapQty: viewerIsOwner || viewerIsCreator ? order.scrapQty : null,
     counts: visible,
     countAgreement: viewerIsOwner ? agreement : null,
+    approvedByQtySource,
   };
 }
 
