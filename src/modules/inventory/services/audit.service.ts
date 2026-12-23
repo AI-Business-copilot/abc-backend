@@ -102,6 +102,8 @@ type AuditListQuery = {
   status?: string;
   page?: number;
   pageSize?: number;
+  /** Free text on the audit code, matched case-insensitively. */
+  search?: string;
   /** The caller. A draft is only visible to the owner, so the viewer decides what is listed. */
   authUserId: string;
 };
@@ -290,15 +292,6 @@ function sameDayValue(a: Date | null | undefined, b: Date | null | undefined) {
 }
 
 /**
- * What a staff member may know about the two counts. AGREED and CONFLICT both compare the
- * numbers, so they are folded into PENDING: the counter learns that the row waits for the
- * owner, not what the other counter found.
- */
-function staffAgreement(agreement: CountAgreement): CountAgreement {
-  return agreement === "AGREED" || agreement === "CONFLICT" ? "PENDING" : agreement;
-}
-
-/**
  * Shape an item for one viewer.
  *
  * The owner sees every counter's number so they can compare them. A staff member sees only their
@@ -400,11 +393,11 @@ function formatAuditItem(item: AuditItemRow, viewerId?: string | null, viewerIsO
     secondCounter: person(item.secondCounterUser),
     secondCounterUserId: item.secondCounterUserId,
     /**
-     * SINGLE / NOT_STARTED / PENDING for everyone. AGREED and CONFLICT compare the two numbers,
-     * so only the owner receives them: a counter who saw CONFLICT would learn the other number
-     * differed from theirs. A staff member sees their own count in `counts` instead.
+     * How the two counters compare, for everyone: a counter also learns whether the numbers
+     * matched, so the row no longer reads "waiting for the other" once both counts are in.
+     * The other counter's numbers stay hidden in `counts`, which only the owner receives.
      */
-    countAgreement: viewerIsOwner ? resolveCountAgreement(item) : staffAgreement(resolveCountAgreement(item)),
+    countAgreement: resolveCountAgreement(item),
     /** Every counter of the row. Only the owner receives the full list. */
     counts: visibleCounts,
     /**
@@ -1681,6 +1674,9 @@ class AuditService {
     const viewerIsOwner = await isBusinessOwner(prisma, businessId, viewer.id);
 
     const where: Prisma.StockAuditWhereInput = { businessId };
+    // The header box searches the whole list, not only the loaded page.
+    const search = String(params.search ?? "").trim();
+    if (search) where.auditCode = { contains: search, mode: "insensitive" };
     if (["DRAFT", "IN_PROGRESS", "PENDING_APPROVAL", "DONE", "CANCELLED"].includes(status)) {
       // A draft is a preparation the owner makes before counting starts, so staff never see it.
       if (status === "DRAFT" && !viewerIsOwner) {
