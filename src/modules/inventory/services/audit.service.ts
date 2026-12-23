@@ -290,6 +290,15 @@ function sameDayValue(a: Date | null | undefined, b: Date | null | undefined) {
 }
 
 /**
+ * What a staff member may know about the two counts. AGREED and CONFLICT both compare the
+ * numbers, so they are folded into PENDING: the counter learns that the row waits for the
+ * owner, not what the other counter found.
+ */
+function staffAgreement(agreement: CountAgreement): CountAgreement {
+  return agreement === "AGREED" || agreement === "CONFLICT" ? "PENDING" : agreement;
+}
+
+/**
  * Shape an item for one viewer.
  *
  * The owner sees every counter's number so they can compare them. A staff member sees only their
@@ -325,6 +334,22 @@ function formatAuditItem(item: AuditItemRow, viewerId?: string | null, viewerIsO
     ? counts
     : counts.filter((count) => count.counterUserId === viewerId);
 
+  // The row's own fields carry the primary counter's number. A staff member must only see their
+  // own result, so every row-level figure is read from their own count instead.
+  const ownCount = viewerIsOwner
+    ? null
+    : counts.find((count) => count.counterUserId === viewerId) ?? null;
+  const rowCountedQty = viewerIsOwner ? item.countedQty : ownCount?.countedQty ?? 0;
+  const rowCountedDamagedQty = viewerIsOwner ? item.countedDamagedQty : ownCount?.countedDamagedQty ?? 0;
+  const rowDiscrepancyReason = viewerIsOwner ? item.discrepancyReason : ownCount?.discrepancyReason ?? null;
+  const rowDiffQty = viewerIsOwner
+    ? item.diffQty
+    : ownCount
+      ? ownCount.countedQty - item.snapshotQty
+      : null;
+  const rowNewLotExpirationDate = viewerIsOwner ? item.newLotExpirationDate : ownCount?.newLotExpirationDate ?? null;
+  const rowNewLotManufacturingDate = viewerIsOwner ? item.newLotManufacturingDate : ownCount?.newLotManufacturingDate ?? null;
+
   return {
     id: item.id,
     variantId: item.variantId,
@@ -343,9 +368,9 @@ function formatAuditItem(item: AuditItemRow, viewerId?: string | null, viewerIsO
     lotNumber: item.lotItem?.lot.lotNumber ?? item.lotNumber ?? null,
     // Dates typed by the employee win: they are a correction that is written to the lot item
     // when the audit is applied.
-    expirationDate: item.newLotExpirationDate ?? item.lotItem?.expirationDate ?? null,
-    manufacturingDate: item.newLotManufacturingDate ?? item.lotItem?.manufacturingDate ?? null,
-    newLotManufacturingDate: item.newLotManufacturingDate ?? null,
+    expirationDate: rowNewLotExpirationDate ?? item.lotItem?.expirationDate ?? null,
+    manufacturingDate: rowNewLotManufacturingDate ?? item.lotItem?.manufacturingDate ?? null,
+    newLotManufacturingDate: rowNewLotManufacturingDate,
     /** What the system currently has on the lot item, to show next to a correction. */
     lotExpirationDate: item.lotItem?.expirationDate ?? null,
     lotManufacturingDate: item.lotItem?.manufacturingDate ?? null,
@@ -362,20 +387,24 @@ function formatAuditItem(item: AuditItemRow, viewerId?: string | null, viewerIsO
         }
       : null,
     /** True when the employee changed an existing lot item's dates. */
-    datesCorrected: Boolean(item.lotItemId && (item.newLotExpirationDate || item.newLotManufacturingDate)),
+    datesCorrected: Boolean(item.lotItemId && (rowNewLotExpirationDate || rowNewLotManufacturingDate)),
     snapshotQty: item.snapshotQty,
-    countedQty: item.countedQty,
+    countedQty: rowCountedQty,
     /** Broken goods found during the count. The total (usable + broken) is derived on the client. */
-    countedDamagedQty: item.countedDamagedQty,
-    diffQty: item.diffQty,
-    discrepancyReason: item.discrepancyReason,
+    countedDamagedQty: rowCountedDamagedQty,
+    diffQty: rowDiffQty,
+    discrepancyReason: rowDiscrepancyReason,
     itemStatus: item.itemStatus,
     assignedTo: person(item.assignedToUser),
     /** The second employee assigned to the row, when the owner asked for a second count. */
     secondCounter: person(item.secondCounterUser),
     secondCounterUserId: item.secondCounterUserId,
-    /** SINGLE / NOT_STARTED / PENDING / AGREED / CONFLICT. */
-    countAgreement: resolveCountAgreement(item),
+    /**
+     * SINGLE / NOT_STARTED / PENDING for everyone. AGREED and CONFLICT compare the two numbers,
+     * so only the owner receives them: a counter who saw CONFLICT would learn the other number
+     * differed from theirs. A staff member sees their own count in `counts` instead.
+     */
+    countAgreement: viewerIsOwner ? resolveCountAgreement(item) : staffAgreement(resolveCountAgreement(item)),
     /** Every counter of the row. Only the owner receives the full list. */
     counts: visibleCounts,
     /**
@@ -398,9 +427,10 @@ function formatAuditItem(item: AuditItemRow, viewerId?: string | null, viewerIsO
     rejectionReason: item.rejectionReason,
     rejectedBy: person(item.rejectedByUser),
     rejectedAt: item.rejectedAt,
-    // Which counter's number the owner made official when the two counts disagreed.
-    resolvedCountSource: item.resolvedCountSource ?? null,
-    resolvedCountUserId: item.resolvedCountUserId ?? null,
+    // Which counter's number the owner made official when the two counts disagreed. That names
+    // the other counter's number, so a staff member only learns it from the owner's decision.
+    resolvedCountSource: viewerIsOwner ? item.resolvedCountSource ?? null : null,
+    resolvedCountUserId: viewerIsOwner ? item.resolvedCountUserId ?? null : null,
   };
 }
 

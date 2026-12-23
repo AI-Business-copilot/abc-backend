@@ -98,15 +98,25 @@ export class AuditImageService {
   }
 
   /** Non-deleted images of one count with signed links. */
-  async listImagesForCount(businessId: string, countId: string): Promise<AuditCountImageDto[]> {
+  async listImagesForCount(businessId: string, countId: string, viewerId?: string): Promise<AuditCountImageDto[]> {
     const rows = await prisma.stockAuditItemCountImage.findMany({
       // A filed photo belongs to a history entry, so it is no longer part of the live gallery.
       where: { businessId, countId, deletedAt: null, archivedAt: null },
       select: IMAGE_SELECT,
       orderBy: { createdAt: "asc" },
     });
-    const urls = await signUrls(rows.map((row) => row.storagePath));
-    return rows.map((row) => toDto(row, urls));
+    // The owner keeps seeing only the live gallery; a counter also gets back the evidence they
+    // filed when the row was decided, because the history holding it is owner-only.
+    const filed = viewerId
+      ? await prisma.stockAuditItemCountImage.findMany({
+          where: { businessId, countId, deletedAt: null, historyId: { not: null }, uploadedBy: viewerId },
+          select: IMAGE_SELECT,
+          orderBy: { createdAt: "asc" },
+        })
+      : [];
+    const all = [...rows, ...filed];
+    const urls = await signUrls(all.map((row) => row.storagePath));
+    return all.map((row) => toDto(row, urls));
   }
 
   /**
@@ -177,7 +187,7 @@ export class AuditImageService {
     if (!viewerIsOwner && count.counterUserId !== viewerId) {
       throw new HttpError(403, "Chỉ chủ cửa hàng hoặc người đếm mới xem được ảnh bằng chứng này.");
     }
-    return this.listImagesForCount(businessId, countId);
+    return this.listImagesForCount(businessId, countId, viewerIsOwner ? undefined : viewerId);
   }
 
   async getImage(

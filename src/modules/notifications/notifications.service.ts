@@ -4,7 +4,7 @@ import { HttpError } from "../../shared/http/http-error";
 export type NotificationScope = { businessId: string; userId: string; permissions: string[]; checkBankSetup?: boolean };
 export type Notification = {
   id: string;
-  type: "LOT_EXPIRY" | "SCRAP_PENDING" | "AUDIT_ASSIGNED" | "SCRAP_ASSIGNED" | "SCRAP_RESULT" | "BANK_SETUP_REQUIRED" | "PAYMENT_RECONCILIATION";
+  type: "LOT_EXPIRY" | "SCRAP_PENDING" | "AUDIT_ASSIGNED" | "SCRAP_ASSIGNED" | "SCRAP_PROGRESS" | "SCRAP_RESULT" | "BANK_SETUP_REQUIRED" | "PAYMENT_RECONCILIATION";
   title: string;
   message: string;
   href: string;
@@ -19,23 +19,44 @@ export async function activeNotifications(scope: NotificationScope, now = new Da
   const today = new Date(new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Ho_Chi_Minh", year: "numeric", month: "2-digit", day: "2-digit",
   }).format(now) + "T00:00:00Z");
+  /** Midnight of the calendar day a date falls on, in the shop's timezone, as a UTC timestamp. */
+  const dayKey = (date: Date) => Date.parse(new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Ho_Chi_Minh", year: "numeric", month: "2-digit", day: "2-digit",
+  }).format(date) + "T00:00:00Z");
   const cutoff = new Date(today.getTime() + 60 * 86400000);
   // A settled order is an event, not a standing task, so its notice only stays in the inbox for a
   // while instead of every order ever approved showing up again.
   const resultCutoff = new Date(now.getTime() - 30 * 86400000);
-  const [lots, scraps, tasks, scrapTasks, secondCounterOrders, scrapResults] = await Promise.all([
+  const [lots, ownerScrapOrders, tasks, scrapTasks, secondCounterOrders, creatorProgressOrders, scrapResults] = await Promise.all([
     can("inventory.read") && can("inventory.lot.read") ? prisma.productLotItem.findMany({
       where: { businessId, status: { in: ["HEALTHY", "WARNING", "UNUSABLE"] },
-        expirationDate: { lte: cutoff }, inventoryBalances: { some: { businessId, quantityOnHand: { gt: 0 } } } },
+        expirationDate: { lte: cutoff }, inventoryBalances: { some: { businessId, quantityOnHand: { gt: 0 } } },
+        // A lot already in a scrap flow is handled: the scrap notice covers it, so the expiry
+        // notice would only ask twice for the same lot.
+        scrapOrders: { none: { status: "PENDING" } } },
       include: { lot: { select: { lotNumber: true } }, variant: { select: { sku: true, template: { select: { name: true } } } } },
     }) : [],
     can("inventory.read") && can("inventory.lot.read") && can("inventory.scrap.approve") ? prisma.scrapOrder.findMany({
       where: { businessId, status: "PENDING" },
-      select: { id: true, scrapCode: true, scrapQty: true, createdAt: true },
+      select: {
+        id: true, scrapCode: true, createdAt: true,
+        secondCounterUserId: true, secondCounterStatus: true, secondCounterNote: true,
+        lotItem: { select: { id: true, lot: { select: { lotNumber: true } } } },
+        counts: { select: { counterUserId: true, submittedAt: true } },
+      },
     }) : [],
     can("inventory.read") && can("inventory.audit.count") ? prisma.stockAuditItem.findMany({
-      where: { assignedToUserId: userId, itemStatus: "IN_PROGRESS", audit: { businessId, status: "IN_PROGRESS" } },
-      select: { id: true, auditId: true, rejectedAt: true, audit: { select: { countStartAt: true } }, variant: { select: { sku: true } } },
+      where: {
+        OR: [{ assignedToUserId: userId }, { secondCounterUserId: userId }],
+        itemStatus: "IN_PROGRESS", audit: { businessId, status: "IN_PROGRESS" },
+      },
+      select: {
+        id: true, auditId: true, rejectedAt: true, assignedToUserId: true, secondCounterUserId: true, lotNumber: true,
+        audit: { select: { countStartAt: true } },
+        assignedToUser: { select: { fullName: true } },
+        secondCounterUser: { select: { fullName: true } },
+        variant: { select: { sku: true } },
+      },
     }) : [],
     // F08: the Owner handed this employee a lot, so the lot waits for their scrap order.
     can("inventory.read") && can("inventory.lot.read") ? prisma.productLotItem.findMany({
@@ -47,10 +68,31 @@ export async function activeNotifications(scope: NotificationScope, now = new Da
         variant: { select: { sku: true, template: { select: { name: true } } } },
       },
     }) : [],
-    // F08: the second counter was handed an order, so it waits for their answer.
+    // F08: the second counter was handed an order. The task stays until they have sent their own
+    // count: while the order is PENDING they either still have to accept it, or accepted and still
+    // have to count it.
+    can("inventory.read") && can("inventory.lot.read") && can("inventory.scrap.create") ? prisma.scrapOrder.findMany({
+      where: {
+        businessId, secondCounterUserId: userId, status: "PENDING",
+        counts: { none: { counterUserId: userId, submittedAt: { not: null } } },
+      },
+      select: {
+        id: true, scrapCode: true, createdAt: true, secondCounterStatus: true,
+        secondCounterUserId: true,
+        lotItem: { select: { lot: { select: { lotNumber: true } } } },
+        counts: { select: { counterUserId: true, submittedAt: true } },
+      },
+    }) : [],
+    // F08: the order this member raised moves on once the second counter accepted or sent their
+    // number. The notice says only that, never the other counter's number.
     can("inventory.read") && can("inventory.lot.read") ? prisma.scrapOrder.findMany({
-      where: { businessId, secondCounterUserId: userId, secondCounterStatus: "PENDING", status: "PENDING" },
-      select: { id: true, scrapCode: true, scrapQty: true, createdAt: true },
+      where: { businessId, createdBy: userId, status: "PENDING", secondCounterUserId: { not: null } },
+      select: {
+        id: true, scrapCode: true, createdAt: true, secondCounterStatus: true,
+        secondCounterUserId: true,
+        lotItem: { select: { lot: { select: { lotNumber: true } } } },
+        counts: { select: { counterUserId: true, submittedAt: true } },
+      },
     }) : [],
     // F08: the order this member raised or counted was approved, rejected or cancelled, so they
     // learn the outcome. Only the members on the order hear it, not the whole shop.
@@ -86,7 +128,9 @@ export async function activeNotifications(scope: NotificationScope, now = new Da
     }
   }
   for (const lot of lots) {
-    const days = Math.round((lot.expirationDate.getTime() - today.getTime()) / 86400000);
+    // Date-only math in the shop's timezone: the expiry is a day, not an instant, so a lot that
+    // expired hours ago is "expired", never "0 days left".
+    const days = Math.round((dayKey(lot.expirationDate) - dayKey(today)) / 86400000);
     const stage = days < 0 ? "expired" : days <= 7 ? "unusable" : "warning";
     notifications.push({
       id: `lot:${lot.id}:${lot.expirationDate.toISOString().slice(0, 10)}:${stage}`,
@@ -97,37 +141,106 @@ export async function activeNotifications(scope: NotificationScope, now = new Da
       occurredAt: new Date(lot.expirationDate.getTime() - (stage === "warning" ? 60 : stage === "unusable" ? 7 : -1) * 86400000).toISOString(),
     });
   }
-  for (const scrap of scraps) notifications.push({
-    id: `scrap:${scrap.id}`, type: "SCRAP_PENDING", title: "Phiếu hủy chờ duyệt",
-    message: `${scrap.scrapCode}: ${scrap.scrapQty} đơn vị đang chờ bạn xem xét.`,
-    href: `/inventory/scrap/${scrap.id}`, occurredAt: (scrap.createdAt ?? new Date(0)).toISOString(),
-  });
+  for (const scrap of ownerScrapOrders) {
+    const lotNumber = scrap.lotItem?.lot.lotNumber;
+    const lotText = lotNumber ? `, lô ${lotNumber}` : "";
+    const submittedCount = scrap.counts.filter(count => count.submittedAt).length;
+    // The time of the event the notice reports: the second counter's number is the latest one,
+    // so the notice sorts by what just happened and not by when the order was raised.
+    const lastSubmittedAt = scrap.counts.reduce<Date | null>(
+      (latest, count) => count.submittedAt && (!latest || count.submittedAt > latest) ? count.submittedAt : latest,
+      null,
+    );
+    // The second counter declined: the order keeps the note and is waiting for someone else.
+    if (!scrap.secondCounterUserId && scrap.secondCounterStatus === "PENDING" && scrap.secondCounterNote) {
+      notifications.push({
+        id: `scrap-needs-reassignment:${scrap.id}`, type: "SCRAP_PENDING", title: "Phiếu hủy cần giao lại người đếm thứ hai",
+        message: `${scrap.scrapCode}${lotText}: người đếm thứ hai đã từ chối (${scrap.secondCounterNote}). Cần giao lại người đếm thứ hai hoặc tự duyệt.`,
+        href: `/inventory/scrap/${scrap.id}`, occurredAt: (scrap.createdAt ?? new Date(0)).toISOString(),
+      });
+      continue;
+    }
+    const readyToApprove = scrap.secondCounterUserId && scrap.secondCounterStatus === "ACCEPTED" && submittedCount > 0;
+    const state = !scrap.secondCounterUserId
+      ? "đang chờ giao người đếm thứ hai"
+      : scrap.secondCounterStatus !== "ACCEPTED"
+        ? "đang chờ người đếm thứ hai nhận việc"
+        : submittedCount === 0
+          ? "đang chờ số đếm của người đếm thứ hai"
+          : "đã đủ hai số đếm, sẵn sàng duyệt";
+    notifications.push({
+      id: `scrap:${scrap.id}:${readyToApprove ? "ready" : "pending"}`,
+      type: "SCRAP_PENDING",
+      title: readyToApprove ? "Phiếu hủy sẵn sàng duyệt" : "Phiếu hủy chờ duyệt",
+      message: `${scrap.scrapCode}${lotText}: ${state}.`,
+      href: `/inventory/scrap/${scrap.id}`, occurredAt: (lastSubmittedAt ?? scrap.createdAt ?? new Date(0)).toISOString(),
+    });
+  }
   for (const task of tasks) {
     const occurredAt = task.rejectedAt ?? task.audit.countStartAt;
-    // Thiếu mốc thời gian nghĩa là dữ liệu kiểm kê hỏng: báo lỗi ngay thay vì âm thầm
-    // xếp thông báo xuống cuối danh sách bằng mốc 1970.
-    if (!occurredAt) throw new Error(`In-progress stock audit task ${task.id} has no count start time.`);
+    // A row without a timestamp is broken data. Skip it instead of failing the whole inbox: one
+    // bad row must not hide every other notice of the member.
+    if (!occurredAt) {
+      console.warn(`In-progress stock audit task ${task.id} has no count start time; skipping its notice.`);
+      continue;
+    }
+    // Mỗi dòng có thể có hai người đếm: mỗi người chỉ thấy vai trò của mình và tên người kia,
+    // không bao giờ thấy số đếm của người kia.
+    const viewerIsFirst = task.assignedToUserId === userId;
+    const viewerRole = viewerIsFirst ? "Người đếm 1" : "Người đếm 2";
+    const otherName = viewerIsFirst ? task.secondCounterUser?.fullName : task.assignedToUser?.fullName;
+    const otherRole = viewerIsFirst ? "người đếm 2" : "người đếm 1";
+    const lot = `lô ${task.lotNumber ?? "chưa xác định"}`;
     notifications.push({
-      id: `audit:${task.id}:${task.rejectedAt?.toISOString() ?? "assigned"}`, type: "AUDIT_ASSIGNED",
+      // The pair of counters is part of the identity: the row has no assignment timestamp, so a
+      // different pair is the only reassignment that can be told apart from the old notice.
+      id: `audit:${task.id}:${task.rejectedAt?.toISOString() ?? `assigned:${task.assignedToUserId}:${task.secondCounterUserId ?? "none"}`}`, type: "AUDIT_ASSIGNED",
       title: task.rejectedAt ? "Mục kiểm kê cần đếm lại" : "Bạn có mục kiểm kê được giao",
-      message: `Sản phẩm ${task.variant.sku} đang chờ bạn kiểm đếm.`,
-      href: `/inventory/audit/${task.auditId}/items/${task.id}`,
+      message: `Sản phẩm ${task.variant.sku}, ${lot} đang chờ bạn kiểm đếm với vai trò ${viewerRole}${otherName ? `, cùng ${otherRole} ${otherName}` : ""}.`,
+      href: `/inventory/audit/${task.auditId}`,
       occurredAt: occurredAt.toISOString(),
     });
   }
   for (const task of scrapTasks) notifications.push({
     id: `scrap-task:${task.id}`, type: "SCRAP_ASSIGNED", title: "Bạn có lô hàng cần lập phiếu hủy",
     message: `${task.variant.template?.name ?? task.variant.sku} (${task.variant.sku}), lô ${task.lot.lotNumber} đang chờ bạn lập phiếu hủy.`,
-    href: "/inventory/lots",
+    href: `/inventory/lots?focus=${task.id}`,
     occurredAt: (task.scrapAssignedAt ?? new Date(0)).toISOString(),
   });
-  for (const order of secondCounterOrders) notifications.push({
-    id: `scrap-second-counter:${order.id}`, type: "SCRAP_ASSIGNED",
-    title: "Bạn được giao kiểm kê thứ hai",
-    message: `${order.scrapCode}: bạn được giao việc kiểm kê thứ hai, đang chờ bạn nhận việc hoặc từ chối.`,
-    href: `/inventory/scrap/${order.id}`,
-    occurredAt: (order.createdAt ?? new Date(0)).toISOString(),
-  });
+  for (const order of secondCounterOrders) {
+    const lot = order.lotItem?.lot.lotNumber;
+    const needsAccept = order.secondCounterStatus !== "ACCEPTED";
+    // The second counter's own count is the newest thing that happened on the order.
+    const ownCount = order.counts.find(count => count.counterUserId === userId && count.submittedAt);
+    notifications.push({
+      id: `scrap-second-counter:${order.id}:${needsAccept ? "accept" : "count"}:${order.secondCounterUserId}`, type: "SCRAP_ASSIGNED",
+      title: needsAccept ? "Bạn được giao kiểm kê thứ hai" : "Bạn cần đếm lần hai",
+      message: `${order.scrapCode}${lot ? `, lô ${lot}` : ""}: ${needsAccept
+        ? "bạn được giao việc kiểm kê thứ hai, đang chờ bạn nhận việc hoặc từ chối."
+        : "bạn đã nhận việc, đang chờ bạn gửi số đếm thứ hai kèm ảnh."}`,
+      href: `/inventory/scrap/${order.id}`,
+      occurredAt: (ownCount?.submittedAt ?? order.createdAt ?? new Date(0)).toISOString(),
+    });
+  }
+  for (const order of creatorProgressOrders) {
+    const submittedCount = order.counts.filter(count => count.submittedAt).length;
+    const accepted = order.secondCounterStatus === "ACCEPTED";
+    if (!accepted && submittedCount === 0) continue;
+    const lot = order.lotItem?.lot.lotNumber;
+    const lastSubmittedAt = order.counts.reduce<Date | null>(
+      (latest, count) => count.submittedAt && (!latest || count.submittedAt > latest) ? count.submittedAt : latest,
+      null,
+    );
+    notifications.push({
+      id: `scrap-progress:${order.id}:${submittedCount > 0 ? "counted" : "accepted"}:${order.secondCounterUserId}`, type: "SCRAP_PROGRESS",
+      title: submittedCount > 0 ? "Phiếu hủy đã có số đếm thứ hai" : "Người đếm thứ hai đã nhận việc",
+      message: `${order.scrapCode}${lot ? `, lô ${lot}` : ""}: ${submittedCount > 0
+        ? "người đếm thứ hai đã gửi số đếm, phiếu đang chờ chủ cửa hàng duyệt."
+        : "người đếm thứ hai đã nhận việc và đang đếm."}`,
+      href: `/inventory/scrap/${order.id}`,
+      occurredAt: (lastSubmittedAt ?? order.createdAt ?? new Date(0)).toISOString(),
+    });
+  }
   for (const order of scrapResults) {
     const at = order.approvedAt ?? order.rejectedAt ?? order.cancelledAt;
     if (!at) continue;
