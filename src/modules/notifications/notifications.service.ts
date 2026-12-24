@@ -79,7 +79,7 @@ export async function activeNotifications(scope: NotificationScope, now = new Da
       select: {
         id: true, scrapCode: true, createdAt: true, secondCounterStatus: true,
         secondCounterUserId: true,
-        lotItem: { select: { lot: { select: { lotNumber: true } } } },
+        lotItem: { select: { id: true, lot: { select: { lotNumber: true } } } },
         counts: { select: { counterUserId: true, submittedAt: true } },
       },
     }) : [],
@@ -90,7 +90,7 @@ export async function activeNotifications(scope: NotificationScope, now = new Da
       select: {
         id: true, scrapCode: true, createdAt: true, secondCounterStatus: true,
         secondCounterUserId: true,
-        lotItem: { select: { lot: { select: { lotNumber: true } } } },
+        lotItem: { select: { id: true, lot: { select: { lotNumber: true } } } },
         counts: { select: { counterUserId: true, submittedAt: true } },
       },
     }) : [],
@@ -106,7 +106,7 @@ export async function activeNotifications(scope: NotificationScope, now = new Da
           { status: "CANCELLED", cancelledAt: { gte: resultCutoff } },
         ] }],
       },
-      select: { id: true, scrapCode: true, status: true, approvedAt: true, rejectedAt: true, cancelledAt: true },
+      select: { id: true, scrapCode: true, status: true, approvedAt: true, rejectedAt: true, cancelledAt: true, lotItemId: true, lotItem: { select: { id: true } } },
     }) : [],
   ]);
   const notifications: Notification[] = [];
@@ -156,7 +156,7 @@ export async function activeNotifications(scope: NotificationScope, now = new Da
       notifications.push({
         id: `scrap-needs-reassignment:${scrap.id}`, type: "SCRAP_PENDING", title: "Phiếu hủy cần giao lại người đếm thứ hai",
         message: `${scrap.scrapCode}${lotText}: người đếm thứ hai đã từ chối (${scrap.secondCounterNote}). Cần giao lại người đếm thứ hai hoặc tự duyệt.`,
-        href: `/inventory/scrap/${scrap.id}`, occurredAt: (scrap.createdAt ?? new Date(0)).toISOString(),
+        href: scrap.lotItem?.id ? `/inventory/lots?focus=${scrap.lotItem.id}` : `/inventory/scrap/${scrap.id}`, occurredAt: (scrap.createdAt ?? new Date(0)).toISOString(),
       });
       continue;
     }
@@ -173,7 +173,7 @@ export async function activeNotifications(scope: NotificationScope, now = new Da
       type: "SCRAP_PENDING",
       title: readyToApprove ? "Phiếu hủy sẵn sàng duyệt" : "Phiếu hủy chờ duyệt",
       message: `${scrap.scrapCode}${lotText}: ${state}.`,
-      href: `/inventory/scrap/${scrap.id}`, occurredAt: (lastSubmittedAt ?? scrap.createdAt ?? new Date(0)).toISOString(),
+      href: scrap.lotItem?.id ? `/inventory/lots?focus=${scrap.lotItem.id}` : `/inventory/scrap/${scrap.id}`, occurredAt: (lastSubmittedAt ?? scrap.createdAt ?? new Date(0)).toISOString(),
     });
   }
   for (const task of tasks) {
@@ -218,7 +218,7 @@ export async function activeNotifications(scope: NotificationScope, now = new Da
       message: `${order.scrapCode}${lot ? `, lô ${lot}` : ""}: ${needsAccept
         ? "bạn được giao việc kiểm kê thứ hai, đang chờ bạn nhận việc hoặc từ chối."
         : "bạn đã nhận việc, đang chờ bạn gửi số đếm thứ hai kèm ảnh."}`,
-      href: `/inventory/scrap/${order.id}`,
+      href: order.lotItem?.id ? `/inventory/lots?focus=${order.lotItem.id}` : `/inventory/scrap/${order.id}`,
       occurredAt: (ownCount?.submittedAt ?? order.createdAt ?? new Date(0)).toISOString(),
     });
   }
@@ -237,7 +237,7 @@ export async function activeNotifications(scope: NotificationScope, now = new Da
       message: `${order.scrapCode}${lot ? `, lô ${lot}` : ""}: ${submittedCount > 0
         ? "người đếm thứ hai đã gửi số đếm, phiếu đang chờ chủ cửa hàng duyệt."
         : "người đếm thứ hai đã nhận việc và đang đếm."}`,
-      href: `/inventory/scrap/${order.id}`,
+      href: order.lotItem?.id ? `/inventory/lots?focus=${order.lotItem.id}` : `/inventory/scrap/${order.id}`,
       occurredAt: (lastSubmittedAt ?? order.createdAt ?? new Date(0)).toISOString(),
     });
   }
@@ -251,7 +251,7 @@ export async function activeNotifications(scope: NotificationScope, now = new Da
         : ["Phiếu hủy đã bị hủy", `${order.scrapCode}: phiếu hủy đã bị chủ cửa hàng hủy.`];
     notifications.push({
       id: `scrap-result:${order.id}:${order.status}`, type: "SCRAP_RESULT", title, message,
-      href: `/inventory/scrap/${order.id}`, occurredAt: at.toISOString(),
+      href: order.lotItem?.id ? `/inventory/lots?focus=${order.lotItem.id}` : `/inventory/scrap/${order.id}`, occurredAt: at.toISOString(),
     });
   }
   return notifications.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt) || a.id.localeCompare(b.id));
