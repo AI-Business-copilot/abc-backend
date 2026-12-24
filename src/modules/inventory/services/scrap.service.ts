@@ -388,7 +388,14 @@ export class ScrapService {
     // was given stays open to every employee, as before.
     assertScrapTaskHolder(actor, lotItem.scrapAssignedToUserId);
     if (lotItem.variant.isLockedForAudit) {
-      throw new HttpError(409, "This SKU is locked for a stock audit. Finish the count before scrapping its stock.");
+      throw new HttpError(409, "Không thể tạo phiếu hủy hàng vì lô này còn trong kiểm kê");
+    }
+    const inProgressAuditItem = await prisma.stockAuditItem.findFirst({
+      where: { lotItemId, itemStatus: "IN_PROGRESS" },
+      select: { id: true },
+    });
+    if (inProgressAuditItem) {
+      throw new HttpError(409, "Không thể tạo phiếu hủy hàng vì lô này còn trong kiểm kê");
     }
     if (lotItem.status === "SCRAPPED") {
       throw new HttpError(409, "Lô hàng này đã được hủy.");

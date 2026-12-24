@@ -36,13 +36,23 @@ export class ScrapTaskService {
 
     const lotItem = await prisma.productLotItem.findFirst({
       where: { id: lotItemId, businessId },
-      select: { id: true, variantId: true, status: true },
+      select: { id: true, variantId: true, status: true, variant: { select: { isLockedForAudit: true } } },
     });
     if (!lotItem) {
       throw new HttpError(404, "Lot item not found");
     }
     if (lotItem.status === "SCRAPPED") {
       throw new HttpError(409, "Lô hàng này đã được hủy.");
+    }
+    if (lotItem.variant?.isLockedForAudit) {
+      throw new HttpError(409, "Không thể tạo phiếu hủy hàng vì lô này còn trong kiểm kê");
+    }
+    const inProgressAuditItem = await prisma.stockAuditItem.findFirst({
+      where: { lotItemId, itemStatus: "IN_PROGRESS" },
+      select: { id: true },
+    });
+    if (inProgressAuditItem) {
+      throw new HttpError(409, "Không thể tạo phiếu hủy hàng vì lô này còn trong kiểm kê");
     }
     // The lot must still hold goods: a lot with nothing left has nothing to scrap.
     const balance = await prisma.inventoryBalance.findFirst({
