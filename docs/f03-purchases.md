@@ -672,3 +672,42 @@ Phạm vi cửa hàng được kiểm soát tại src/shared/auth/business-scope
 # Quy đổi đơn vị mua
 
 Đặt mua / nhận hàng / sửa phiếu lưu quy cách trên từng dòng. Quy cách mặc định có thể lấy từ danh mục NCC; lô sản xuất vẫn khai báo độc lập khi nhận. Xem [đặc tả quy đổi và triển khai migration](purchase-units.md). Tổng tiền dòng có quy cách lấy lượng mua × giá mỗi đơn vị mua để giữ đúng tiền hàng khi chia giá bị lẻ.
+
+
+## Đặt lại đơn mua (24/12/2026)
+
+GET `/purchases/orders/reorder-candidates` nhận period=`week|month|quarter|half_year|year` (mặc định month), search, supplierId, page, pageSize. Tuần gồm hôm nay và 6 ngày trước; các mốc khác lùi theo tháng lịch, chặn cuối tháng, dùng ngày Asia/Ho_Chi_Minh. Trả items (id, poCode, orderDate, status, supplier, itemCount, orderedQty, remainingQty, orderedAmount), pagination, period, from, to. Chỉ ORDERED/PARTIALLY_RECEIVED/COMPLETED/CLOSED_SHORT của NCC hoạt động; sắp ngày đặt/thời điểm tạo/id giảm dần. remainingQty chỉ tính đơn còn mở nhận hàng.
+
+GET `/purchases/orders/:id/reorder-preview` đọc nhất quán trong transaction. Trả source (số SKU, số lượng đặt, lượng còn chờ), supplier, items, excluded (variantId/sku/reason), warnings, openOrderCount/openOrders, existingDraftCount/existingDrafts, reviewFingerprint. Danh sách đơn chờ giao cùng NCC và nháp cùng nguồn lấy tối đa 20 gần nhất, có tổng số. Nháp tìm qua sourceOrderId trong sự kiện CREATED, giới hạn cửa hàng/NCC và trạng thái DRAFT.
+
+Mỗi item có onHand, incomingQty (lượng chưa nhận từ đơn đã duyệt còn mở của mọi NCC), priceUpdatedAt, catalogQuote, packagingChanged, requiresPriceReview, số lượng/quy cách cũ, điều kiện tối thiểu/bội số và defaultPurchase. Tồn chỉ tham khảo, không tự đổi số lượng. Chỉ dùng trực tiếp giá chào khi cùng quy cách; khác quy cách hoặc kiện trộn thì giá điền sẵn null, cần nhập/chọn và xác nhận lại. Không suy ra giá bán thùng khác từ tỷ lệ sản phẩm. Nhãn giá là giá chào đang lưu, không khẳng định giá NCC đang có hiệu lực. SKU không còn hợp lệ bị loại và phải được xác nhận rõ. Nếu mọi SKU bị loại thì không tạo đơn đặt lại mới.
+
+POST `/purchases/orders` khi có sourceOrderId bắt buộc kèm reorderReview gồm reviewFingerprint, acknowledgeExcluded, acknowledgeOpenOrders, allowAdditionalDraft, reviewedPrices, reviewedVariantIds. Chỉ tạo DRAFT. Trong transaction Serializable có retry, khóa dòng NCC rồi dựng lại dữ liệu đối chiếu bằng cùng hàm dùng cho preview. Không cùng NCC/nguồn hợp lệ bị từ chối; phiên bản giá, danh mục, hàng chờ nhập hoặc nháp thay đổi trả 409 để cập nhật. Tồn hiện tại không nằm trong fingerprint, tránh làm mất hiệu lực do bán hàng thông thường.
+
+Backend yêu cầu xác nhận SKU bị bỏ nếu có; xác nhận mua thêm khi NCC còn đơn chờ giao; chủ động tạo thêm nếu đã có nháp từ cùng nguồn; xác nhận đã đối chiếu giá với NCC; xác nhận từng SKU requiresPriceReview còn trong payload. Các xác nhận là khai báo của người dùng, không tự xác minh báo giá. Lưu sourceOrderId/sourcePoCode và JSON reorderReview trong sự kiện CREATED để tra cứu. Kiểm tra lượng tối thiểu/bội số, SKU và danh mục còn hiệu lực, ngày giao và giới hạn tiền vẫn áp dụng. Duyệt, nhận hàng, khoản chi, tồn kho và công nợ dùng luồng hiện hữu, không sao chép từ chứng từ cũ.
+
+Hai API đọc cần inventory.read + finance.read + inventory.receive. Không cần migration mới. Các trường đặt lại chỉ thuộc payload tạo đơn, không thêm vào PATCH sửa nháp. Theo hướng dẫn người dùng, chưa chạy test/build/server hoặc kiểm tra UI.
+
+
+## Giới hạn số lần trả khi cấu hình/duyệt mới (24/12/2026)
+
+`INSTALLMENTS` chỉ nhận `maxPayments` là số nguyên **1–12** khi tạo/sửa cấu hình NCC hoặc duyệt đơn mới, bao gồm dùng mặc định từ NCC. `FULL_ON_RECEIPT` giữ mã tương thích, mang nghĩa không giới hạn số lần trả và yêu cầu `maxPayments = null`. Không suy số lần trả từ số đơn, lượng hàng hoặc số đợt giao.
+
+Áp dụng riêng từng phiếu nhận: một đơn có hai phiếu nhận và maxPayments=3 thì mỗi phiếu được trả tối đa ba lần. Khoản trả ngay khi nhận tính là lần đầu; lần cuối phải tất toán. maxPayments=1 cho trả ngay đủ hoặc chưa trả để tất toán một lần sau đó. Điều kiện khoản trả tối thiểu hiện hữu vẫn áp dụng.
+
+API cấu hình và duyệt dùng `parsePaymentPolicy` giới hạn 12. Nhận hàng/thanh toán trên đơn đã duyệt kiểm tra chính sách snapshot với giới hạn tương thích cũ 1000, giữ nguyên thỏa thuận đã lưu; không sửa dữ liệu cũ, không chặn thanh toán vì mới giảm trần cấu hình. Mặc định NCC cũ vượt 12 không được tự kế thừa khi duyệt mới, cần người dùng chọn lại. Swagger tách giới hạn request mới khỏi response hồ sơ cũ. Không cần migration. Theo hướng dẫn người dùng, chưa chạy test/build/server hoặc kiểm tra UI.
+
+
+## Giới hạn đợt nhận hàng độc lập với lần trả tiền (24/12/2026)
+
+Trước thay đổi này chỉ có maxPayments, chưa có giới hạn đợt nhận hàng. Duyệt đơn nhận maxReceipts tùy chọn: null là không giới hạn, số nguyên 1–12 là tổng đợt nhận cho cả đơn. Không quy đổi hoặc suy từ số lần trả tiền. Các phê duyệt cũ không có trường này giữ không giới hạn.
+
+Kế hoạch nhận được ghi dưới maxReceipts (string hoặc null) trong sự kiện CONFIRMED, điều chỉnh trong RECEIVING_LIMIT_EXTENDED. Đây là dữ liệu do server ghi vào lifecycleHistory hiện hữu; helper receiptLimitOf đọc sự kiện thiết lập gần nhất. Các sự kiện cũ không có trường này được bỏ qua, không thay dữ liệu cũ và không cần migration/Prisma generate. API đọc đơn và summary trả maxReceipts đã suy ra và receiving gồm maxReceipts, receiptCount, remainingReceipts, remainingQty, limitReached; summary không trả toàn bộ lịch sử.
+
+Mỗi phiếu RECEIVED lưu thành công tiêu thụ một đợt. Một phiếu nhiều SKU/lô vẫn chỉ một đợt; phiếu hủy, preview và lưu thất bại không tính. Preview kiểm tra lượt còn lại; receiveOrder kiểm tra lại trong transaction Serializable dùng chung với kho, giá vốn, nợ và khoản chi. Yêu cầu vượt số đợt trả 409 trước khi ghi dữ liệu. Phê duyệt nhận thêm được khóa theo NCC và đối chiếu giới hạn/số đợt đã nhận để tránh ghi đè quyết định khác. Fingerprint đơn chứa kế hoạch nhận; đổi kế hoạch làm hết hiệu lực token kiểm đếm cũ.
+
+Đợt cuối được phép nhận thiếu: trạng thái vẫn PARTIALLY_RECEIVED và limitReached=true, không tự đóng/hủy/nhận đủ. Ví dụ đặt 100, giới hạn 2 đợt, nhận 40+30 thì còn 30 và chặn đợt 3. Chủ cửa hàng tăng tổng giới hạn lên 3 hoặc chuyển không giới hạn (có lý do), hoặc dùng close hiện hữu để đóng phần giao thiếu. Nhận đủ ngay đợt 1 thì COMPLETED, không buộc đủ hai đợt. Không ảnh hưởng thỏa thuận trả tiền và công nợ theo hàng thực nhận.
+
+POST `/purchases/orders/:id/receiving-limit`: inventory.read + finance.read + inventory.receive và membership OWNER ACTIVE cùng doanh nghiệp. Payload maxReceipts, expectedMaxReceipts, expectedReceiptCount, reason (1–1000 ký tự). Chỉ đơn ORDERED/PARTIALLY_RECEIVED còn thiếu và đang có giới hạn; giới hạn mới phải lớn hơn cũ và số đợt đã nhận (tối đa 12) hoặc null. Bỏ/sai expected, dữ liệu đổi, đơn đã đóng/nhận đủ hoặc không giới hạn bị từ chối. Lưu lịch sử người/giờ, giới hạn cũ/mới, số đợt hiện có và lý do; không thay kho, nợ, khoản chi hoặc paymentPolicy. Nhân viên không tự tăng/giảm kế hoạch; không cho giảm giới hạn sau duyệt.
+
+Cả FE thường và FE Odoo có chọn kế hoạch tại duyệt, bảng tiến độ/hết đợt, chặn nút nhận khi hết đợt và popup chủ cửa hàng cho thêm đợt/đóng thiếu. Theo chỉ dẫn người dùng, chưa chạy test, build, máy chủ hoặc kiểm tra UI.

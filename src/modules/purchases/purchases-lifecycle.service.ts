@@ -5,6 +5,7 @@ import { HttpError } from "../../shared/http/http-error";
 import { object, orderInput, money, purchaseToday, samePurchaseUnits, requiredText, date } from "./purchases.input";
 import { orderEvent, optionalText } from "./purchase-evidence";
 import { orderFingerprint } from "./purchases-fingerprint";
+import { parseReceiptLimit, receiptLimitOf } from "./purchase-receiving-policy";
 import { parsePaymentPolicy, paymentPolicyText } from "./purchase-payment-policy";
 import { uuid } from "./purchases.query";
 import { actor, atomic, supplierInBusiness, ownerActor, requirePurchaseOwner } from "./purchases-transaction";
@@ -66,6 +67,7 @@ export class PurchasesLifecycleService {
       const policy = body.paymentPolicy === undefined && body.maxPayments === undefined
         ? parsePaymentPolicy(supplier.paymentPolicy, supplier.maxPayments, true)
         : parsePaymentPolicy(body.paymentPolicy, body.maxPayments, true);
+      const maxReceipts = body.maxReceipts === undefined ? receiptLimitOf(order.lifecycleHistory) : parseReceiptLimit(body.maxReceipts);
       const paymentTerms = paymentPolicyText(policy);
       const today = new Date(`${purchaseToday()}T00:00:00.000Z`);
       const orderDate = order.orderDate < today ? today : order.orderDate;
@@ -79,7 +81,7 @@ export class PurchasesLifecycleService {
       return tx.purchaseOrder.update({
         where: { id },
         data: { status: "ORDERED", orderDate, expectedDeliveryDate: expected, paymentTerms, paymentDueDate: dueDate, ...policy,
-          lifecycleHistory: await orderEvent(tx, order.lifecycleHistory, userId, "CONFIRMED", { supplierReference, paymentTerms, paymentPolicy: policy.paymentPolicy, maxPayments: policy.maxPayments == null ? null : String(policy.maxPayments), paymentDueDate: dueDate?.toISOString().slice(0, 10) ?? null }) },
+          lifecycleHistory: await orderEvent(tx, order.lifecycleHistory, userId, "CONFIRMED", { supplierReference, paymentTerms, paymentPolicy: policy.paymentPolicy, maxPayments: policy.maxPayments == null ? null : String(policy.maxPayments), maxReceipts: maxReceipts == null ? null : String(maxReceipts), paymentDueDate: dueDate?.toISOString().slice(0, 10) ?? null }) },
         include: { purchaseOrderItems: true },
       });
     });
