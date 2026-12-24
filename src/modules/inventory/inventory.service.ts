@@ -902,7 +902,20 @@ class InventoryService {
     const from = parseDate(params.from);
     const to = parseDate(params.to);
 
-    const filters: Prisma.Sql[] = [Prisma.sql`l.business_id = ${businessId}::uuid`];
+    const filters: Prisma.Sql[] = [
+      Prisma.sql`l.business_id = ${businessId}::uuid`,
+      // Older approvals wrote a second SCRAP_PHYSICALLY_DISPOSED row about 100ms after
+      // SCRAP_DISPOSAL for the same order. Hide only that paired duplicate; a genuine
+      // physical-disposal confirmation recorded later (minutes apart) stays visible.
+      Prisma.sql`not (l.transaction_type = 'SCRAP_PHYSICALLY_DISPOSED'
+        and exists (
+          select 1 from inventory_ledger d
+          where d.reference_doc_id = l.reference_doc_id
+            and d.reference_doc_type = 'SCRAP_ORDER'
+            and d.transaction_type = 'SCRAP_DISPOSAL'
+            and abs(extract(epoch from (l.created_at - d.created_at))) < 5
+        ))`,
+    ];
     if (STOCK_TYPES.has(type)) {
       filters.push(Prisma.sql`l.transaction_type = ${type}::stock_transaction_type`);
     }

@@ -16,6 +16,7 @@ const ALL_LOT_STATUSES: LotStatusName[] = ["HEALTHY", "WARNING", "UNUSABLE", "QU
 export interface LotItemVariant {
   id: string;
   sku: string;
+  isLockedForAudit?: boolean;
   template: { id: string; name: string; imageUrl: string | null };
 }
 
@@ -68,6 +69,10 @@ export interface LotItemWithStatus {
   /** Of the quarantined units, how many were pulled off because they are defective (they do not go back to the supplier). */
   quarantineDefectiveQty: number | null;
   quarantinedAt: Date | null;
+  /** True while an F07 audit holds this lot's SKU, so F08 cannot scrap or assign it. */
+  isLockedForAudit?: boolean;
+  /** The in-progress F07 audit locking this lot, if any. */
+  auditLock?: { auditCode: string; auditName: null } | null;
   variant: LotItemVariant;
   /** The shelf and position the lot sits on, or null when it has no location yet. */
   shelfCell: LotItemShelfCell | null;
@@ -276,6 +281,10 @@ export class LotService {
       quarantineDefectiveQty: item.quarantineDefectiveQty,
       quarantinedAt: item.quarantinedAt,
       variant: item.variant,
+      isLockedForAudit: item.variant?.isLockedForAudit ?? false,
+      auditLock: (item as any).stockAuditItems?.[0]
+        ? { auditCode: (item as any).stockAuditItems[0].audit.auditCode, auditName: null }
+        : null,
       shelfCell: item.shelfCell,
       onHand: item.inventoryBalances.reduce((sum, balance) => sum + balance.quantityOnHand, 0),
       damaged: item.inventoryBalances.reduce((sum, balance) => sum + balance.damagedQuantity, 0),
@@ -340,7 +349,7 @@ export class LotService {
       quarantinedAt: true,
       lot: { select: { id: true, lotNumber: true } },
       variant: {
-        select: { id: true, sku: true, template: { select: { id: true, name: true, imageUrl: true } } },
+        select: { id: true, sku: true, isLockedForAudit: true, template: { select: { id: true, name: true, imageUrl: true } } },
       },
       // The shelf and position the lot sits on, so the staff see where the goods are.
       shelfCell: {
@@ -364,6 +373,12 @@ export class LotService {
       scrapAssignedToUserId: true,
       scrapAssignedAt: true,
       scrapAssignedToUser: { select: { id: true, fullName: true } },
+      // The in-progress F07 audit that locks this lot, if any, so F08 can show which audit blocks it.
+      stockAuditItems: {
+        where: { itemStatus: "IN_PROGRESS" },
+        select: { id: true, audit: { select: { auditCode: true } } },
+        take: 1,
+      },
     } satisfies Prisma.ProductLotItemSelect;
   }
 
