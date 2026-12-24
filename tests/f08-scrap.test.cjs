@@ -487,6 +487,7 @@ test("an order raised before the label scan is approved as it is", async () => {
   await service.approveScrapOrder(BUSINESS, ownerActor, ORDER, { reviewedImageIds: [IMAGE_1] });
 
   assert.equal(call("orderUpdate")[1].data.status, "COMPLETED");
+  assert.ok(call("orderUpdate")[1].data.disposalDate instanceof Date, "approval also records physical disposal");
 });
 
 test("scrap approval needs an owner, the reviewed photos and a quarantined lot", async () => {  await rejects(() => service.approveScrapOrder(BUSINESS, staffActor, ORDER, { reviewedImageIds: [] }), 403);
@@ -609,6 +610,12 @@ test("rejection records a known reason code and only accepts a pending order", a
   await rejects(() => service.rejectScrapOrder(BUSINESS, ownerActor, ORDER, { reasonCode: "OTHER" }), 409);
 
   state.locked = { id: ORDER, status: "PENDING", created_by: STAFF };
+  await rejects(() => service.rejectScrapOrder(BUSINESS, ownerActor, ORDER, { reasonCode: "OTHER" }), 409);
+  state.locked = { ...state.locked, second_counter_user_id: SECOND, second_counter_status: "ACCEPTED" };
+  state.counts = [];
+  await rejects(() => service.rejectScrapOrder(BUSINESS, ownerActor, ORDER, { reasonCode: "OTHER" }), 409);
+  assert.equal(calls.some(([key]) => key === "orderUpdate"), false, "no decision before the second count");
+  state.counts = secondCount();
   await service.rejectScrapOrder(BUSINESS, ownerActor, ORDER, {
     reasonCode: REJECTION_REASON_CODES[1],
     note: "  Ảnh mờ  ",

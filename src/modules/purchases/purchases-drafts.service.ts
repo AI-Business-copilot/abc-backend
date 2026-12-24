@@ -8,6 +8,7 @@ import { assertUsableLot, purchasesWriteService } from "./purchases-write.servic
 import { orderFingerprint } from "./purchases-fingerprint";
 import { lineTerms, returnTermsJson, supplierPolicies } from "./return-terms";
 import { actor, isPurchaseOwner } from "./purchases-transaction";
+import { assertCanReceive } from "./purchase-receiving-policy";
 import { assertReceiptPayment } from "./purchase-payment-policy";
 import { cleanFailedReceiptPhotos, saveReceiptPhotos } from "./receipt-photos";
 import { parsePhotoManifest } from "./receipt-photo-manifest";
@@ -63,6 +64,7 @@ export class PurchasesDraftsService {
     const body = object(value);
     const input = receiptInput(body);
     const order = await loadOrder(businessId, id);
+    await assertCanReceive(prisma, businessId, order);
     assertReceiptPayment(order, input.totalAmount, input.paidAmount);
     const userId = await actor(prisma, authUserId);
     const owner = await isPurchaseOwner(prisma, businessId, userId);

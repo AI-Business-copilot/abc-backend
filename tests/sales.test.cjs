@@ -286,7 +286,7 @@ test('a fully discounted order is completed without recording false cash income'
 });
 test('FEFO skips expired and damaged stock, splits lots, and reallocates at payment', async () => {
   state.variant.template.hasLotTracking = true;
-  const lot = (id, expires, qty, damaged = 0) => ({ id, lotItemId: id, lotItem: { expirationDate: new Date(expires) }, quantityOnHand: qty, damagedQuantity: damaged });
+  const lot = (id, expires, qty, damaged = 0) => ({ id, lotItemId: id, lotItem: { id, variantId: vid, status: 'HEALTHY', expirationDate: new Date(expires), scrapOrders: [] }, quantityOnHand: qty, damagedQuantity: damaged });
   // quantityOnHand is the sellable bucket; the broken units sit apart in damagedQuantity.
   state.balances = [lot('late', '2099-12-01', 5), lot('expired', '2000-01-01', 99), lot('early', '2099-01-01', 2, 1)];
   await draft();
@@ -301,7 +301,7 @@ test('FEFO skips expired and damaged stock, splits lots, and reallocates at paym
 });
 const lotStock = () => {
   state.variant.template.hasLotTracking = true;
-  const lot = (id, expires, qty, damaged = 0) => ({ id, lotItemId: id, lotItem: { expirationDate: new Date(expires) }, quantityOnHand: qty, damagedQuantity: damaged });
+  const lot = (id, expires, qty, damaged = 0) => ({ id, lotItemId: id, lotItem: { id, variantId: vid, status: 'HEALTHY', expirationDate: new Date(expires), scrapOrders: [] }, quantityOnHand: qty, damagedQuantity: damaged });
   // 3 units at 50: 2 sellable ones come from the lot that expires first (its broken unit sits apart), then 1 from the later lot.
   state.balances = [lot('late', '2099-12-01', 5), lot('early', '2099-01-01', 2, 1)];
 };
@@ -473,7 +473,7 @@ test('get scopes order before loading its ledger; foreign order is hidden', asyn
 test('FEFO skips a lot that reached its near-expiry handling mark, and says so when nothing else is left', async () => {
   const day = n => new Date(Date.parse(new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10)) + n * 86400000);
   state.variant.template.hasLotTracking = true;
-  const lot = (id, days) => ({ id, lotItemId: id, lotItem: { id, variantId: vid, status: 'WARNING', quarantineQty: null, expirationDate: day(days), lot: { lotNumber: `L-${id}` } }, quantityOnHand: 3, damagedQuantity: 0 });
+  const lot = (id, days) => ({ id, lotItemId: id, lotItem: { id, variantId: vid, status: 'WARNING', quarantineQty: null, expirationDate: day(days), lot: { lotNumber: `L-${id}` }, scrapOrders: [] }, quantityOnHand: 3, damagedQuantity: 0 });
   state.balances = [lot('mark', 20), lot('fresh', 100)];
   await draft(); await pay();
   assert.deepEqual(state.balances.map(b => b.quantityOnHand), [3, 0], 'the lot 20 days from expiry is past the 30-day mark');

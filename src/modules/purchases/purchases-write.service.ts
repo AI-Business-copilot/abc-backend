@@ -2,6 +2,8 @@ import { lockCostVariants, postInventoryCost } from "../inventory/inventory-cost
 import { previewReceiptSellingPrices, assertSellingPricePreview, receiptPriceChoices, recordSellingPrice } from "../products/selling-price.service";
 import { supplierInput } from "./suppliers.input";
 import { validateSupplierOrder } from "./supplier-order";
+import { assertCanReceive } from "./purchase-receiving-policy";
+import { validateReorderReview } from "./purchases-reorder-review";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import { HttpError } from "../../shared/http/http-error";
@@ -78,6 +80,18 @@ export class PurchasesWriteService {
 
   async createOrderInTransaction(tx: Prisma.TransactionClient, businessId: string, authUserId: string, value: unknown, status: "ORDERED" | "DRAFT" = "DRAFT") {
     const input = orderInput(value);
+    const body = object(value);
+    const sourceOrderId = body.sourceOrderId;
+    let source: { id: string; poCode: string } | null = null;
+    let reorderAudit: string | undefined;
+    if (sourceOrderId !== undefined) {
+      if (status !== "DRAFT") throw new HttpError(400, "Đơn đặt lại phải được lưu nháp để duyệt mới.");
+      // Serialize creation from the same supplier, then re-read existing drafts before accepting another one.
+      await lockSupplier(tx, businessId, input.supplierId);
+      const review = await validateReorderReview(tx, businessId, uuid(sourceOrderId, "sourceOrderId"), input, body.reorderReview);
+      source = review.preview.source;
+      reorderAudit = review.audit;
+    } else if (body.reorderReview !== undefined) throw new HttpError(400, "Thông tin đối chiếu đặt lại cần kèm đơn gốc.");
     if (input.orderDate.toISOString().slice(0, 10) < purchaseToday()) {
       throw new HttpError(400, "Ngày đặt không được trước hôm nay.");
     }
@@ -86,8 +100,11 @@ export class PurchasesWriteService {
     const variants = await tx.productVariant.findMany({ where: { businessId, id: { in: input.items.map((item) => item.variantId) }, isActive: true } });
     if (variants.length !== input.items.length) throw new HttpError(404, "An active SKU was not found in this business.");
     const { items, ...data } = input;
+    const eventDetail: Record<string, string | null> = { status };
+    if (source) { eventDetail.sourceOrderId = source.id; eventDetail.sourcePoCode = source.poCode; }
+    if (reorderAudit) eventDetail.reorderReview = reorderAudit;
     return tx.purchaseOrder.create({
-      data: { ...data, businessId, createdBy, status, lifecycleHistory: await orderEvent(tx, [], createdBy, "CREATED", { status }), purchaseOrderItems: { create: items } },
+      data: { ...data, businessId, createdBy, status, lifecycleHistory: await orderEvent(tx, [], createdBy, "CREATED", eventDetail), purchaseOrderItems: { create: items } },
       include: { purchaseOrderItems: true },
     });
   }
@@ -111,6 +128,7 @@ export class PurchasesWriteService {
         if (actual !== expectedOrderFingerprint) throw new HttpError(409, "Purchase order changed since counting. Preview again.");
       }
       if (!["ORDERED", "PARTIALLY_RECEIVED"].includes(order.status)) throw new HttpError(409, "Purchase order is no longer open for receiving.");
+      await assertCanReceive(tx, businessId, order);
       assertReceiptPayment(order, input.totalAmount, input.paidAmount);
       if (order.orderDate && purchaseDateOf(input.receivedAt) < order.orderDate.toISOString().slice(0, 10)) throw new HttpError(400, "Thời điểm nhận hàng không được trước ngày đặt.");
       await supplierInBusiness(tx, businessId, order.supplierId);

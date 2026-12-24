@@ -213,43 +213,38 @@ test("the disposal methods of Thông tư 173/2013 are accepted, and only a pendi
   );
 });
 
-test("the owner confirms the physical disposal and the ledger records it", async () => {
-  state.locked = { id: ORDER, status: "COMPLETED", created_by: STAFF };
-  state.order.status = "COMPLETED";
-  state.order.approvedByUser = { id: OWNER, fullName: "Lê Thị C", email: "c@example.com" };
-  state.ledgerFindFirst = { id: "ledger-1", balanceAfter: 5 };
-
-  await rejects(() => service.confirmPhysicalDisposal(BUSINESS, staffActor, ORDER, {}), 403);
-
-  const result = await service.confirmPhysicalDisposal(BUSINESS, ownerActor, ORDER, {
+test("a member records the actual disposal day on a pending dossier without writing stock twice", async () => {
+  await rejects(() => service.recordDisposalDossier(BUSINESS, {}, ORDER, {
+    disposalDate: "2026-11-22T10:30:00Z",
+  }), 403);
+  await service.recordDisposalDossier(BUSINESS, staffActor, ORDER, {
     disposalDate: "2026-11-22T10:30:00Z",
   });
 
   assert.equal(call("orderUpdate")[1].data.disposalDate.toISOString(), "2026-11-22T10:30:00.000Z");
 
-  const ledger = call("ledgerCreate")[1].data;
-  assert.equal(ledger.transactionType, "SCRAP_PHYSICALLY_DISPOSED");
-  assert.equal(ledger.quantityChanged, 0, "the stock was already written off at approval");
-  assert.equal(ledger.referenceDocType, "SCRAP_ORDER");
-  assert.equal(ledger.referenceDocId, ORDER);
-  assert.equal(ledger.balanceAfter, 5);
-  assert.equal(result.disposalLedgerId, "ledger-1");
+  assert.equal(call("ledgerCreate"), undefined, "only approval writes the stock ledger");
+  assert.equal(call("balanceFindFirst"), undefined);
 });
 
-test("a disposal cannot be confirmed twice, nor on an order that was never approved", async () => {
-  state.order.disposalDate = new Date("2026-11-22T10:30:00Z");
-  await rejects(() => service.confirmPhysicalDisposal(BUSINESS, ownerActor, ORDER, {}), 409);
-
-  state.order.disposalDate = null;
-  state.locked = { id: ORDER, status: "PENDING", created_by: STAFF };
-  await rejects(() => service.confirmPhysicalDisposal(BUSINESS, ownerActor, ORDER, {}), 409);
-
-  // A date in the future cannot be claimed as a disposal that already happened.
-  state.locked = { id: ORDER, status: "COMPLETED", created_by: STAFF };
+test("invalid disposal dates and changes to a settled dossier are refused before writing", async () => {
   await rejects(
-    () => service.confirmPhysicalDisposal(BUSINESS, ownerActor, ORDER, { disposalDate: "2099-01-01T00:00:00Z" }),
+    () => service.recordDisposalDossier(BUSINESS, ownerActor, ORDER, { disposalDate: "2099-01-01T00:00:00Z" }),
     400,
   );
+  await rejects(
+    () => service.recordDisposalDossier(BUSINESS, ownerActor, ORDER, { disposalDate: "not-a-date" }),
+    400,
+  );
+  for (const status of ["COMPLETED", "REJECTED", "CANCELLED"]) {
+    state.locked = { id: ORDER, status, created_by: STAFF };
+    await rejects(
+      () => service.recordDisposalDossier(BUSINESS, ownerActor, ORDER, { disposalDate: "2026-11-22T10:30:00Z" }),
+      409,
+    );
+  }
+  assert.equal(call("orderUpdate"), undefined);
+  assert.equal(call("ledgerCreate"), undefined);
 });
 
 test("the dossier report carries the six steps and the bảng kê", async () => {

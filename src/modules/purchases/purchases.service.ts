@@ -6,6 +6,7 @@ import { HttpError } from "../../shared/http/http-error";
 import { filters, pagination, text, uuid, type PurchaseQuery } from "./purchases.query";
 import { receiptDocumentInclude, legacyReceiptDocumentInclude } from "./receipt-document";
 import { purchasePolicySchemaReady, purchasePolicySchemaState } from "./purchase-policy-schema";
+import { receivingProgress } from "./purchase-receiving-policy";
 import { purchaseAmount } from "./purchases.input";
 import { listPolicies } from "./return-policy";
 import { orderFingerprint } from "./purchases-fingerprint";
@@ -35,7 +36,7 @@ const legacyOrderInclude = {
 } satisfies Prisma.PurchaseOrderInclude;
 
 const orderSummarySelect = {
-  id: true, poCode: true, supplierId: true, status: true, orderDate: true, expectedDeliveryDate: true,
+  id: true, poCode: true, supplierId: true, status: true, orderDate: true, expectedDeliveryDate: true, lifecycleHistory: true,
   supplier: { select: { id: true, name: true } },
   purchaseOrderItems: { select: {
     orderedQty: true, receivedQty: true, unitPrice: true,
@@ -66,6 +67,7 @@ function orderTotals(row: OrderTotalsSource, balances: Map<string, ReturnType<ty
 function orderResult(row: Prisma.PurchaseOrderGetPayload<{ include: typeof orderInclude }>, ready: boolean, balances: Map<string, ReturnType<typeof receiptBalance>>) {
   return {
     ...row,
+    ...receivingProgress(row),
     ...purchasePolicySchemaState(ready),
     ...(!ready ? { paymentPolicy: null, maxPayments: null } : {}),
     supplier: { ...row.supplier, ...(!ready ? { paymentPolicy: null, maxPayments: null } : {}) },
@@ -105,8 +107,8 @@ export class PurchasesService {
         return { rows, total: await tx.purchaseOrder.count({ where }), balances: await receiptBalances(tx, businessId, rows.flatMap(r => r.purchaseReceipts), ledgerReady) };
       }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
       return {
-        items: rows.map(({ purchaseOrderItems, purchaseReceipts, ...row }) => ({
-          ...row, totals: orderTotals({ purchaseOrderItems, purchaseReceipts }, balances),
+        items: rows.map(({ purchaseOrderItems, purchaseReceipts, lifecycleHistory, ...row }) => ({
+          ...row, ...receivingProgress({ ...row, lifecycleHistory, purchaseOrderItems, purchaseReceipts }), totals: orderTotals({ purchaseOrderItems, purchaseReceipts }, balances),
         })),
         pagination: pagination(f.page, f.pageSize, total),
       };

@@ -4,7 +4,9 @@ import { requireBusinessScope } from "../../shared/auth/business-scope.middlewar
 import { requirePermission } from "../../shared/auth/require-permission.middleware";
 import { requireSupabaseIdentity } from "../../shared/auth/supabase-auth.middleware";
 import { purchasesService } from "./purchases.service";
+import { purchasesReorderService } from "./purchases-reorder.service";
 import { purchasesWriteService } from "./purchases-write.service";
+import { purchasesReceivingService } from "./purchases-receiving.service";
 import { purchasesLifecycleService } from "./purchases-lifecycle.service";
 import { purchasesCorrectionService } from "./purchases-correction.service";
 import { purchasesPaymentsService } from "./purchases-payments.service";
@@ -39,6 +41,12 @@ router.get("/suppliers/tax-lookup", requirePermission("inventory.receive"), asyn
 
 router.get("/orders", async (req: Request, res: Response) => {
   res.json(await purchasesService.listOrders(String(res.locals.businessId), req.query));
+});
+router.get("/orders/reorder-candidates", requirePermission("inventory.receive"), async (req: Request, res: Response) => {
+  res.json(await purchasesReorderService.candidates(String(res.locals.businessId), req.query));
+});
+router.get("/orders/:id/reorder-preview", requirePermission("inventory.receive"), async (req: Request, res: Response) => {
+  res.json(await purchasesReorderService.preview(String(res.locals.businessId), String(req.params.id)));
 });
 router.get("/orders/:id", async (req: Request, res: Response) => {
   res.json(await purchasesService.getOrder(String(res.locals.businessId), String(req.params.id)));
@@ -111,6 +119,9 @@ router.post("/orders/:id/confirm", requirePermission("inventory.receive"), async
 });
 router.post("/orders/:id/cancel", requirePermission("inventory.receive"), async (req: Request, res: Response) => {
   res.json(await purchasesLifecycleService.finishOrder(String(res.locals.businessId), req.identity!.id, String(req.params.id), "cancel", req.body));
+});
+router.post("/orders/:id/receiving-limit", requirePermission("inventory.receive"), async (req: Request, res: Response) => {
+  res.json(await purchasesReceivingService.extend(String(res.locals.businessId), req.identity!.id, String(req.params.id), req.body));
 });
 router.post("/orders/:id/close", requirePermission("inventory.receive"), async (req: Request, res: Response) => {
   res.json(await purchasesLifecycleService.finishOrder(String(res.locals.businessId), req.identity!.id, String(req.params.id), "close", req.body));
