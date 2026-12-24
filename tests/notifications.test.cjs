@@ -72,18 +72,21 @@ test('sources are restricted to the store, current assignee and active workflow'
   const items = await activeNotifications(scope, new Date('2026-11-16T18:00:00Z'));
   assert.equal(items.length, 3);
   assert.match(items.find(x => x.type === 'LOT_EXPIRY').message, /còn 3 ngày/);
-  assert.equal(items.find(x => x.type === 'AUDIT_ASSIGNED').href, '/inventory/audit/audit-a/items/task-a');
+  assert.equal(items.find(x => x.type === 'AUDIT_ASSIGNED').href, '/inventory/audit/audit-a');
+  assert.equal(items.find(x => x.type === 'AUDIT_ASSIGNED').id, 'audit:task-a:assigned:member-a:none');
 });
 
-test('fails explicitly when an in-progress audit task has no timestamp', async t => {
+test('skips an audit task without a timestamp and preserves the other notifications', async t => {
   emptySources(t);
   stub(t, 'stockAuditItem', 'findMany', async () => [{
     id: 'task-a', auditId: 'audit-a', rejectedAt: null, audit: { countStartAt: null }, variant: { sku: 'SKU1' },
   }]);
-  await assert.rejects(
-    activeNotifications(scope),
-    { message: 'In-progress stock audit task task-a has no count start time.' },
-  );
+  stub(t, 'scrapOrder', 'findMany', async query => query.select.status || query.where.secondCounterUserId || query.where.createdBy ? [] : [{
+    id: 'scrap-a', scrapCode: 'H01', createdAt: new Date('2026-11-17'), secondCounterUserId: null,
+    secondCounterStatus: 'PENDING', secondCounterNote: null, lotItem: null, counts: [],
+  }]);
+  const items = await activeNotifications(scope);
+  assert.deepEqual(items.map(item => item.id), ['scrap:scrap-a:pending']);
 });
 
 test('a lot the Owner handed to a member shows up as a task for that member only', async t => {
@@ -138,13 +141,13 @@ test('pagination counts all unread items, reads are isolated per user and store'
   prisma.scrapOrder.findMany.mock.mockImplementation(async query => query.select.status || query.where.secondCounterUserId || query.where.createdBy ? [] : Array.from({ length: 25 }, (_, i) => ({ id: String(i), scrapCode: `H${i}`, createdAt: new Date('2026-11-17'), secondCounterUserId: null, secondCounterStatus: 'PENDING', secondCounterNote: null, lotItem: null, counts: [] })));
   stub(t, 'notificationRead', 'findMany', async query => {
     assert.deepEqual(query.where, { businessId: 'store-a', userId: 'member-a' });
-    return [{ notificationId: 'scrap:0', readAt: new Date('2026-11-17') }];
+    return [{ notificationId: 'scrap:0:pending', readAt: new Date('2026-11-17') }];
   });
   const result = await listNotifications(scope, 2);
   assert.equal(result.total, 25);
   assert.equal(result.unreadCount, 24);
   assert.equal(result.items.length, 5);
-  assert.equal(result.items.at(-1).id, 'scrap:0');
+  assert.equal(result.items.at(-1).id, 'scrap:0:pending');
   assert.ok(result.items.at(-1).readAt);
 });
 
@@ -159,10 +162,10 @@ test('mark read rejects forged/unauthorized or resolved IDs and validates input 
 
 test('read writes are idempotent and store separate receipts for each member', async t => {
   emptySources(t);
-  prisma.scrapOrder.findMany.mock.mockImplementation(async query => query.where.secondCounterUserId || query.where.createdBy ? [] : [{ id: 'a', scrapCode: 'H1', createdAt: null, secondCounterUserId: null, secondCounterStatus: 'PENDING', secondCounterNote: null, lotItem: null, counts: [] }]);
+  prisma.scrapOrder.findMany.mock.mockImplementation(async query => query.select.status || query.where.secondCounterUserId || query.where.createdBy ? [] : [{ id: 'a', scrapCode: 'H1', createdAt: null, secondCounterUserId: null, secondCounterStatus: 'PENDING', secondCounterNote: null, lotItem: null, counts: [] }]);
   stub(t, 'notificationRead', 'createMany', async query => {
     assert.equal(query.skipDuplicates, true);
-    assert.deepEqual(query.data, [{ businessId: 'store-a', userId: 'member-a', notificationId: 'scrap:a' }]);
+    assert.deepEqual(query.data, [{ businessId: 'store-a', userId: 'member-a', notificationId: 'scrap:a:pending' }]);
   });
-  await markNotificationsRead(scope, ['scrap:a', 'scrap:a']);
+  await markNotificationsRead(scope, ['scrap:a:pending', 'scrap:a:pending']);
 });

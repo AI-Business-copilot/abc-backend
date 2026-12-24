@@ -169,6 +169,15 @@ const db = {
       calls.push(["auditCount", args]);
       return state.audits.length;
     },
+    groupBy: async (args) => {
+      calls.push(["auditGroupBy", args]);
+      const totals = new Map();
+      for (const audit of state.audits) {
+        if (args.where.status?.not === audit.status) continue;
+        totals.set(audit.status, (totals.get(audit.status) ?? 0) + 1);
+      }
+      return [...totals].map(([status, count]) => ({ status, _count: { _all: count } }));
+    },
     create: async (args) => {
       calls.push(["auditCreate", args]);
       return state.createdAudit;
@@ -282,6 +291,10 @@ const db = {
       // The service filters the filed photos out of the live gallery.
       if (args?.where?.archivedAt === null) {
         return state.countImages.filter((image) => !image.archivedAt);
+      }
+      if (args?.where?.historyId?.not === null) {
+        return state.countImages.filter((image) => image.historyId != null && !image.deletedAt
+          && image.countId === args.where.countId && image.uploadedBy === args.where.uploadedBy);
       }
       return state.countImages;
     },
