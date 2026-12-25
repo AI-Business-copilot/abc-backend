@@ -71,8 +71,8 @@ export interface LotItemWithStatus {
   quarantinedAt: Date | null;
   /** True while an F07 audit holds this lot's SKU, so F08 cannot scrap or assign it. */
   isLockedForAudit?: boolean;
-  /** The in-progress F07 audit locking this lot, if any. */
-  auditLock?: { auditCode: string; auditName: null } | null;
+  /** The active F07 audit locking this lot, if any, with its status so F08 can show draft vs running. */
+  auditLock?: { auditCode: string; status: string; auditName: null } | null;
   variant: LotItemVariant;
   /** The shelf and position the lot sits on, or null when it has no location yet. */
   shelfCell: LotItemShelfCell | null;
@@ -283,7 +283,11 @@ export class LotService {
       variant: item.variant,
       isLockedForAudit: item.variant?.isLockedForAudit ?? false,
       auditLock: (item as any).stockAuditItems?.[0]
-        ? { auditCode: (item as any).stockAuditItems[0].audit.auditCode, auditName: null }
+        ? {
+            auditCode: (item as any).stockAuditItems[0].audit.auditCode,
+            status: (item as any).stockAuditItems[0].audit.status,
+            auditName: null,
+          }
         : null,
       shelfCell: item.shelfCell,
       onHand: item.inventoryBalances.reduce((sum, balance) => sum + balance.quantityOnHand, 0),
@@ -373,10 +377,15 @@ export class LotService {
       scrapAssignedToUserId: true,
       scrapAssignedAt: true,
       scrapAssignedToUser: { select: { id: true, fullName: true } },
-      // The in-progress F07 audit that locks this lot, if any, so F08 can show which audit blocks it.
+      // The active F07 audit (draft or running) that locks this lot, if any, so F08 can show which
+      // audit blocks it. Prefer a running audit over a draft when both contain the lot.
       stockAuditItems: {
-        where: { itemStatus: "IN_PROGRESS" },
-        select: { id: true, audit: { select: { auditCode: true } } },
+        where: {
+          itemStatus: "IN_PROGRESS",
+          audit: { status: { in: ["IN_PROGRESS", "DRAFT"] } },
+        },
+        select: { id: true, audit: { select: { auditCode: true, status: true } } },
+        orderBy: { audit: { status: "asc" } },
         take: 1,
       },
     } satisfies Prisma.ProductLotItemSelect;
