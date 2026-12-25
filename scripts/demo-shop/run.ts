@@ -35,6 +35,8 @@ import { orderFingerprint } from "../../src/modules/purchases/purchases-fingerpr
 import { purchasesLifecycleService } from "../../src/modules/purchases/purchases-lifecycle.service";
 import { salesService } from "../../src/modules/sales/sales.service";
 import { vendorReturnsService } from "../../src/modules/vendor-returns/vendor-returns.service";
+import { supplierPaymentMinimum } from "../../src/modules/purchases/purchase-payment-policy";
+import { receiptBalances } from "../../src/modules/purchases/supplier-debt";
 import { AUDIT_CATEGORY, PRODUCTS, markDays, productByCode, supplierByKey, type ProductSpec, type SupplierKey } from "./catalog";
 import {
   AUDIT, AUTO_ORDER_UNTIL, DEAD_STOCK_UNITS, LAUNCHES, LOT_EVENTS, MANUAL_ORDERS, ONE_OFF_SALES, PRICE_CHANGES, PROMOTION_NOTICE_DAYS, SELL_OUTS,
@@ -428,7 +430,7 @@ class DemoShop {
     if (!total) return;
     await retry("nạp vốn", () => cashShifts.recordTransaction(this.businessId, this.base.owner.id, this.shiftId!, { transactionType: "IN", category: "OTHER_IN", amount: total.toFixed(2), notes: "Chủ cửa hàng nạp vốn thanh toán hàng nhập đầu kỳ" }));
     for (const receipt of receipts) {
-      const paymentInput = { paidAmount: Number(receipt.totalAmount).toFixed(2), expectedPaidAmount: receipt.paidAmount.toFixed(2), paymentRequestId: randomUUID(), paidAt: new Date().toISOString(), paymentMethod: "CASH" };
+      const paymentInput = { paidAmount: Number(receipt.totalAmount).toFixed(2), expectedPaidAmount: receipt.paidAmount.toFixed(2), paymentRequestId: randomUUID(), paidAt: new Date().toISOString(), paymentMethod: "CASH", paymentReference: `Phiếu chi tiền mặt ${receipt.receiptCode}` };
       await retry("trả NCC", () => purchasesWriteService.updatePayment(this.businessId, this.base.owner.authUserId, receipt.id, paymentInput));
     }
   }
@@ -541,13 +543,16 @@ class DemoShop {
       where: { businessId: this.businessId, status: "RECEIVED", receivedAt: { lt: atShop(this.iso(day - PAY_AFTER_DAYS + 1), 0) } },
       orderBy: [{ receivedAt: "asc" }, { id: "asc" }],
     });
+    // What is still owed after supplier returns, as the payment screen counts it.
+    const balances = await receiptBalances(prisma as never, this.businessId, receipts);
     for (const receipt of receipts) {
-      const owed = Number(receipt.totalAmount) - Number(receipt.paidAmount);
+      const owed = Number(balances.get(receipt.id)?.payableAmount ?? 0);
       if (owed <= 0) continue;
-      // A small remainder is paid off in full; only a partial payment has to be worth making.
+      // A small remainder is paid off in full; a partial payment has to reach the minimum for the debt left.
       const pay = owed <= budget ? owed : Math.floor(budget / 1000) * 1000;
-      if (pay <= 0 || (pay < owed && pay < 100_000)) break;
-      const paymentInput = { paidAmount: (Number(receipt.paidAmount) + pay).toFixed(2), expectedPaidAmount: receipt.paidAmount.toFixed(2), paymentRequestId: randomUUID(), paidAt: new Date().toISOString(), paymentMethod: "CASH" };
+      const minimum = supplierPaymentMinimum(new Prisma.Decimal(owed)).toNumber();
+      if (pay <= 0 || (pay < owed && (pay < 100_000 || pay < minimum))) break;
+      const paymentInput = { paidAmount: (Number(receipt.paidAmount) + pay).toFixed(2), expectedPaidAmount: receipt.paidAmount.toFixed(2), paymentRequestId: randomUUID(), paidAt: new Date().toISOString(), paymentMethod: "CASH", paymentReference: `Phiếu chi tiền mặt ${receipt.receiptCode}` };
       await retry("trả NCC", () => purchasesWriteService.updatePayment(this.businessId, this.base.owner.authUserId, receipt.id, paymentInput));
       budget -= pay;
     }
@@ -690,8 +695,18 @@ class DemoShop {
         if (!quantity) return this.warn(`${label}: lô đã bán hết`);
         const product = lot.variant.product;
         const refund = supplierByKey.get(product.supplier)!.returnPolicy!.refundPct / 100;
+        const supplierId = this.base.suppliers.get(product.supplier)!;
+        // A return names the receipt the lot came in on, so its value is taken off that receipt's debt.
+        const source = await prisma.purchaseReceiptItem.findFirst({
+          where: { lotItemId: lot.lotItemId, variantId: lot.variant.id, receipt: { businessId: this.businessId, supplierId, status: "RECEIVED" } },
+          select: { receiptId: true },
+        });
+        if (!source) return this.warn(`${label}: không thấy phiếu nhận gốc của lô`);
+        // One request id for every retry, so a retried call that already went through is not recorded twice.
+        const requestId = randomUUID();
+        const returnCode = this.code("TNCC", day);
         await retry(label, () => vendorReturnsService.createReturn(this.businessId, this.base.owner.id, {
-          supplierId: this.base.suppliers.get(product.supplier)!, returnCode: this.code("TNCC", day),
+          supplierId, receiptId: source.receiptId, returnCode, requestId,
           items: [{ variantId: lot.variant.id, lotItemId: lot.lotItemId, returnQty: quantity, returnUnitPrice: Math.round(costOn(product, day) * refund) }],
         }, "OWNER", []));
       } else if (event.kind === "SCRAP") {
