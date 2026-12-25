@@ -511,9 +511,16 @@ async function assertBusinessOwner(db: DbClient, businessId: string, userId: str
 }
 
 /**
- * Free the SKUs an audit was holding when it ends.
+ * Audit statuses that hold stock locked: a draft already freezes its rows so F08 cannot start a
+ * scrap order while F07 is preparing to count them, and running or awaiting-approval audits keep
+ * the same lock until they are applied or cancelled.
+ */
+const LOCKING_AUDIT_STATUSES = ["DRAFT", "IN_PROGRESS", "PENDING_APPROVAL"] as const;
+
+/**
+ * Free the SKUs an audit was holding when it ends or when its rows are removed.
  *
- * A SKU that another running audit still holds stays locked: that audit still needs it. Both
+ * A SKU that another active audit still holds stays locked: that audit still needs it. Both
  * the variants and the lot items are handled the same way, so an audit can never unlock a
  * stock another audit is counting.
  *
@@ -547,7 +554,7 @@ async function releaseAuditLocks(
       businessId,
       id: { not: auditId },
       isLockedForAudit: true,
-      status: { in: ["IN_PROGRESS", "PENDING_APPROVAL"] },
+      status: { in: [...LOCKING_AUDIT_STATUSES] },
       stockAuditItems: { some: { OR: filters } },
     },
     select: {
@@ -572,7 +579,7 @@ async function releaseAuditLocks(
       businessId,
       id: { not: auditId },
       isLockedForAudit: true,
-      status: { in: ["IN_PROGRESS", "PENDING_APPROVAL"] },
+      status: { in: [...LOCKING_AUDIT_STATUSES] },
       scopeType: "FULL_STORE",
     },
     select: { id: true },
@@ -1333,9 +1340,9 @@ class AuditService {
 
     const affectedVariantIds = [...new Set(rows.map((r) => r.variantId))];
 
-    // Create the audit and the owner-defined rows in one transaction. A draft locks nothing:
-    // the SKUs are locked when the owner starts the counting, so a misconfigured audit can still
-    // be deleted without freezing the store's stock.
+    // Create the audit and the owner-defined rows in one transaction. The rows are frozen from
+    // the draft onward so F08 cannot start a scrap order on a lot already queued for counting;
+    // deleting the draft or its rows frees everything again.
     const audit = await prisma.$transaction(async (tx) => {
       const created = await tx.stockAudit.create({
         data: {
@@ -1343,7 +1350,7 @@ class AuditService {
           auditCode,
           auditType,
           status: "DRAFT",
-          isLockedForAudit: false,
+          isLockedForAudit: true,
           // The count has not started: the date is written when the owner starts the audit.
           countStartAt: null,
           createdBy: user.id,
@@ -1371,6 +1378,17 @@ class AuditService {
         const itemData = await buildItemData(tx, businessId, created.id, user.id, rows);
 
         await tx.stockAuditItem.createMany({ data: itemData });
+        await tx.productVariant.updateMany({
+          where: { id: { in: affectedVariantIds } },
+          data: { isLockedForAudit: true, updatedAt: new Date() },
+        });
+        const draftLotItemIds = [...new Set(rows.map((r) => r.lotItemId).filter((id): id is string => Boolean(id)))];
+        if (draftLotItemIds.length > 0) {
+          await tx.productLotItem.updateMany({
+            where: { id: { in: draftLotItemIds } },
+            data: { isLockedForAudit: true },
+          });
+        }
       }
 
       return created;
@@ -1530,7 +1548,7 @@ class AuditService {
     const paths = await prisma.$transaction(async (tx) => {
       const audit = await tx.stockAudit.findFirst({
         where: { id: auditId, businessId },
-        select: { id: true, status: true },
+        select: { id: true, status: true, scopeType: true },
       });
 
       if (!audit) {
@@ -1547,7 +1565,19 @@ class AuditService {
         select: { storagePath: true },
       });
 
+      const rows = await tx.stockAuditItem.findMany({
+        where: { auditId },
+        select: { variantId: true, lotItemId: true },
+      });
       await tx.stockAudit.delete({ where: { id: auditId } });
+      await releaseAuditLocks(
+        tx,
+        businessId,
+        auditId,
+        [...new Set(rows.map((r) => r.variantId))],
+        [...new Set(rows.map((r) => r.lotItemId).filter((id): id is string => Boolean(id)))],
+        audit.scopeType === "FULL_STORE",
+      );
       return images.map((image) => image.storagePath);
     });
 
@@ -1581,7 +1611,7 @@ class AuditService {
 
       const item = await tx.stockAuditItem.findFirst({
         where: { id: itemId, auditId },
-        select: { id: true },
+        select: { id: true, variantId: true, lotItemId: true },
       });
 
       if (!item) {
@@ -1594,6 +1624,14 @@ class AuditService {
       });
 
       await tx.stockAuditItem.delete({ where: { id: itemId } });
+      // Removing the row unlocks its variant and lot item, unless another active audit still holds them.
+      await releaseAuditLocks(
+        tx,
+        businessId,
+        auditId,
+        [item.variantId],
+        item.lotItemId ? [item.lotItemId] : [],
+      );
       return images.map((image) => image.storagePath);
     });
 
@@ -1902,20 +1940,17 @@ class AuditService {
     const variantIds = [...new Set(rows.map((r) => r.variantId))];
 
     await prisma.$transaction(async (tx) => {
-      // A draft locks nothing: the SKUs are frozen when the counting starts.
-      if (audit.status === "IN_PROGRESS") {
-        await tx.productVariant.updateMany({
-          where: { id: { in: variantIds } },
-          data: { isLockedForAudit: true, updatedAt: new Date() },
-        });
+      await tx.productVariant.updateMany({
+        where: { id: { in: variantIds } },
+        data: { isLockedForAudit: true, updatedAt: new Date() },
+      });
 
-        const lotItemIds = rows.map((r) => r.lotItemId);
-        if (lotItemIds.length > 0) {
-          await tx.productLotItem.updateMany({
-            where: { id: { in: lotItemIds } },
-            data: { isLockedForAudit: true },
-          });
-        }
+      const lotItemIds = rows.map((r) => r.lotItemId);
+      if (lotItemIds.length > 0) {
+        await tx.productLotItem.updateMany({
+          where: { id: { in: lotItemIds } },
+          data: { isLockedForAudit: true },
+        });
       }
 
       const itemData = await buildItemData(tx, businessId, auditId, user.id, rows);
@@ -2374,6 +2409,9 @@ class AuditService {
         countedQty: true,
         countedDamagedQty: true,
         discrepancyReason: true,
+        newLotExpirationDate: true,
+        newLotManufacturingDate: true,
+        lotItem: { select: { expirationDate: true, manufacturingDate: true } },
         counts: {
           select: {
             id: true,
@@ -2381,6 +2419,8 @@ class AuditService {
             countedQty: true,
             countedDamagedQty: true,
             discrepancyReason: true,
+            newLotExpirationDate: true,
+            newLotManufacturingDate: true,
             submittedAt: true,
           },
         },
@@ -2409,12 +2449,16 @@ class AuditService {
         countedQty: item.countedQty,
         countedDamagedQty: item.countedDamagedQty,
         discrepancyReason: item.discrepancyReason,
+        lotExpirationDate: item.lotItem?.expirationDate ?? null,
+        lotManufacturingDate: item.lotItem?.manufacturingDate ?? null,
         counts: {
           create: item.counts.map((count) => ({
             counterUserId: count.counterUserId,
             countedQty: count.countedQty,
             countedDamagedQty: count.countedDamagedQty,
             discrepancyReason: count.discrepancyReason,
+            newLotExpirationDate: count.newLotExpirationDate,
+            newLotManufacturingDate: count.newLotManufacturingDate,
             submittedAt: count.submittedAt,
           })),
         },
@@ -3067,6 +3111,25 @@ class AuditService {
     }
 
     const formattedItem = formatAuditItem(item, viewer.id, viewerIsOwner);
+    // Once a row is decided, its photos are archived into the latest history entry and the live
+    // count gallery is empty. Attach that round's signed photos back to each counter's card so the
+    // owner still sees both employees' evidence, while staff only ever receive their own.
+    const latestHistory = await prisma.stockAuditItemHistory.findFirst({
+      where: { businessId, itemId },
+      orderBy: { revision: "desc" },
+      select: { id: true },
+    });
+    if (latestHistory) {
+      const filedImages = await imageService.listImagesForHistories(businessId, [latestHistory.id]);
+      for (const count of formattedItem.counts) {
+        if (count.images.length > 0) continue;
+        const visible = viewerIsOwner || count.counterUserId === viewer.id;
+        if (!visible) continue;
+        count.images = (filedImages.get(latestHistory.id) ?? []).filter(
+          (image) => image.uploadedBy === count.counterUserId,
+        );
+      }
+    }
     return { ...formattedItem, industryType: audit.business?.industryType || null };
   }
 
@@ -3082,7 +3145,10 @@ class AuditService {
 
     const item = await prisma.stockAuditItem.findFirst({
       where: { id: itemId, auditId, audit: { businessId } },
-      select: { id: true },
+      select: {
+        id: true,
+        lotItem: { select: { expirationDate: true, manufacturingDate: true } },
+      },
     });
     if (!item) {
       throw new HttpError(404, "Không tìm thấy dòng kiểm kê.");
@@ -3101,6 +3167,8 @@ class AuditService {
         countedQty: true,
         countedDamagedQty: true,
         discrepancyReason: true,
+        lotExpirationDate: true,
+        lotManufacturingDate: true,
         actor: { select: { id: true, fullName: true, email: true } },
         counts: {
           select: {
@@ -3109,6 +3177,8 @@ class AuditService {
             countedQty: true,
             countedDamagedQty: true,
             discrepancyReason: true,
+            newLotExpirationDate: true,
+            newLotManufacturingDate: true,
             submittedAt: true,
             counterUser: { select: { id: true, fullName: true, email: true } },
           },
@@ -3136,6 +3206,8 @@ class AuditService {
       countedQty: history.countedQty,
       countedDamagedQty: history.countedDamagedQty,
       discrepancyReason: history.discrepancyReason,
+      lotExpirationDate: history.lotExpirationDate ?? item.lotItem?.expirationDate ?? null,
+      lotManufacturingDate: history.lotManufacturingDate ?? item.lotItem?.manufacturingDate ?? null,
       actor: person(history.actor),
       counts: history.counts.map((count) => ({
         id: count.id,
@@ -3144,6 +3216,8 @@ class AuditService {
         countedQty: count.countedQty,
         countedDamagedQty: count.countedDamagedQty,
         discrepancyReason: count.discrepancyReason,
+        newLotExpirationDate: count.newLotExpirationDate,
+        newLotManufacturingDate: count.newLotManufacturingDate,
         submittedAt: count.submittedAt,
       })),
       images: imagesByHistory.get(history.id) ?? [],
@@ -3476,6 +3550,13 @@ class AuditService {
         affectedLotItemIds,
         audit.scopeType === "FULL_STORE",
       );
+
+      // A finished audit must not leave any of its rows IN_PROGRESS: otherwise a lot that was
+      // never counted keeps looking audited even after the audit locks were released.
+      await tx.stockAuditItem.updateMany({
+        where: { auditId, itemStatus: "IN_PROGRESS" },
+        data: { itemStatus: "APPROVED" },
+      });
 
       // Mark audit as DONE
       const applied = await tx.stockAudit.update({

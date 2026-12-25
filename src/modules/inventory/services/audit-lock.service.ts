@@ -57,7 +57,7 @@ class AuditLockService {
       where: {
         businessId,
         isLockedForAudit: true,
-        status: { in: ["IN_PROGRESS", "PENDING_APPROVAL"] },
+        status: { in: ["DRAFT", "IN_PROGRESS", "PENDING_APPROVAL"] },
         stockAuditItems: {
           some: { variantId },
         },

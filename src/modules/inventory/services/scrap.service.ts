@@ -391,7 +391,11 @@ export class ScrapService {
       throw new HttpError(409, "Không thể tạo phiếu hủy hàng vì lô này còn trong kiểm kê");
     }
     const inProgressAuditItem = await prisma.stockAuditItem.findFirst({
-      where: { lotItemId, itemStatus: "IN_PROGRESS" },
+      where: {
+        lotItemId,
+        itemStatus: "IN_PROGRESS",
+        audit: { status: { in: ["IN_PROGRESS", "DRAFT"] } },
+      },
       select: { id: true },
     });
     if (inProgressAuditItem) {

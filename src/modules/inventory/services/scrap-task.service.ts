@@ -45,14 +45,18 @@ export class ScrapTaskService {
       throw new HttpError(409, "Lô hàng này đã được hủy.");
     }
     if (lotItem.variant?.isLockedForAudit) {
-      throw new HttpError(409, "Không thể tạo phiếu hủy hàng vì lô này còn trong kiểm kê");
+      throw new HttpError(409, "Không thể giao việc hủy hàng vì lô này còn trong kiểm kê");
     }
     const inProgressAuditItem = await prisma.stockAuditItem.findFirst({
-      where: { lotItemId, itemStatus: "IN_PROGRESS" },
+      where: {
+        lotItemId,
+        itemStatus: "IN_PROGRESS",
+        audit: { status: { in: ["IN_PROGRESS", "DRAFT"] } },
+      },
       select: { id: true },
     });
     if (inProgressAuditItem) {
-      throw new HttpError(409, "Không thể tạo phiếu hủy hàng vì lô này còn trong kiểm kê");
+      throw new HttpError(409, "Không thể giao việc hủy hàng vì lô này còn trong kiểm kê");
     }
     // The lot must still hold goods: a lot with nothing left has nothing to scrap.
     const balance = await prisma.inventoryBalance.findFirst({
