@@ -1255,13 +1255,12 @@ export class ScrapService {
           }
           defectiveDisposalQty = effectiveQty;
         } else if (effectiveDamagedQty === effectiveQty) {
-          // An audit-damaged order destroys units already in the broken bucket; it never touches
-          // the sellable shelf. damagedFromAudit drops so the same units are not offered again.
+          // An audit-damaged order destroys units from the F07 broken pool only; hàng lỗi
+          // (damagedQuantity) is never touched.
           const reduced = await tx.inventoryBalance.updateMany({
-            where: { id: balance.id, damagedQuantity: { gte: effectiveDamagedQty } },
+            where: { id: balance.id, damagedFromAudit: { gte: effectiveDamagedQty } },
             data: {
-              damagedQuantity: { decrement: effectiveDamagedQty },
-              damagedFromAudit: { decrement: Math.min(balance.damagedFromAudit ?? 0, effectiveDamagedQty) },
+              damagedFromAudit: { decrement: effectiveDamagedQty },
               updatedAt: new Date(),
             },
           });
@@ -1414,9 +1413,9 @@ export class ScrapService {
       if (lotItem) {
         const lotStock = await tx.inventoryBalance.aggregate({
           where: { businessId, lotItemId: order.lotItemId },
-          _sum: { quantityOnHand: true, damagedQuantity: true },
+          _sum: { quantityOnHand: true, damagedQuantity: true, damagedFromAudit: true },
         });
-        const lotRemaining = (lotStock._sum.quantityOnHand ?? 0) + (lotStock._sum.damagedQuantity ?? 0);
+        const lotRemaining = (lotStock._sum.quantityOnHand ?? 0) + (lotStock._sum.damagedQuantity ?? 0) + (lotStock._sum.damagedFromAudit ?? 0);
 
         if (lotRemaining === 0) {
           await tx.productLotItem.update({ where: { id: lotItem.id }, data: { status: "SCRAPPED" } });
