@@ -22,14 +22,14 @@ model Business {
   createdAt              DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
   assistantOpenaiEnabled Boolean   @default(false) @map("assistant_openai_enabled")
 
-  memberships       BusinessMembership[]
-  notificationReads NotificationRead[]
-  paymentSettings   BusinessPaymentSettings?
+  memberships          BusinessMembership[]
+  notificationReads    NotificationRead[]
+  paymentSettings      BusinessPaymentSettings?
   sellingPriceDefaults BusinessSellingPricePolicy?
-  paymentConnections BusinessPaymentConnection[]
-  invitations       BusinessInvitation[]
-  auditLogs         PlatformAuditLog[]
-  roles             Role[]
+  paymentConnections   BusinessPaymentConnection[]
+  invitations          BusinessInvitation[]
+  auditLogs            PlatformAuditLog[]
+  roles                Role[]
 
   categories              Category[]                 @relation("categories_business_id")
   categoryAttributes      CategoryAttribute[]        @relation("category_attributes_business_id")
@@ -109,12 +109,12 @@ model User {
   deletedAt  DateTime? @map("deleted_at") @db.Timestamptz(6)
   createdAt  DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  memberships       BusinessMembership[]
-  notificationReads NotificationRead[]
-  platformRoles     PlatformUserRole[]
+  memberships            BusinessMembership[]
+  notificationReads      NotificationRead[]
+  platformRoles          PlatformUserRole[]
   accountDeletionRequest AccountDeletionRequest?
-  sentInvitations   BusinessInvitation[] @relation("business_invitations_invited_by")
-  auditLogs         PlatformAuditLog[]   @relation("platform_audit_actor")
+  sentInvitations        BusinessInvitation[]    @relation("business_invitations_invited_by")
+  auditLogs              PlatformAuditLog[]      @relation("platform_audit_actor")
 
   inventoryLedger                  InventoryLedger[]            @relation("inventory_ledger_created_by")
   openingStockSheets               OpeningStockSheet[]          @relation("opening_stock_sheets_created_by")
@@ -159,13 +159,13 @@ model User {
   promotionsCreated                Promotion[]                  @relation("promotions_created_by")
   assistantConversations           AssistantConversation[]
 
-  hrEmployees              Employee[]       @relation("hr_employees_user_id")
-  hrPayrollPaymentsCreated PayrollPayment[] @relation("hr_payroll_payments_creator")
-  hrDeductionEventsCreated DeductionEvent[] @relation("hr_deduction_events_creator")
-  hrEmployeeDebtsCreated   EmployeeDebt[]   @relation("hr_employee_debts_creator")
+  hrEmployees              Employee[]           @relation("hr_employees_user_id")
+  hrPayrollPaymentsCreated PayrollPayment[]     @relation("hr_payroll_payments_creator")
+  hrDeductionEventsCreated DeductionEvent[]     @relation("hr_deduction_events_creator")
+  hrEmployeeDebtsCreated   EmployeeDebt[]       @relation("hr_employee_debts_creator")
+  lotQuarantineEvents      LotQuarantineEvent[] @relation("lot_quarantine_events_created_by")
 
   @@map("users")
-  lotQuarantineEvents LotQuarantineEvent[] @relation("lot_quarantine_events_created_by")
 }
 
 model AccountDeletionRequest {
@@ -219,29 +219,29 @@ model AssistantMessage {
 /// Read receipts for live operational notifications, scoped to each member and store.
 /// Private payment configuration. Accessed through owner-only backend endpoints.
 model BusinessPaymentSettings {
-  businessId       String    @id @map("business_id") @db.Uuid
-  bankBin          String?   @map("bank_bin") @db.VarChar(6)
-  bankName         String?   @map("bank_name") @db.VarChar(100)
-  accountNumber    String?   @map("account_number") @db.VarChar(19)
-  accountName      String?   @map("account_name") @db.VarChar(100)
-  payosConnectionId String? @map("payos_connection_id") @db.Uuid
-  payosConnection BusinessPaymentConnection? @relation(fields: [payosConnectionId], references: [id], onDelete: Restrict)
-  setupRequestedAt DateTime? @map("setup_requested_at") @db.Timestamptz(6)
-  updatedAt        DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
-  business         Business  @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  businessId        String                     @id @map("business_id") @db.Uuid
+  bankBin           String?                    @map("bank_bin") @db.VarChar(6)
+  bankName          String?                    @map("bank_name") @db.VarChar(100)
+  accountNumber     String?                    @map("account_number") @db.VarChar(19)
+  accountName       String?                    @map("account_name") @db.VarChar(100)
+  payosConnectionId String?                    @map("payos_connection_id") @db.Uuid
+  payosConnection   BusinessPaymentConnection? @relation(fields: [payosConnectionId], references: [id], onDelete: Restrict)
+  setupRequestedAt  DateTime?                  @map("setup_requested_at") @db.Timestamptz(6)
+  updatedAt         DateTime                   @updatedAt @map("updated_at") @db.Timestamptz(6)
+  business          Business                   @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
   @@map("business_payment_settings")
 }
 
 /// Immutable encrypted credential versions, kept for in-flight payment requests.
 model BusinessPaymentConnection {
-  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  businessId String @map("business_id") @db.Uuid
-  encryptedCredentials String @map("encrypted_credentials") @db.Text
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  business Business @relation(fields: [businessId], references: [id], onDelete: Restrict)
-  settings BusinessPaymentSettings[]
-  orders Order[]
+  id                   String                    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId           String                    @map("business_id") @db.Uuid
+  encryptedCredentials String                    @map("encrypted_credentials") @db.Text
+  createdAt            DateTime                  @default(now()) @map("created_at") @db.Timestamptz(6)
+  business             Business                  @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  settings             BusinessPaymentSettings[]
+  orders               Order[]
 
   @@index([businessId])
   @@map("business_payment_connections")
@@ -473,52 +473,52 @@ model AttributeValue {
 }
 
 model ProductVariant {
-  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  businessId       String    @map("business_id") @db.Uuid
-  templateId       String    @map("template_id") @db.Uuid
-  sku              String    @db.VarChar(100)
-  barcode          String?   @db.VarChar(100)
+  id                 String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId         String    @map("business_id") @db.Uuid
+  templateId         String    @map("template_id") @db.Uuid
+  sku                String    @db.VarChar(100)
+  barcode            String?   @db.VarChar(100)
   /// SQL CHECK (base_price >= 0); can ap dung bang SQL rieng.
-  basePrice        Decimal   @map("base_price") @db.Decimal(12, 2)
+  basePrice          Decimal   @map("base_price") @db.Decimal(12, 2)
   /// SQL CHECK (cost_price >= 0); can ap dung bang SQL rieng.
-  costPrice        Decimal   @default(0) @map("cost_price") @db.Decimal(24, 12)
+  costPrice          Decimal   @default(0) @map("cost_price") @db.Decimal(24, 12)
   /// SQL CHECK (lead_time_days >= 0); can ap dung bang SQL rieng.
-  leadTimeDays     Int       @default(3) @map("lead_time_days")
+  leadTimeDays       Int       @default(3) @map("lead_time_days")
   /// SQL CHECK (review_period_days > 0); can ap dung bang SQL rieng.
-  reviewPeriodDays Int       @default(7) @map("review_period_days")
+  reviewPeriodDays   Int       @default(7) @map("review_period_days")
   /// SQL CHECK (safety_stock_qty >= 0); can ap dung bang SQL rieng.
-  safetyStockQty   Int       @default(0) @map("safety_stock_qty")
+  safetyStockQty     Int       @default(0) @map("safety_stock_qty")
   /// SQL CHECK (min_order_qty > 0); can ap dung bang SQL rieng.
-  minOrderQty      Int       @default(1) @map("min_order_qty")
+  minOrderQty        Int       @default(1) @map("min_order_qty")
   /// SQL CHECK (pack_size > 0); can ap dung bang SQL rieng.
-  packSize         Int       @default(1) @map("pack_size")
-  isLockedForAudit Boolean   @default(false) @map("is_locked_for_audit")
+  packSize           Int       @default(1) @map("pack_size")
+  isLockedForAudit   Boolean   @default(false) @map("is_locked_for_audit")
   /// O ke mac dinh cua SKU. Lo hang moi nap se duoc gan vao o nay neu chua chon vi tri.
-  defaultShelfCellId String? @map("default_shelf_cell_id") @db.Uuid
-  isActive         Boolean?  @default(true) @map("is_active")
-  createdAt        DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt        DateTime? @default(now()) @map("updated_at") @db.Timestamptz(6)
+  defaultShelfCellId String?   @map("default_shelf_cell_id") @db.Uuid
+  isActive           Boolean?  @default(true) @map("is_active")
+  createdAt          DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime? @default(now()) @map("updated_at") @db.Timestamptz(6)
 
-  business               Business                @relation("product_variants_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  template               ProductTemplate         @relation("product_variants_template_id", fields: [templateId], references: [id], onDelete: Cascade, onUpdate: NoAction)
-  units                  ProductVariantUnit[]    @relation("product_variant_units_variant_id")
-  defaultShelfCell       InventoryShelfCell?     @relation("product_variants_default_shelf_cell_id", fields: [defaultShelfCellId], references: [id], onDelete: SetNull, onUpdate: NoAction)
-  variantAttributeValues VariantAttributeValue[] @relation("variant_attribute_values_variant_id")
-  productLotItems        ProductLotItem[]        @relation("product_lot_items_variant_id")
-  inventoryBalances      InventoryBalance[]      @relation("inventory_balances_variant_id")
+  business               Business                   @relation("product_variants_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  template               ProductTemplate            @relation("product_variants_template_id", fields: [templateId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  units                  ProductVariantUnit[]       @relation("product_variant_units_variant_id")
+  defaultShelfCell       InventoryShelfCell?        @relation("product_variants_default_shelf_cell_id", fields: [defaultShelfCellId], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  variantAttributeValues VariantAttributeValue[]    @relation("variant_attribute_values_variant_id")
+  productLotItems        ProductLotItem[]           @relation("product_lot_items_variant_id")
+  inventoryBalances      InventoryBalance[]         @relation("inventory_balances_variant_id")
   costEvents             InventoryCostEvent[]
   sellingPricePolicy     ProductSellingPricePolicy?
   sellingPriceEvents     ProductSellingPriceEvent[]
-  inventoryLedger        InventoryLedger[]       @relation("inventory_ledger_variant_id")
-  openingStockItems      OpeningStockItem[]      @relation("opening_stock_items_variant_id")
-  purchaseOrderItems     PurchaseOrderItem[]     @relation("purchase_order_items_variant_id")
-  purchaseReceiptItems   PurchaseReceiptItem[]   @relation("purchase_receipt_items_variant_id")
-  vendorReturnItems      VendorReturnItem[]      @relation("vendor_return_items_variant_id")
-  orderItems             OrderItem[]             @relation("order_items_variant_id")
-  customerReturnItems    CustomerReturnItem[]    @relation("customer_return_items_variant_id")
-  stockAuditItems        StockAuditItem[]        @relation("stock_audit_items_variant_id")
-  scrapOrders            ScrapOrder[]            @relation("scrap_orders_variant_id")
-  variantQuarantines     VariantQuarantine[]     @relation("variant_quarantines_variant_id")
+  inventoryLedger        InventoryLedger[]          @relation("inventory_ledger_variant_id")
+  openingStockItems      OpeningStockItem[]         @relation("opening_stock_items_variant_id")
+  purchaseOrderItems     PurchaseOrderItem[]        @relation("purchase_order_items_variant_id")
+  purchaseReceiptItems   PurchaseReceiptItem[]      @relation("purchase_receipt_items_variant_id")
+  vendorReturnItems      VendorReturnItem[]         @relation("vendor_return_items_variant_id")
+  orderItems             OrderItem[]                @relation("order_items_variant_id")
+  customerReturnItems    CustomerReturnItem[]       @relation("customer_return_items_variant_id")
+  stockAuditItems        StockAuditItem[]           @relation("stock_audit_items_variant_id")
+  scrapOrders            ScrapOrder[]               @relation("scrap_orders_variant_id")
+  variantQuarantines     VariantQuarantine[]        @relation("variant_quarantines_variant_id")
 
   channelDailyMetrics ChannelDailyProductMetric[] @relation("channel_daily_metrics_variant_id")
   aiInsights          AiInsight[]                 @relation("ai_insights_variant_id")
@@ -526,7 +526,7 @@ model ProductVariant {
   aiForecastHistory   AiForecastHistory[]         @relation("ai_forecast_history_variant_id")
   aiReplenishmentItem AiReplenishmentItem?        @relation("ai_replenishment_variant_id")
 
-  supplierProducts SupplierProduct[] @relation("supplier_products_variant_id")
+  supplierProducts SupplierProduct[]      @relation("supplier_products_variant_id")
   returnPolicies   SupplierReturnPolicy[] @relation("supplier_return_policies_variant_id")
 
   @@unique([businessId, sku], map: "uq_variant_tenant_sku")
@@ -539,46 +539,46 @@ model ProductVariant {
 /// quy doi ve don vi co so bang factor (vd 1 thung = 100 tuýp thi factor = 100).
 /// Gia ban va barcode nam o ProductVariantUnit vi chung khac nhau theo tung bien the.
 model BusinessSellingPricePolicy {
-  businessId String @id @map("business_id") @db.Uuid
-  config Json
-  version Int @default(1)
-  updatedBy String @map("updated_by") @db.Uuid
-  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
-  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  businessId String   @id @map("business_id") @db.Uuid
+  config     Json
+  version    Int      @default(1)
+  updatedBy  String   @map("updated_by") @db.Uuid
+  updatedAt  DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+  business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade, onUpdate: NoAction)
 
   @@map("business_selling_price_policies")
 }
 
 model ProductSellingPricePolicy {
-  variantId String @id @map("variant_id") @db.Uuid
-  businessId String @map("business_id") @db.Uuid
-  config Json
-  version Int @default(1)
-  updatedBy String @map("updated_by") @db.Uuid
-  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
-  variant ProductVariant @relation(fields: [businessId, variantId], references: [businessId, id], onDelete: Cascade, onUpdate: Cascade, map: "selling_price_policy_variant_fkey")
+  variantId  String         @id @map("variant_id") @db.Uuid
+  businessId String         @map("business_id") @db.Uuid
+  config     Json
+  version    Int            @default(1)
+  updatedBy  String         @map("updated_by") @db.Uuid
+  updatedAt  DateTime       @default(now()) @map("updated_at") @db.Timestamptz(6)
+  variant    ProductVariant @relation(fields: [businessId, variantId], references: [businessId, id], onDelete: Cascade, onUpdate: Cascade, map: "selling_price_policy_variant_fkey")
 
   @@unique([businessId, variantId], map: "selling_price_policy_tenant_variant_unique")
   @@map("product_selling_price_policies")
 }
 
 model ProductSellingPriceEvent {
-  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  sequence BigInt @default(autoincrement())
-  businessId String @map("business_id") @db.Uuid
-  variantId String @map("variant_id") @db.Uuid
-  sourceType String @map("source_type") @db.VarChar(30)
-  sourceId String @map("source_id")
-  policyVersion Int @map("policy_version")
-  policy Json
-  decision Json
-  expectedFingerprint String @map("expected_fingerprint") @db.VarChar(64)
-  status String @db.VarChar(20)
-  createdBy String? @map("created_by") @db.Uuid
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  reviewedBy String? @map("reviewed_by") @db.Uuid
-  reviewedAt DateTime? @map("reviewed_at") @db.Timestamptz(6)
-  variant ProductVariant @relation(fields: [businessId, variantId], references: [businessId, id], onDelete: Cascade, onUpdate: Cascade, map: "selling_price_event_variant_fkey")
+  id                  String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  sequence            BigInt         @default(autoincrement())
+  businessId          String         @map("business_id") @db.Uuid
+  variantId           String         @map("variant_id") @db.Uuid
+  sourceType          String         @map("source_type") @db.VarChar(30)
+  sourceId            String         @map("source_id")
+  policyVersion       Int            @map("policy_version")
+  policy              Json
+  decision            Json
+  expectedFingerprint String         @map("expected_fingerprint") @db.VarChar(64)
+  status              String         @db.VarChar(20)
+  createdBy           String?        @map("created_by") @db.Uuid
+  createdAt           DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  reviewedBy          String?        @map("reviewed_by") @db.Uuid
+  reviewedAt          DateTime?      @map("reviewed_at") @db.Timestamptz(6)
+  variant             ProductVariant @relation(fields: [businessId, variantId], references: [businessId, id], onDelete: Cascade, onUpdate: Cascade, map: "selling_price_event_variant_fkey")
 
   @@unique([businessId, variantId, sourceType, sourceId], map: "selling_price_event_source_unique")
   @@index([businessId, variantId, sequence(sort: Desc)], map: "selling_price_events_history_idx")
@@ -627,9 +627,9 @@ model ProductVariantUnit {
   createdAt  DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt  DateTime? @default(now()) @map("updated_at") @db.Timestamptz(6)
 
-  business Business     @relation("product_variant_units_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  business Business       @relation("product_variant_units_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   variant  ProductVariant @relation("product_variant_units_variant_id", fields: [variantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
-  unit     ProductUnit  @relation("product_variant_units_unit_id", fields: [unitId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  unit     ProductUnit    @relation("product_variant_units_unit_id", fields: [unitId], references: [id], onDelete: Cascade, onUpdate: NoAction)
 
   @@unique([variantId, unitId], map: "uq_product_variant_unit")
   @@unique([businessId, barcode], map: "uq_product_variant_unit_barcode")
@@ -652,32 +652,32 @@ model VariantAttributeValue {
 }
 
 model Supplier {
-  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  businessId    String    @map("business_id") @db.Uuid
-  name          String    @db.VarChar(255)
-  phone         String?   @db.VarChar(20)
-  contactPerson String?   @map("contact_person") @db.VarChar(100)
-  supplierCode  String?   @map("supplier_code") @db.VarChar(50)
-  email         String?   @db.VarChar(255)
-  address       String?   @db.Text
-  taxCode       String?   @map("tax_code") @db.VarChar(30)
-  note          String?   @db.Text
-  paymentTerms  String?   @map("payment_terms") @db.VarChar(1000)
-  paymentDueDays Int?     @map("payment_due_days")
-  paymentPolicy String?   @map("payment_policy") @db.VarChar(30)
-  maxPayments   Int?      @map("max_payments")
-  isActive      Boolean   @default(true) @map("is_active")
-  updatedAt     DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
-  debtAmount    Decimal?  @default(0) @map("debt_amount") @db.Decimal(14, 2)
-  createdAt     DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId     String    @map("business_id") @db.Uuid
+  name           String    @db.VarChar(255)
+  phone          String?   @db.VarChar(20)
+  contactPerson  String?   @map("contact_person") @db.VarChar(100)
+  supplierCode   String?   @map("supplier_code") @db.VarChar(50)
+  email          String?   @db.VarChar(255)
+  address        String?   @db.Text
+  taxCode        String?   @map("tax_code") @db.VarChar(30)
+  note           String?   @db.Text
+  paymentTerms   String?   @map("payment_terms") @db.VarChar(1000)
+  paymentDueDays Int?      @map("payment_due_days")
+  paymentPolicy  String?   @map("payment_policy") @db.VarChar(30)
+  maxPayments    Int?      @map("max_payments")
+  isActive       Boolean   @default(true) @map("is_active")
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  debtAmount     Decimal?  @default(0) @map("debt_amount") @db.Decimal(14, 2)
+  createdAt      DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  business             Business              @relation("suppliers_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  purchaseOrders       PurchaseOrder[]       @relation("purchase_orders_supplier_id")
-  purchaseReceipts     PurchaseReceipt[]     @relation("purchase_receipts_supplier_id")
-  vendorReturns        VendorReturn[]        @relation("vendor_returns_supplier_id")
-  supplierProducts     SupplierProduct[]     @relation("supplier_products_supplier_id")
+  business             Business               @relation("suppliers_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  purchaseOrders       PurchaseOrder[]        @relation("purchase_orders_supplier_id")
+  purchaseReceipts     PurchaseReceipt[]      @relation("purchase_receipts_supplier_id")
+  vendorReturns        VendorReturn[]         @relation("vendor_returns_supplier_id")
+  supplierProducts     SupplierProduct[]      @relation("supplier_products_supplier_id")
   returnPolicies       SupplierReturnPolicy[] @relation("supplier_return_policies_supplier_id")
-  aiReplenishmentItems AiReplenishmentItem[] @relation("ai_replenishment_supplier_id")
+  aiReplenishmentItems AiReplenishmentItem[]  @relation("ai_replenishment_supplier_id")
 
   @@unique([businessId, id], map: "uq_supplier_tenant_id")
   @@unique([businessId, supplierCode], map: "uq_supplier_tenant_code")
@@ -769,11 +769,11 @@ model InventoryShelfCell {
   isActive   Boolean   @default(true) @map("is_active")
   createdAt  DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  business Business         @relation("inventory_shelf_cells_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  shelf    InventoryShelf   @relation("inventory_shelf_cells_shelf_id", fields: [shelfId], references: [id], onDelete: Cascade, onUpdate: NoAction)
-  items    ProductLotItem[] @relation("product_lot_items_shelf_cell_id")
+  business           Business         @relation("inventory_shelf_cells_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  shelf              InventoryShelf   @relation("inventory_shelf_cells_shelf_id", fields: [shelfId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  items              ProductLotItem[] @relation("product_lot_items_shelf_cell_id")
   defaultForVariants ProductVariant[] @relation("product_variants_default_shelf_cell_id")
-  audits   StockAudit[]     @relation("stock_audits_shelf_cell_id")
+  audits             StockAudit[]     @relation("stock_audits_shelf_cell_id")
 
   @@unique([shelfId, level, slot], map: "uq_inventory_shelf_cell_position")
   @@index([businessId], map: "idx_inventory_shelf_cells_business")
@@ -796,36 +796,36 @@ model ProductLot {
 
 /// One variant inside a batch. Expiry, status and quarantine live here because they differ per variant.
 model ProductLotItem {
-  id                    String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  businessId            String    @map("business_id") @db.Uuid
-  lotId                 String    @map("lot_id") @db.Uuid
-  variantId             String    @map("variant_id") @db.Uuid
+  id                     String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId             String    @map("business_id") @db.Uuid
+  lotId                  String    @map("lot_id") @db.Uuid
+  variantId              String    @map("variant_id") @db.Uuid
   /// The scannable code printed on the label of this lot item. Unique per business.
-  barcode               String?   @map("barcode") @db.VarChar(100)
-  manufacturingDate     DateTime? @map("manufacturing_date") @db.Date
-  expirationDate        DateTime  @map("expiration_date") @db.Date
+  barcode                String?   @map("barcode") @db.VarChar(100)
+  manufacturingDate      DateTime? @map("manufacturing_date") @db.Date
+  expirationDate         DateTime  @map("expiration_date") @db.Date
   /// SQL CHECK (alert_days_before >= 0); can ap dung bang SQL rieng.
-  alertDaysBefore       Int?      @default(30) @map("alert_days_before")
+  alertDaysBefore        Int?      @default(30) @map("alert_days_before")
   /// Status: HEALTHY / WARNING / UNUSABLE (calculated from expiration date), QUARANTINED, SCRAPPED
-  status                String    @default("HEALTHY") @map("status") @db.VarChar(30)
-  isLockedForAudit      Boolean   @default(false) @map("is_locked_for_audit")
+  status                 String    @default("HEALTHY") @map("status") @db.VarChar(30)
+  isLockedForAudit       Boolean   @default(false) @map("is_locked_for_audit")
   /// Quantity staff pulled off the shelf when quarantining this item. SQL CHECK (quarantine_qty > 0).
-  quarantineQty         Int?      @map("quarantine_qty")
+  quarantineQty          Int?      @map("quarantine_qty")
   /// How many of the quarantined units are defective (kept off the shelf, not returned near expiry).
-  quarantineDefectiveQty Int?     @map("quarantine_defective_qty")
-  quarantinedAt         DateTime? @map("quarantined_at") @db.Timestamptz(6)
-  quarantinedBy         String?   @map("quarantined_by") @db.Uuid
-  quarantineNote        String?   @map("quarantine_note") @db.VarChar(500)
+  quarantineDefectiveQty Int?      @map("quarantine_defective_qty")
+  quarantinedAt          DateTime? @map("quarantined_at") @db.Timestamptz(6)
+  quarantinedBy          String?   @map("quarantined_by") @db.Uuid
+  quarantineNote         String?   @map("quarantine_note") @db.VarChar(500)
   /// O ke dang chua lo hang nay. Khi gan vi tri, o ke duoc tao tu dong neu chua co.
-  shelfCellId           String?   @map("shelf_cell_id") @db.Uuid
+  shelfCellId            String?   @map("shelf_cell_id") @db.Uuid
   /// F08: the employee the Owner handed this lot to, so that only that employee files
   /// the scrap order. Null when nobody was given the lot, and then any employee may file it.
-  scrapAssignedToUserId String?   @map("scrap_assigned_to_user_id") @db.Uuid
+  scrapAssignedToUserId  String?   @map("scrap_assigned_to_user_id") @db.Uuid
   /// The Owner who handed the lot over. Kept for the trail, next to the task itself.
-  scrapAssignedBy       String?   @map("scrap_assigned_by") @db.Uuid
+  scrapAssignedBy        String?   @map("scrap_assigned_by") @db.Uuid
   /// When the task was handed over.
-  scrapAssignedAt       DateTime? @map("scrap_assigned_at") @db.Timestamptz(6)
-  createdAt             DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
+  scrapAssignedAt        DateTime? @map("scrap_assigned_at") @db.Timestamptz(6)
+  createdAt              DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
 
   quarantinedByUser    User?                 @relation("product_lot_items_quarantined_by", fields: [quarantinedBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
   scrapAssignedToUser  User?                 @relation("product_lot_items_scrap_assigned_to_user_id", fields: [scrapAssignedToUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -859,24 +859,24 @@ model ProductLotItem {
 }
 
 model InventoryBalance {
-  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  businessId      String    @map("business_id") @db.Uuid
-  variantId       String    @map("variant_id") @db.Uuid
-  lotItemId       String?   @map("lot_item_id") @db.Uuid
-  quantityOnHand  Int       @default(0) @map("quantity_on_hand")
+  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId       String    @map("business_id") @db.Uuid
+  variantId        String    @map("variant_id") @db.Uuid
+  lotItemId        String?   @map("lot_item_id") @db.Uuid
+  quantityOnHand   Int       @default(0) @map("quantity_on_hand")
   /// SQL CHECK (damaged_quantity >= 0); can ap dung bang SQL rieng.
-  damagedQuantity Int       @default(0) @map("damaged_quantity")
+  damagedQuantity  Int       @default(0) @map("damaged_quantity")
   /// The part of damaged_quantity that an F07 stock audit counted as broken. F08 lowers it as
   /// those units are settled, so the scrap dialog only pre-fills broken units that came from a count.
-  damagedFromAudit Int      @default(0) @map("damaged_from_audit")
+  damagedFromAudit Int       @default(0) @map("damaged_from_audit")
   /// The units pulled off the shelf and waiting for a scrap decision (OLD_STOCK). They are not
   /// broken and not lost yet, but they are not sellable either: the quantity left the shelf when
   /// the order was raised and comes back when the order is rejected or cancelled.
   /// SQL CHECK (held_quantity >= 0); can ap dung bang SQL rieng.
-  heldQuantity    Int       @default(0) @map("held_quantity")
-  lastCountedAt   DateTime? @map("last_counted_at") @db.Timestamptz(6)
-  outOfStockSince DateTime? @map("out_of_stock_since") @db.Timestamptz(6)
-  updatedAt       DateTime? @default(now()) @map("updated_at") @db.Timestamptz(6)
+  heldQuantity     Int       @default(0) @map("held_quantity")
+  lastCountedAt    DateTime? @map("last_counted_at") @db.Timestamptz(6)
+  outOfStockSince  DateTime? @map("out_of_stock_since") @db.Timestamptz(6)
+  updatedAt        DateTime? @default(now()) @map("updated_at") @db.Timestamptz(6)
 
   business Business        @relation("inventory_balances_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   variant  ProductVariant  @relation("inventory_balances_variant_id", fields: [variantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
@@ -1035,27 +1035,27 @@ model PurchaseOrderItem {
 }
 
 model PurchaseReceipt {
-  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  businessId       String    @map("business_id") @db.Uuid
-  receiptCode      String    @map("receipt_code") @db.VarChar(50)
-  poId             String?   @map("po_id") @db.Uuid
-  supplierId       String    @map("supplier_id") @db.Uuid
-  receivedAt       DateTime? @default(now()) @map("received_at") @db.Timestamptz(6)
+  id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId        String    @map("business_id") @db.Uuid
+  receiptCode       String    @map("receipt_code") @db.VarChar(50)
+  poId              String?   @map("po_id") @db.Uuid
+  supplierId        String    @map("supplier_id") @db.Uuid
+  receivedAt        DateTime? @default(now()) @map("received_at") @db.Timestamptz(6)
   /// SQL CHECK (total_amount >= 0); can ap dung bang SQL rieng.
-  totalAmount      Decimal   @map("total_amount") @db.Decimal(14, 2)
+  totalAmount       Decimal   @map("total_amount") @db.Decimal(14, 2)
   /// SQL CHECK (paid_amount >= 0); can ap dung bang SQL rieng.
-  paidAmount       Decimal   @default(0) @map("paid_amount") @db.Decimal(14, 2)
+  paidAmount        Decimal   @default(0) @map("paid_amount") @db.Decimal(14, 2)
   /// Null on historical receipts whose number of payments is not established.
-  paymentCount     Int?      @default(0) @map("payment_count")
+  paymentCount      Int?      @default(0) @map("payment_count")
   /// SQL GENERATED ALWAYS AS (total_amount - paid_amount) STORED; dbgenerated() chi danh dau gia tri do DB sinh.
-  debtAmount       Decimal?  @default(dbgenerated()) @map("debt_amount") @db.Decimal(14, 2)
+  debtAmount        Decimal?  @default(dbgenerated()) @map("debt_amount") @db.Decimal(14, 2)
   /// SQL CHECK (status IN ('RECEIVED', 'CANCELLED')); can ap dung bang SQL rieng.
-  status           String    @default("RECEIVED") @db.VarChar(30)
-  createdBy        String    @map("created_by") @db.Uuid
+  status            String    @default("RECEIVED") @db.VarChar(30)
+  createdBy         String    @map("created_by") @db.Uuid
   /// Printable identities captured when receiving; quantities/payments follow the receipt.
-  documentSnapshot Json?     @map("document_snapshot") @db.JsonB
-  deliveryReference String? @map("delivery_reference") @db.VarChar(255)
-  deliveryNote      String? @map("delivery_note") @db.VarChar(1000)
+  documentSnapshot  Json?     @map("document_snapshot") @db.JsonB
+  deliveryReference String?   @map("delivery_reference") @db.VarChar(255)
+  deliveryNote      String?   @map("delivery_note") @db.VarChar(1000)
   recordedAt        DateTime? @default(now()) @map("recorded_at") @db.Timestamptz(6)
 
   business             Business              @relation("purchase_receipts_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -1073,28 +1073,28 @@ model PurchaseReceipt {
 
 /// Canonical supplier payment. Cash/Bank projections reference this event; legacy evidence stays unknown.
 model SupplierPayment {
-  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  businessId String @map("business_id") @db.Uuid
-  supplierId String @map("supplier_id") @db.Uuid
-  receiptId String @map("receipt_id") @db.Uuid
-  paymentRequestId String @unique @map("payment_request_id") @db.Uuid
-  amount Decimal @db.Decimal(14, 2)
-  paymentMethod String? @map("payment_method") @db.VarChar(20)
-  paidAt DateTime? @map("paid_at") @db.Timestamptz(6)
-  paymentReference String? @map("payment_reference") @db.VarChar(255)
-  recipient String? @db.VarChar(255)
-  bankSource String? @map("bank_source") @db.VarChar(255)
-  evidence Json @default("[]") @db.JsonB
-  status String @default("POSTED") @db.VarChar(20)
-  legacy Boolean @default(false)
-  createdBy String @map("created_by") @db.Uuid
-  createdAt DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
-  cashTransactionId String? @unique @map("cash_transaction_id") @db.Uuid
-  cashVoucherId String? @unique @map("cash_voucher_id") @db.Uuid
-  reversedAt DateTime? @map("reversed_at") @db.Timestamptz(6)
-  reversedBy String? @map("reversed_by") @db.Uuid
-  reversalReason String? @map("reversal_reason") @db.VarChar(1000)
-  reversalCashTransactionId String? @unique @map("reversal_cash_transaction_id") @db.Uuid
+  id                        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId                String    @map("business_id") @db.Uuid
+  supplierId                String    @map("supplier_id") @db.Uuid
+  receiptId                 String    @map("receipt_id") @db.Uuid
+  paymentRequestId          String    @unique @map("payment_request_id") @db.Uuid
+  amount                    Decimal   @db.Decimal(14, 2)
+  paymentMethod             String?   @map("payment_method") @db.VarChar(20)
+  paidAt                    DateTime? @map("paid_at") @db.Timestamptz(6)
+  paymentReference          String?   @map("payment_reference") @db.VarChar(255)
+  recipient                 String?   @db.VarChar(255)
+  bankSource                String?   @map("bank_source") @db.VarChar(255)
+  evidence                  Json      @default("[]") @db.JsonB
+  status                    String    @default("POSTED") @db.VarChar(20)
+  legacy                    Boolean   @default(false)
+  createdBy                 String    @map("created_by") @db.Uuid
+  createdAt                 DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
+  cashTransactionId         String?   @unique @map("cash_transaction_id") @db.Uuid
+  cashVoucherId             String?   @unique @map("cash_voucher_id") @db.Uuid
+  reversedAt                DateTime? @map("reversed_at") @db.Timestamptz(6)
+  reversedBy                String?   @map("reversed_by") @db.Uuid
+  reversalReason            String?   @map("reversal_reason") @db.VarChar(1000)
+  reversalCashTransactionId String?   @unique @map("reversal_cash_transaction_id") @db.Uuid
 
   @@index([businessId, receiptId, createdAt])
   @@map("supplier_payments")
@@ -1102,53 +1102,53 @@ model SupplierPayment {
 
 /// Explicit use of excess credit from one receipt on another receipt of the same supplier.
 model SupplierCreditTransfer {
-  id String @id @db.Uuid
-  businessId String @map("business_id") @db.Uuid
-  supplierId String @map("supplier_id") @db.Uuid
-  sourceReceiptId String @map("source_receipt_id") @db.Uuid
-  targetReceiptId String @map("target_receipt_id") @db.Uuid
-  amount Decimal @db.Decimal(14, 2)
-  reason String @db.VarChar(1000)
-  createdBy String @map("created_by") @db.Uuid
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  id              String   @id @db.Uuid
+  businessId      String   @map("business_id") @db.Uuid
+  supplierId      String   @map("supplier_id") @db.Uuid
+  sourceReceiptId String   @map("source_receipt_id") @db.Uuid
+  targetReceiptId String   @map("target_receipt_id") @db.Uuid
+  amount          Decimal  @db.Decimal(14, 2)
+  reason          String   @db.VarChar(1000)
+  createdBy       String   @map("created_by") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   @@index([businessId, supplierId])
   @@map("supplier_credit_transfers")
 }
 
 model SupplierDebtAudit {
-  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  businessId String @map("business_id") @db.Uuid
-  supplierId String @map("supplier_id") @db.Uuid
-  action String @db.VarChar(50)
-  detail Json @db.JsonB
-  createdBy String @map("created_by") @db.Uuid
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId String   @map("business_id") @db.Uuid
+  supplierId String   @map("supplier_id") @db.Uuid
+  action     String   @db.VarChar(50)
+  detail     Json     @db.JsonB
+  createdBy  String   @map("created_by") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   @@index([businessId, supplierId, createdAt])
   @@map("supplier_debt_audits")
 }
 
 model PurchaseReceiptItem {
-  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  receiptId        String   @map("receipt_id") @db.Uuid
-  poItemId         String?  @map("po_item_id") @db.Uuid
-  variantId        String   @map("variant_id") @db.Uuid
-  lotItemId        String?  @map("lot_item_id") @db.Uuid
+  id                    String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  receiptId             String   @map("receipt_id") @db.Uuid
+  poItemId              String?  @map("po_item_id") @db.Uuid
+  variantId             String   @map("variant_id") @db.Uuid
+  lotItemId             String?  @map("lot_item_id") @db.Uuid
   /// SQL CHECK (received_qty > 0); can ap dung bang SQL rieng.
-  receivedQty      Int      @map("received_qty")
+  receivedQty           Int      @map("received_qty")
   /// SQL CHECK (actual_cost >= 0); can ap dung bang SQL rieng.
-  actualCost       Decimal  @map("actual_cost") @db.Decimal(12, 2)
+  actualCost            Decimal  @map("actual_cost") @db.Decimal(12, 2)
   /// Actual received packaging, independent of the production lot and of the PO packaging.
-  purchaseUnit     String?  @map("purchase_unit") @db.VarChar(50)
-  purchaseQty      Int?     @map("purchase_qty")
-  unitsPerPurchase Int?     @map("units_per_purchase")
-  purchasePrice    Decimal? @map("purchase_price") @db.Decimal(12, 2)
-  purchaseGroup    String?  @map("purchase_group") @db.VarChar(100)
+  purchaseUnit          String?  @map("purchase_unit") @db.VarChar(50)
+  purchaseQty           Int?     @map("purchase_qty")
+  unitsPerPurchase      Int?     @map("units_per_purchase")
+  purchasePrice         Decimal? @map("purchase_price") @db.Decimal(12, 2)
+  purchaseGroup         String?  @map("purchase_group") @db.VarChar(100)
   /// The near-expiry return terms this lot was bought on, copied from the supplier's catalog when it was received and
   /// editable afterwards. Null: not stated (treated as no return). SQL CHECK as on supplier_products.
-  nearExpiryReturnable Boolean? @map("near_expiry_returnable")
-  nearExpiryRefundPct  Decimal? @map("near_expiry_refund_pct") @db.Decimal(5, 2)
+  nearExpiryReturnable  Boolean? @map("near_expiry_returnable")
+  nearExpiryRefundPct   Decimal? @map("near_expiry_refund_pct") @db.Decimal(5, 2)
   /// The days-left window the lot can be returned in, copied from the supplier's policy. Null on a returnable line:
   /// received before windows were kept; the handling mark is then the window.
   nearExpiryMinDays     Int?     @map("near_expiry_min_days")
@@ -1156,7 +1156,7 @@ model PurchaseReceiptItem {
   /// The policy's minimum order for this SKU when the line was received. A line whose order fell short is kept as not returnable.
   nearExpiryMinOrderQty Int?     @map("near_expiry_min_order_qty")
   /// SQL GENERATED from purchase quantity/price when present, otherwise received_qty * actual_cost.
-  subtotal         Decimal? @default(dbgenerated()) @db.Decimal(14, 2)
+  subtotal              Decimal? @default(dbgenerated()) @db.Decimal(14, 2)
 
   receipt PurchaseReceipt    @relation("purchase_receipt_items_receipt_id", fields: [receiptId], references: [id], onDelete: Cascade, onUpdate: NoAction)
   poItem  PurchaseOrderItem? @relation("purchase_receipt_items_po_item_id", fields: [poItemId], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -1191,14 +1191,14 @@ model VendorReturn {
 }
 
 model VendorReturnItem {
-  id              String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  returnId        String  @map("return_id") @db.Uuid
-  variantId       String  @map("variant_id") @db.Uuid
-  lotItemId       String? @map("lot_item_id") @db.Uuid
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  returnId        String   @map("return_id") @db.Uuid
+  variantId       String   @map("variant_id") @db.Uuid
+  lotItemId       String?  @map("lot_item_id") @db.Uuid
   /// SQL CHECK (return_qty > 0); can ap dung bang SQL rieng.
-  returnQty       Int     @map("return_qty")
+  returnQty       Int      @map("return_qty")
   /// SQL CHECK (return_unit_price >= 0); can ap dung bang SQL rieng.
-  returnUnitPrice Decimal @map("return_unit_price") @db.Decimal(12, 2)
+  returnUnitPrice Decimal  @map("return_unit_price") @db.Decimal(12, 2)
   /// The cost of one returned unit when the slip was made (lot receipt cost, else SKU cost). NULL on older slips.
   unitCost        Decimal? @map("unit_cost") @db.Decimal(24, 12)
 
@@ -1395,34 +1395,34 @@ model CashShiftCloseReview {
 }
 
 model Order {
-  id                   String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  businessId           String    @map("business_id") @db.Uuid
-  shiftId              String    @map("shift_id") @db.Uuid
-  orderCode            String    @map("order_code") @db.VarChar(50)
-  customerId           String?   @map("customer_id") @db.Uuid
-  cashierId            String    @map("cashier_id") @db.Uuid
+  id                    String                     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId            String                     @map("business_id") @db.Uuid
+  shiftId               String                     @map("shift_id") @db.Uuid
+  orderCode             String                     @map("order_code") @db.VarChar(50)
+  customerId            String?                    @map("customer_id") @db.Uuid
+  cashierId             String                     @map("cashier_id") @db.Uuid
   /// SQL CHECK (total_gross_amount >= 0); can ap dung bang SQL rieng.
-  totalGrossAmount     Decimal   @map("total_gross_amount") @db.Decimal(12, 2)
+  totalGrossAmount      Decimal                    @map("total_gross_amount") @db.Decimal(12, 2)
   /// SQL CHECK (discount_amount >= 0); can ap dung bang SQL rieng.
-  discountAmount       Decimal   @default(0) @map("discount_amount") @db.Decimal(12, 2)
+  discountAmount        Decimal                    @default(0) @map("discount_amount") @db.Decimal(12, 2)
   /// SQL CHECK (total_net_amount >= 0); can ap dung bang SQL rieng.
-  totalNetAmount       Decimal   @map("total_net_amount") @db.Decimal(12, 2)
+  totalNetAmount        Decimal                    @map("total_net_amount") @db.Decimal(12, 2)
   /// SQL CHECK (total_cogs_amount >= 0); can ap dung bang SQL rieng.
-  totalCogsAmount      Decimal   @default(0) @map("total_cogs_amount") @db.Decimal(12, 2)
-  grossProfit          Decimal   @default(0) @map("gross_profit") @db.Decimal(12, 2)
+  totalCogsAmount       Decimal                    @default(0) @map("total_cogs_amount") @db.Decimal(12, 2)
+  grossProfit           Decimal                    @default(0) @map("gross_profit") @db.Decimal(12, 2)
   /// SQL CHECK (status IN ('DRAFT', 'COMPLETED', 'CANCELLED')); can ap dung bang SQL rieng.
-  status               String    @default("COMPLETED") @db.VarChar(30)
-  exchangeFromReturnId String?   @map("exchange_from_return_id") @db.Uuid
-  promotionId          String?   @map("promotion_id") @db.Uuid
-  promotionSnapshot    Json?     @map("promotion_snapshot") @db.JsonB
-  payosOrderCode       String?   @unique(map: "uq_orders_payos_code") @map("payos_order_code") @db.VarChar(16)
-  bankTransferQr      String?   @map("bank_transfer_qr") @db.Text
-  bankTransferReference String? @map("bank_transfer_reference") @db.VarChar(25)
-  payosPayment         Json?     @map("payos_payment") @db.JsonB
-  payosConnectionId    String? @map("payos_connection_id") @db.Uuid
-  payosConnection BusinessPaymentConnection? @relation(fields: [payosConnectionId], references: [id], onDelete: Restrict)
-  paymentAttentionAt DateTime? @map("payment_attention_at") @db.Timestamptz(6)
-  createdAt            DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
+  status                String                     @default("COMPLETED") @db.VarChar(30)
+  exchangeFromReturnId  String?                    @map("exchange_from_return_id") @db.Uuid
+  promotionId           String?                    @map("promotion_id") @db.Uuid
+  promotionSnapshot     Json?                      @map("promotion_snapshot") @db.JsonB
+  payosOrderCode        String?                    @unique(map: "uq_orders_payos_code") @map("payos_order_code") @db.VarChar(16)
+  bankTransferQr        String?                    @map("bank_transfer_qr") @db.Text
+  bankTransferReference String?                    @map("bank_transfer_reference") @db.VarChar(25)
+  payosPayment          Json?                      @map("payos_payment") @db.JsonB
+  payosConnectionId     String?                    @map("payos_connection_id") @db.Uuid
+  payosConnection       BusinessPaymentConnection? @relation(fields: [payosConnectionId], references: [id], onDelete: Restrict)
+  paymentAttentionAt    DateTime?                  @map("payment_attention_at") @db.Timestamptz(6)
+  createdAt             DateTime?                  @default(now()) @map("created_at") @db.Timestamptz(6)
 
   business            Business             @relation("orders_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   shift               CashShift            @relation("orders_shift_id", fields: [shiftId], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -1632,24 +1632,27 @@ model StockAuditItem {
 /// asks for another count. The row is a copy of the numbers as they were then, not a link to the
 /// live row, so the history does not change when the live row does.
 model StockAuditItemHistory {
-  id                String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  businessId        String   @map("business_id") @db.Uuid
-  itemId            String   @map("item_id") @db.Uuid
-  auditId           String   @map("audit_id") @db.Uuid
+  id                   String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId           String    @map("business_id") @db.Uuid
+  itemId               String    @map("item_id") @db.Uuid
+  auditId              String    @map("audit_id") @db.Uuid
   /// The nth time this row was recorded. The pair (item, revision) is unique.
-  revision          Int
+  revision             Int
   /// APPROVED | REJECTED | RECOUNT
-  action            String   @db.VarChar(30)
+  action               String    @db.VarChar(30)
   /// Why the owner sent the row back, when they did.
-  reason            String?  @db.Text
+  reason               String?   @db.Text
   /// The owner who made the decision.
-  actorId           String   @map("actor_id") @db.Uuid
+  actorId              String    @map("actor_id") @db.Uuid
   /// The row's numbers at the moment of the record.
-  snapshotQty       Int      @map("snapshot_qty")
-  countedQty        Int      @map("counted_qty")
-  countedDamagedQty Int      @map("counted_damaged_qty")
-  discrepancyReason String?  @map("discrepancy_reason") @db.Text
-  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  snapshotQty          Int       @map("snapshot_qty")
+  countedQty           Int       @map("counted_qty")
+  countedDamagedQty    Int       @map("counted_damaged_qty")
+  discrepancyReason    String?   @map("discrepancy_reason") @db.Text
+  /// The lot's own dates at that moment, used as the fallback for the counters' dates.
+  lotExpirationDate    DateTime? @map("lot_expiration_date") @db.Date
+  lotManufacturingDate DateTime? @map("lot_manufacturing_date") @db.Date
+  createdAt            DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
 
   business Business                     @relation("stock_audit_item_histories_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   item     StockAuditItem               @relation("stock_audit_item_histories_item_id", fields: [itemId], references: [id], onDelete: Cascade, onUpdate: NoAction)
@@ -1665,13 +1668,16 @@ model StockAuditItemHistory {
 /// What each counter had counted at the moment of the record. Without this the history would only
 /// say that the row was sent back, not what the two people had found.
 model StockAuditItemHistoryCount {
-  id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  historyId         String    @map("history_id") @db.Uuid
-  counterUserId     String    @map("counter_user_id") @db.Uuid
-  countedQty        Int       @map("counted_qty")
-  countedDamagedQty Int       @map("counted_damaged_qty")
-  discrepancyReason String?   @map("discrepancy_reason") @db.Text
-  submittedAt       DateTime? @map("submitted_at") @db.Timestamptz(6)
+  id                      String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  historyId               String    @map("history_id") @db.Uuid
+  counterUserId           String    @map("counter_user_id") @db.Uuid
+  countedQty              Int       @map("counted_qty")
+  countedDamagedQty       Int       @map("counted_damaged_qty")
+  discrepancyReason       String?   @map("discrepancy_reason") @db.Text
+  /// Correction of the counter's expiry / manufacturing date at that moment.
+  newLotExpirationDate    DateTime? @map("new_lot_expiration_date") @db.Date
+  newLotManufacturingDate DateTime? @map("new_lot_manufacturing_date") @db.Date
+  submittedAt             DateTime? @map("submitted_at") @db.Timestamptz(6)
 
   history     StockAuditItemHistory @relation("stock_audit_item_history_counts_history_id", fields: [historyId], references: [id], onDelete: Cascade, onUpdate: NoAction)
   counterUser User                  @relation("stock_audit_item_history_counts_counter_user_id", fields: [counterUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -1812,16 +1818,16 @@ model ScrapOrder {
   /// Which employee's count the Owner used on a CONFLICT. SQL CHECK (count_source_chosen IN ('CREATOR','SECOND_COUNTER')).
   countSourceChosen   String?   @map("count_source_chosen") @db.VarChar(20)
 
-  business        Business          @relation("scrap_orders_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  variant         ProductVariant    @relation("scrap_orders_variant_id", fields: [variantId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  lotItem         ProductLotItem?   @relation("scrap_orders_lot_item_id", fields: [lotItemId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  createdByUser   User              @relation("scrap_orders_created_by", fields: [createdBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  secondCounterUser User?           @relation("scrap_orders_second_counter_by", fields: [secondCounterUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  approvedByUser  User?             @relation("scrap_orders_approved_by", fields: [approvedBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  rejectedByUser  User?             @relation("scrap_orders_rejected_by", fields: [rejectedBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  cancelledByUser User?             @relation("scrap_orders_cancelled_by", fields: [cancelledBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  images          ScrapOrderImage[] @relation("scrap_order_images_scrap_order_id")
-  counts          ScrapOrderCount[] @relation("scrap_order_counts_order_id")
+  business          Business          @relation("scrap_orders_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  variant           ProductVariant    @relation("scrap_orders_variant_id", fields: [variantId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  lotItem           ProductLotItem?   @relation("scrap_orders_lot_item_id", fields: [lotItemId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  createdByUser     User              @relation("scrap_orders_created_by", fields: [createdBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  secondCounterUser User?             @relation("scrap_orders_second_counter_by", fields: [secondCounterUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  approvedByUser    User?             @relation("scrap_orders_approved_by", fields: [approvedBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  rejectedByUser    User?             @relation("scrap_orders_rejected_by", fields: [rejectedBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  cancelledByUser   User?             @relation("scrap_orders_cancelled_by", fields: [cancelledBy], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  images            ScrapOrderImage[] @relation("scrap_order_images_scrap_order_id")
+  counts            ScrapOrderCount[] @relation("scrap_order_counts_order_id")
 
   @@unique([businessId, scrapCode], map: "uq_scrap_tenant_code")
   @@map("scrap_orders")
@@ -2146,17 +2152,17 @@ model AiReplenishmentItem {
 }
 
 model AiAlertHide {
-  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  businessId String   @map("business_id") @db.Uuid
-  variantId  String   @map("variant_id") @db.Uuid
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessId  String   @map("business_id") @db.Uuid
+  variantId   String   @map("variant_id") @db.Uuid
   /// out_of_stock | expiry | excess | declining
-  alertGroup String   @map("alert_group") @db.VarChar(20)
+  alertGroup  String   @map("alert_group") @db.VarChar(20)
   /// Only for per-lot alerts (expiry); empty otherwise.
-  lotItemId  String?  @map("lot_item_id") @db.Uuid
+  lotItemId   String?  @map("lot_item_id") @db.Uuid
   /// The first day the alert shows again; hidden while today is before it. At most 28 days ahead.
   hiddenUntil DateTime @map("hidden_until") @db.Date
-  createdBy  String?  @map("created_by") @db.Uuid
-  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  createdBy   String?  @map("created_by") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   // Unique per (business, variant, group, COALESCE(lot item, nil uuid)) through a SQL index.
   @@index([businessId, hiddenUntil], map: "idx_ai_alert_hides_business")
@@ -2574,24 +2580,25 @@ model LotQuarantineEvent {
 
 /// New movements only. Existing cost/stock form the opening baseline; historical sales are never rewritten.
 model InventoryCostEvent {
-  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  sequence BigInt @default(autoincrement())
-  businessId String @map("business_id") @db.Uuid
-  variantId String @map("variant_id") @db.Uuid
-  quantityBefore Int @map("quantity_before")
-  quantityChanged Int @map("quantity_changed")
-  quantityAfter Int @map("quantity_after")
-  valueBefore Decimal @map("value_before") @db.Decimal(24, 2)
-  valueChanged Decimal @map("value_changed") @db.Decimal(24, 2)
-  valueAfter Decimal @map("value_after") @db.Decimal(24, 2)
-  costBefore Decimal @map("cost_before") @db.Decimal(24, 12)
-  costAfter Decimal @map("cost_after") @db.Decimal(24, 12)
-  referenceDocType String @map("reference_doc_type") @db.VarChar(60)
-  referenceDocId String @map("reference_doc_id") @db.Uuid
-  createdBy String? @map("created_by") @db.Uuid
-  reason String?
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  variant ProductVariant @relation(fields: [businessId, variantId], references: [businessId, id], onDelete: Restrict, map: "inventory_cost_events_variant_fkey")
+  id               String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  sequence         BigInt         @default(autoincrement())
+  businessId       String         @map("business_id") @db.Uuid
+  variantId        String         @map("variant_id") @db.Uuid
+  quantityBefore   Int            @map("quantity_before")
+  quantityChanged  Int            @map("quantity_changed")
+  quantityAfter    Int            @map("quantity_after")
+  valueBefore      Decimal        @map("value_before") @db.Decimal(24, 2)
+  valueChanged     Decimal        @map("value_changed") @db.Decimal(24, 2)
+  valueAfter       Decimal        @map("value_after") @db.Decimal(24, 2)
+  costBefore       Decimal        @map("cost_before") @db.Decimal(24, 12)
+  costAfter        Decimal        @map("cost_after") @db.Decimal(24, 12)
+  referenceDocType String         @map("reference_doc_type") @db.VarChar(60)
+  referenceDocId   String         @map("reference_doc_id") @db.Uuid
+  createdBy        String?        @map("created_by") @db.Uuid
+  reason           String?
+  createdAt        DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  variant          ProductVariant @relation(fields: [businessId, variantId], references: [businessId, id], onDelete: Restrict, map: "inventory_cost_events_variant_fkey")
+
   @@index([businessId, variantId, sequence])
   @@map("inventory_cost_events")
 }

@@ -2409,6 +2409,9 @@ class AuditService {
         countedQty: true,
         countedDamagedQty: true,
         discrepancyReason: true,
+        newLotExpirationDate: true,
+        newLotManufacturingDate: true,
+        lotItem: { select: { expirationDate: true, manufacturingDate: true } },
         counts: {
           select: {
             id: true,
@@ -2416,6 +2419,8 @@ class AuditService {
             countedQty: true,
             countedDamagedQty: true,
             discrepancyReason: true,
+            newLotExpirationDate: true,
+            newLotManufacturingDate: true,
             submittedAt: true,
           },
         },
@@ -2444,12 +2449,16 @@ class AuditService {
         countedQty: item.countedQty,
         countedDamagedQty: item.countedDamagedQty,
         discrepancyReason: item.discrepancyReason,
+        lotExpirationDate: item.lotItem?.expirationDate ?? null,
+        lotManufacturingDate: item.lotItem?.manufacturingDate ?? null,
         counts: {
           create: item.counts.map((count) => ({
             counterUserId: count.counterUserId,
             countedQty: count.countedQty,
             countedDamagedQty: count.countedDamagedQty,
             discrepancyReason: count.discrepancyReason,
+            newLotExpirationDate: count.newLotExpirationDate,
+            newLotManufacturingDate: count.newLotManufacturingDate,
             submittedAt: count.submittedAt,
           })),
         },
@@ -3102,6 +3111,25 @@ class AuditService {
     }
 
     const formattedItem = formatAuditItem(item, viewer.id, viewerIsOwner);
+    // Once a row is decided, its photos are archived into the latest history entry and the live
+    // count gallery is empty. Attach that round's signed photos back to each counter's card so the
+    // owner still sees both employees' evidence, while staff only ever receive their own.
+    const latestHistory = await prisma.stockAuditItemHistory.findFirst({
+      where: { businessId, itemId },
+      orderBy: { revision: "desc" },
+      select: { id: true },
+    });
+    if (latestHistory) {
+      const filedImages = await imageService.listImagesForHistories(businessId, [latestHistory.id]);
+      for (const count of formattedItem.counts) {
+        if (count.images.length > 0) continue;
+        const visible = viewerIsOwner || count.counterUserId === viewer.id;
+        if (!visible) continue;
+        count.images = (filedImages.get(latestHistory.id) ?? []).filter(
+          (image) => image.uploadedBy === count.counterUserId,
+        );
+      }
+    }
     return { ...formattedItem, industryType: audit.business?.industryType || null };
   }
 
@@ -3117,7 +3145,10 @@ class AuditService {
 
     const item = await prisma.stockAuditItem.findFirst({
       where: { id: itemId, auditId, audit: { businessId } },
-      select: { id: true },
+      select: {
+        id: true,
+        lotItem: { select: { expirationDate: true, manufacturingDate: true } },
+      },
     });
     if (!item) {
       throw new HttpError(404, "Không tìm thấy dòng kiểm kê.");
@@ -3136,6 +3167,8 @@ class AuditService {
         countedQty: true,
         countedDamagedQty: true,
         discrepancyReason: true,
+        lotExpirationDate: true,
+        lotManufacturingDate: true,
         actor: { select: { id: true, fullName: true, email: true } },
         counts: {
           select: {
@@ -3144,6 +3177,8 @@ class AuditService {
             countedQty: true,
             countedDamagedQty: true,
             discrepancyReason: true,
+            newLotExpirationDate: true,
+            newLotManufacturingDate: true,
             submittedAt: true,
             counterUser: { select: { id: true, fullName: true, email: true } },
           },
@@ -3171,6 +3206,8 @@ class AuditService {
       countedQty: history.countedQty,
       countedDamagedQty: history.countedDamagedQty,
       discrepancyReason: history.discrepancyReason,
+      lotExpirationDate: history.lotExpirationDate ?? item.lotItem?.expirationDate ?? null,
+      lotManufacturingDate: history.lotManufacturingDate ?? item.lotItem?.manufacturingDate ?? null,
       actor: person(history.actor),
       counts: history.counts.map((count) => ({
         id: count.id,
@@ -3179,6 +3216,8 @@ class AuditService {
         countedQty: count.countedQty,
         countedDamagedQty: count.countedDamagedQty,
         discrepancyReason: count.discrepancyReason,
+        newLotExpirationDate: count.newLotExpirationDate,
+        newLotManufacturingDate: count.newLotManufacturingDate,
         submittedAt: count.submittedAt,
       })),
       images: imagesByHistory.get(history.id) ?? [],
