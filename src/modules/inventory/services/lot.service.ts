@@ -552,9 +552,8 @@ export class LotService {
     const pendingDamaged = await this.sumPendingDamaged(businessId, allItems.map((item) => item.id));
     for (const item of allItems) {
       item.damagedAvailable = Math.max(0, item.damaged - (pendingDamaged.get(item.id) ?? 0));
-      // The audit share is capped by what is still available: an approved order may already cover
-      // some of those units, and they must not be offered twice.
-      item.damagedFromAuditAvailable = Math.min(item.damagedFromAudit, item.damagedAvailable);
+      // F07 broken units live in their own pool; only F08 approvals against that pool reduce it.
+      item.damagedFromAuditAvailable = item.damagedFromAudit;
     }
     const matching = allItems.filter((item) => (wanted as string[]).includes(item.effectiveStatus));
 

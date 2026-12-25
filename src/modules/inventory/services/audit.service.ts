@@ -3396,25 +3396,17 @@ class AuditService {
         });
 
         if ((balance?.quantityOnHand ?? 0) !== item.snapshotQty) throw new HttpError(409, "Tồn kho đã khác số dư lúc mở kiểm kê. Cần đối chiếu trước khi áp dụng.");
-        const ownedDiff = item.countedQty + (item.countedDamagedQty ?? 0) - (balance?.quantityOnHand ?? 0) - (balance?.damagedQuantity ?? 0);
+        const ownedDiff = item.countedQty - ((balance?.quantityOnHand ?? 0) + (balance?.damagedQuantity ?? 0) + (balance?.damagedFromAudit ?? 0));
         const valuation = ownedDiff ? await postInventoryCost(tx, { businessId, variantId: item.variantId, quantityChanged: ownedDiff,
           referenceDocType: "STOCK_AUDIT", referenceDocId: audit.id, createdBy: user.id, reason: item.discrepancyReason }) : null;
         if (balance) {
-          // The count reports every broken unit it found, not only the new ones: the share an
-          // earlier count already recorded is replaced, never added twice. F08 lowers the share
-          // when it scraps the units, so what is left is still the count's own contribution.
-          const previousAuditDamaged = Math.min(balance.damagedFromAudit ?? 0, balance.damagedQuantity);
-          const auditDelta = item.countedDamagedQty - previousAuditDamaged;
+          // F07 broken units live in damagedFromAudit ("Hàng lỗi từ kiểm kê"), never in
+          // damagedQuantity ("Hàng lỗi"): the two broken pools stay separate.
           await tx.inventoryBalance.update({
             where: { id: balance.id },
             data: {
               quantityOnHand: item.countedQty,
-              ...(auditDelta > 0
-                ? { damagedQuantity: { increment: auditDelta } }
-                : auditDelta < 0
-                  ? { damagedQuantity: { decrement: -auditDelta } }
-                  : {}),
-              damagedFromAudit: item.countedDamagedQty,
+              damagedFromAudit: item.countedDamagedQty ?? 0,
               updatedAt: new Date(),
             },
           });
@@ -3425,8 +3417,7 @@ class AuditService {
               variantId: item.variantId,
               lotItemId,
               quantityOnHand: item.countedQty,
-              damagedQuantity: item.countedDamagedQty,
-              damagedFromAudit: item.countedDamagedQty,
+              damagedFromAudit: item.countedDamagedQty ?? 0,
             },
           });
         }
