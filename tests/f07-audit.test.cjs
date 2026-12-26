@@ -74,7 +74,7 @@ const resetState = () => {
       scopeType: "ALL",
       auditType: "RE_AUDIT",
       status: "DRAFT",
-      isLockedForAudit: false,
+      isLockedForAudit: true,
       countStartAt: null,
     },
     appliedAudit: { id: AUDIT, auditCode: "AUDIT_2026_0001", status: "DONE", auditType: "RE_AUDIT" },
@@ -510,7 +510,7 @@ test("audit creation rejects an unknown type, a duplicate code and invalid rows"
   assert.equal(wrote("auditCreate"), false, "no audit may be created when validation fails");
 });
 
-test("audit creation produces a draft and locks nothing", async () => {
+test("audit creation produces a draft and freezes its queued lots", async () => {
   state.staffMemberships = [{ userId: STAFF }, { userId: STAFF_2 }];
   const created = await auditService.createAudit(BUSINESS, "auth", {
     items: [
@@ -526,14 +526,19 @@ test("audit creation produces a draft and locks nothing", async () => {
   assert.equal(created.auditCode, "AUDIT_2026_0001");
   assert.equal(created.itemCount, 1);
   assert.equal(created.affectedVariantCount, 1);
+  assert.equal(created.isLockedForAudit, true);
 
-  // A draft locks nothing: the store keeps trading those SKUs while the owner prepares the audit.
-  assert.equal(wrote("variantUpdateMany"), false, "a draft must not lock the variant");
-  assert.equal(wrote("lotItemUpdateMany"), false, "a draft must not lock the lot item");
+  // Queued variants and lots are frozen from the draft onward so F08 cannot scrap them.
+  const variantLock = call("variantUpdateMany")[1];
+  assert.deepEqual(variantLock.where, { id: { in: [VARIANT] } });
+  assert.equal(variantLock.data.isLockedForAudit, true);
+  const lotLock = call("lotItemUpdateMany")[1];
+  assert.deepEqual(lotLock.where, { id: { in: [LOT_ITEM] } });
+  assert.equal(lotLock.data.isLockedForAudit, true);
 
   const create = call("auditCreate")[1];
   assert.equal(create.data.status, "DRAFT");
-  assert.equal(create.data.isLockedForAudit, false);
+  assert.equal(create.data.isLockedForAudit, true);
   assert.equal(create.data.countStartAt, null);
 
   const item = call("itemCreateMany")[1].data[0];

@@ -114,6 +114,7 @@ const resetState = () => {
     sourceGroups: [],
     lossAggregate: { _sum: { totalLossValue: null } },
     variantLock: { isLockedForAudit: false },
+    inProgressAuditItem: null,
     // The membership of the employee the Owner hands a lot over to.
     membership: { role: { code: "STAFF" } },
   };
@@ -236,6 +237,12 @@ const db = {
       return { count: args?.data?.length ?? 0 };
     },
   },
+  stockAuditItem: {
+    findFirst: async (args) => {
+      calls.push(["stockAuditItemFindFirst", args]);
+      return state.inProgressAuditItem ?? null;
+    },
+  },
   inventoryLedger: {
     count: async () => 0,
     create: async (args) => {
@@ -344,7 +351,7 @@ test("only a staff member can open a scrap order for an expired lot", async () =
   );
 
   // A lot that still has shelf life is not expired, so it cannot be scrapped.
-  state.lotItem = { ...state.lotItem, status: "UNUSABLE", expirationDate: new Date("2027-01-01T00:00:00Z") };
+  state.lotItem = { ...state.lotItem, status: "UNUSABLE", expirationDate: new Date(Date.now() + 90 * 86_400_000) };
   await rejects(
     () => service.createScrapOrder(BUSINESS, staffActor, { lotItemId: LOT_ITEM, ...dossier }, [{ buffer: jpeg }]),
     409,
@@ -698,6 +705,17 @@ test("a SKU locked for a stock audit cannot be quarantined, scrapped or have a s
     409,
   );
   assert.equal(uploads.length, 0, "no photo is uploaded for a locked SKU");
+
+  state.lotItem = { ...state.lotItem, variant: { ...state.lotItem.variant, isLockedForAudit: false } };
+  state.inProgressAuditItem = { id: "audit-item-1" };
+  await rejects(
+    () => service.createScrapOrder(BUSINESS, staffActor, { lotItemId: LOT_ITEM, ...dossier }, [{ buffer: jpeg }]),
+    409,
+  );
+  await rejects(
+    () => scrapTaskService.assignScrapTask(BUSINESS, ownerActor, { lotItemId: LOT_ITEM, assignedToUserId: STAFF }),
+    409,
+  );
 });
 
 test("a lot the Owner handed to one employee is reserved for that employee", async () => {
