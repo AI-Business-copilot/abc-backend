@@ -131,6 +131,11 @@ export interface ForecastDetails {
   /** What each of the 28 days of the model's forecast was multiplied by for them (1 = nothing); absent from older services. */
   factorMultipliers?: number[];
   /**
+   * The weekday part of `factorMultipliers`, rescaled for this product so each week keeps the model's total: the weekday
+   * factor only shares the week out. Absent from older services and when no weekday factor applies.
+   */
+  weekdayMultipliers?: number[];
+  /**
    * The ranges as the service gave them, kept when the shop's own calibration moved `quantiles`, with which kind of week each
    * window was calibrated as; set by the analysis. Later calibrations learn from these, never from ranges already moved.
    */
@@ -168,14 +173,20 @@ export interface ForecastCorrection {
   recent?: number;
   /** The weeks' total sold over their total forecast, and the band chance alone explains at those sales; null with nothing sold. */
   noise?: { ratio: number; low: number; high: number } | null;
-  /** The decision at each past week the service scores (its last known day): the level correction the forecast of that week got. */
-  past?: Array<{ asOf: string; scale: number; reason: CorrectionReason }>;
+  /**
+   * The decision at each past week the service scores (its last known day): the level correction the forecast of that week
+   * got, with the weeks and figures it was decided on, so the screen can show why.
+   */
+  past?: PastDecision[];
   /**
    * Set while the correction waits for weeks because the forecast service changed model: the first day the current model
    * forecast this product. The weeks of the earlier model were set aside (`levelWindows`).
    */
   modelSince?: string;
 }
+
+/** A past week's level decision: what it was and what it was read from, as known on `asOf`. */
+export type PastDecision = { asOf: string } & Omit<ForecastCorrection, "past" | "modelSince">;
 
 export interface CorrectionWeek { from: string; to: string; days: number; actual: number; predicted: number }
 

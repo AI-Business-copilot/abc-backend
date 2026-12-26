@@ -40,7 +40,8 @@ export function pastCorrections(
 
 /**
  * The level decision each product's forecast of each past scored week got, newest first, with the decision of today on top:
- * what the screen shows so the owner sees from which week the forecast was corrected, and why not before.
+ * what the screen shows so the owner sees from which week the forecast was corrected, and on which earlier weeks each
+ * decision rests.
  */
 export function withPastDecisions(
   asOf: string, corrections: ReadonlyMap<string, ForecastCorrection>, windows: ReadonlyMap<string, readonly CorrectionWindow[]>,
@@ -51,8 +52,7 @@ export function withPastDecisions(
     for (let step = 1; step <= BACKTEST_WINDOWS; step++) {
       const cut = addDays(asOf, -WEEK_DAYS * step);
       const known = (windows.get(id) ?? []).filter((window) => addDays(window.asOf, WEEK_DAYS) <= cut);
-      const decision = computeCorrection(known);
-      past.push({ asOf: cut, scale: decision.scale, reason: decision.reason });
+      past.push({ asOf: cut, ...computeCorrection(known) });
     }
     result.set(id, { ...correction, past });
   }

@@ -206,6 +206,16 @@ export function parseForecastResponseV2(value: unknown, requestId: string, asOf:
         return number >= 0.5 - EPSILON && number <= 2 + EPSILON ? number : fail();
       });
     }
+    // The weekday part of those, rescaled by the service for this product so each week keeps its total; older services
+    // leave it out, and it is null when no weekday factor applies.
+    let weekdayMultipliers: number[] | undefined;
+    if (row.weekday_multipliers !== undefined && row.weekday_multipliers !== null) {
+      if (!Array.isArray(row.weekday_multipliers) || row.weekday_multipliers.length !== HORIZON) return fail();
+      weekdayMultipliers = row.weekday_multipliers.map((value: unknown) => {
+        const number = nonnegative(value);
+        return number > 0 && number <= 4 ? number : fail();
+      });
+    }
     output.set(row.variant_id, {
       status: "OK", seriesDays, reason: null, model, modelVersion, datasetKind,
       dailyRate: predicted.d28 / HORIZON, dailySigma: nonnegative(row.daily_sigma),
@@ -217,6 +227,7 @@ export function parseForecastResponseV2(value: unknown, requestId: string, asOf:
         quantiles: bands, drivers: drivers(row.drivers), events: events(row.events), selectionReason,
         backtest: backtest(row.backtest), ...(line ? { reference: line } : {}), warnings: stringList(row.warnings), calibrationScale: nonnegative(row.calibration_scale),
         ...(factorMultipliers ? { factorMultipliers } : {}),
+        ...(weekdayMultipliers ? { weekdayMultipliers } : {}),
       },
     });
   }

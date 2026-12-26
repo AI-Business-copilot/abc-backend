@@ -286,6 +286,11 @@ test("the factors the service applied are kept; a service that does not report t
   for (const bad of [Array(27).fill(1), [3, ...Array(27).fill(1)], [-1, ...Array(27).fill(1)]]) {
     assert.throws(() => parseForecastResponseV2(envelope([okResult("v", { factor_multipliers: bad })]), "r", "2026-01-31", lengths), /không hợp lệ/);
   }
+  // The weekday part, rescaled for the product so each week keeps its total, is kept too; null or left out, there is none.
+  const weekdays = Array.from({ length: 28 }, (_, index) => [0.95, 0.95, 1, 1, 1, 1.08, 1.02][index % 7]);
+  assert.deepEqual(parseForecastResponseV2(envelope([okResult("v", { weekday_multipliers: weekdays })]), "r", "2026-01-31", lengths).get("v").details.weekdayMultipliers, weekdays);
+  assert.equal(parseForecastResponseV2(envelope([okResult("v", { weekday_multipliers: null })]), "r", "2026-01-31", lengths).get("v").details.weekdayMultipliers, undefined);
+  assert.throws(() => parseForecastResponseV2(envelope([okResult("v", { weekday_multipliers: Array(27).fill(1) })]), "r", "2026-01-31", lengths), /không hợp lệ/);
 });
 
 test("a product's factors are sent with it and kept beside its forecast", async (t) => {
@@ -652,4 +657,8 @@ test("the decision of today carries the decision each past scored week got, so t
     ["2026-01-25", "NOT_ENOUGH_WINDOWS"], ["2026-01-18", "NOT_ENOUGH_WINDOWS"],
   ]);
   assert.ok(past[0].scale > 1 && past[2].scale === 1);
+  // Each decision carries the weeks it read, only those ended before its own week, so the screen can show why.
+  assert.deepEqual(past[0].weeks.map((week) => week.from), ["2026-02-15", "2026-02-08", "2026-02-01"]);
+  assert.equal(past[0].windows, 3);
+  assert.deepEqual(past[3].weeks, []);
 });
