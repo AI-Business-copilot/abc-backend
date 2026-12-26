@@ -167,7 +167,7 @@ function readServiceLevel(source: unknown, fallback: number): number {
   const value = valueAt(source, "forecast.serviceLevelPct");
   if (value === undefined) return fallback;
   if (typeof value !== "number" || !(value in SERVICE_LEVEL_Z)) {
-    throw new HttpError(400, `Mức phục vụ chỉ nhận một trong các giá trị: ${SERVICE_LEVELS.join(", ")}%.`);
+    throw new HttpError(400, `Mức đáp ứng mục tiêu chỉ nhận một trong các giá trị: ${SERVICE_LEVELS.join(", ")}%.`);
   }
   return value;
 }
