@@ -2488,6 +2488,26 @@ class AuditService {
     }
   }
 
+  /**
+   * Detach filed history photos from their count rows before those rows are deleted.
+   * Without this, the count FK cascade removes evidence that belongs to history.
+   */
+  private async detachHistoryImages(
+    db: DbClient,
+    businessId: string,
+    itemId: string,
+  ) {
+    await db.stockAuditItemCountImage.updateMany({
+      where: {
+        businessId,
+        historyId: { not: null },
+        count: { itemId },
+        countId: { not: null },
+      },
+      data: { countId: null },
+    });
+  }
+
   async submitAuditItem(
     businessId: string,
     authUserId: string,
@@ -2723,22 +2743,30 @@ class AuditService {
     // The history is written before the numbers are cleared, so it keeps what was counted.
     await this.recordItemHistory(prisma, businessId, itemId, "REJECTED", user.id, reason);
 
+    // A rejected row starts over like a fresh assignment: keep the old numbers and photos in the
+    // history entry written above, then delete the live count rows so the employee cards show
+    // dashes (not zero) and no old photos. Detach filed photos from the count rows first so the
+    // count delete does not cascade away the history's evidence.
+    await this.detachHistoryImages(prisma, businessId, itemId);
+    await prisma.stockAuditItemCount.deleteMany({
+      where: { itemId },
+    });
+
     await prisma.stockAuditItem.update({
       where: { id: itemId },
       data: {
         itemStatus: "IN_PROGRESS",
-        rejectionReason: reason,
-        rejectedAt: new Date(),
-        rejectedBy: user.id,
+        countedQty: 0,
+        countedDamagedQty: 0,
+        discrepancyReason: null,
+        newLotExpirationDate: null,
+        newLotManufacturingDate: null,
         submittedAt: null,
         submittedBy: null,
+        rejectedBy: null,
+        rejectedAt: null,
+        rejectionReason: null,
       },
-    });
-
-    // A rejected row is counted again, so the previous numbers no longer count as submitted.
-    await prisma.stockAuditItemCount.updateMany({
-      where: { itemId },
-      data: { submittedAt: null },
     });
 
     return getFormattedItem(prisma, itemId, user.id, true);
@@ -2821,36 +2849,28 @@ class AuditService {
     // The history is written before the numbers are cleared, so it keeps what was counted.
     await this.recordItemHistory(prisma, businessId, itemId, "RECOUNT", user.id, reason);
 
-    // Both counters start over: the old numbers are cleared so neither number can be mistaken
-    // for the new one.
-    await prisma.stockAuditItemCount.updateMany({
+    // Both counters start over like a fresh assignment: the old numbers and photos stay in the
+    // history entry written above, while the live count rows are gone so neither employee sees
+    // zeros or old evidence. Detach filed photos first so history keeps its evidence.
+    await this.detachHistoryImages(prisma, businessId, itemId);
+    await prisma.stockAuditItemCount.deleteMany({
       where: { itemId },
-      data: {
-        submittedAt: null,
-        countedQty: 0,
-        countedDamagedQty: 0,
-        // The old date corrections belong to the old count, so they must not be applied as if
-        // they were part of the new one.
-        newLotExpirationDate: null,
-        newLotManufacturingDate: null,
-      },
     });
 
     await prisma.stockAuditItem.update({
       where: { id: itemId },
       data: {
         itemStatus: "IN_PROGRESS",
-        rejectionReason: reason,
-        rejectedAt: new Date(),
-        rejectedBy: user.id,
-        submittedAt: null,
-        submittedBy: null,
         countedQty: 0,
         countedDamagedQty: 0,
         discrepancyReason: null,
-        // Both counters start over, so the dates they corrected before must be corrected again.
         newLotExpirationDate: null,
         newLotManufacturingDate: null,
+        submittedAt: null,
+        submittedBy: null,
+        rejectedBy: null,
+        rejectedAt: null,
+        rejectionReason: null,
       },
     });
 
