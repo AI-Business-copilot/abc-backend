@@ -773,15 +773,17 @@ test("rejection wants a reason of at most 1000 characters and only accepts a sub
   await rejects(() => auditService.rejectAuditItem(BUSINESS, "auth", AUDIT, ITEM, { reason: "Sai số" }), 409);
 
   state.item = { id: ITEM, itemStatus: "PENDING_APPROVAL" };
-  state.formattedRow = itemRow({ itemStatus: "IN_PROGRESS", rejectionReason: "Sai số" });
+  state.formattedRow = itemRow({ itemStatus: "IN_PROGRESS", rejectionReason: null });
   const result = await auditService.rejectAuditItem(BUSINESS, "auth", AUDIT, ITEM, { reason: "Sai số" });
 
   const data = call("itemUpdate")[1].data;
   assert.equal(data.itemStatus, "IN_PROGRESS");
-  assert.equal(data.rejectionReason, "Sai số");
+  assert.equal(data.rejectionReason, null, "a rejected row returns to a fresh-assignment state");
   assert.equal(data.submittedAt, null);
   assert.equal(data.submittedBy, null);
-  assert.equal(result.rejectionReason, "Sai số");
+  assert.equal(call("countDeleteMany")[1].where.itemId, ITEM, "the old counts are cleared");
+  assert.equal(result.rejectionReason, null);
+  assert.equal(state.histories[0].reason, "Sai số", "the reason is kept in the history");
 });
 
 test("approving the last pending row applies the audit automatically", async () => {
@@ -1341,9 +1343,9 @@ test("the owner sends a disputed row back to both counters for another count", a
   assert.equal(result.itemStatus, "IN_PROGRESS");
   const itemData = call("itemUpdate")[1].data;
   assert.equal(itemData.countedQty, 0, "the old number is cleared so it cannot be mistaken for the new one");
-  assert.equal(itemData.rejectionReason, "Kiểm kê lại");
-  // Both counters start over.
-  assert.equal(call("countUpdateMany")[1].data.countedQty, 0);
+  assert.equal(itemData.rejectionReason, null, "a recounted row returns to a fresh-assignment state");
+  assert.equal(call("countDeleteMany")[1].where.itemId, ITEM, "both counters start over");
+  assert.equal(state.histories[0].reason, "Kiểm kê lại", "the reason is kept in the history");
 });
 
 test("a recount is written to the history before the numbers are cleared", async () => {

@@ -20,7 +20,7 @@ const IMAGE_SELECT = {
 
 type ImageRow = {
   id: string;
-  countId: string;
+  countId: string | null;
   storagePath: string;
   mimeType: string;
   sizeBytes: number;
@@ -32,7 +32,7 @@ type ImageRow = {
 
 export type AuditCountImageDto = {
   id: string;
-  countId: string;
+  countId: string | null;
   mimeType: string;
   sizeBytes: number;
   uploadedBy: string;
@@ -204,7 +204,7 @@ export class AuditImageService {
     if (!row) {
       throw new HttpError(404, "Không tìm thấy ảnh.");
     }
-    if (!viewerIsOwner && row.count.counterUserId !== viewerId) {
+    if (!viewerIsOwner && row.count?.counterUserId !== viewerId) {
       throw new HttpError(403, "Chỉ chủ cửa hàng hoặc người đếm mới xem được ảnh bằng chứng này.");
     }
     const urls = await signUrls([row.storagePath]);
