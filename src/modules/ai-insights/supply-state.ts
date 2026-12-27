@@ -1,7 +1,8 @@
 import { mergeStockoutWithLowStock } from "./engine";
 import { detectLowStock } from "./rules/low-stock";
 import { detectStockoutRisk } from "./rules/stockout-risk";
-import { suggestReplenishment, unsellableLotUnits, type ReplenishmentSuggestion } from "../ai-forecast/replenishment";
+import { suggestReplenishment, type ReplenishmentSuggestion } from "../ai-forecast/replenishment";
+import { sellableStockOf } from "../ai-forecast/sellable-stock";
 import { addDays } from "./snapshot/build-snapshot";
 import { buildStockProjection, type StockProjection } from "./stock-projection";
 import type { Finding, IncomingSupply, InsightSettings, Severity, VariantSnapshot } from "./types";
@@ -28,7 +29,11 @@ export interface SupplyEvaluation {
   /** The quantity to order now, already net of what is on the way. */
   suggestion: ReplenishmentSuggestion | null;
   stockAvailable: number;
-  /** Stock that will be sold before it expires. */
+  /** What can be sold today: lots before their handling mark and the stock outside lots. */
+  sellableNow: number;
+  /** Units of lots already at or past their handling mark, still in stock (to hand back or pull, not to sell). */
+  atMarkUnits: number;
+  /** What can be sold today less what is expected to reach its mark unsold (the stock the order position counts). */
   sellableStock: number;
   incoming: IncomingSupply[];
   onOrder: number;
@@ -77,7 +82,7 @@ export function evaluateSupply(
 
   const incoming = v.incoming ?? [];
   const forecast = v.forecast?.status === "OK" ? v.forecast : null;
-  const sellableStock = forecast ? Math.max(0, v.stockAvailable - unsellableLotUnits(v, today, forecast.dailyRates)) : Math.max(0, v.stockAvailable);
+  const { opening, sellableStock } = sellableStockOf(v, today, settings, forecast && forecast.dailyRate > 0 ? forecast.dailyRates : v.avgDaily30);
   const severity = worse(finding?.severity ?? null, suggestion?.urgency ?? null);
 
   let state: SupplyState;
@@ -92,7 +97,7 @@ export function evaluateSupply(
 
   return {
     state, coveredBy, severity, finding, suggestion,
-    stockAvailable: v.stockAvailable, sellableStock, incoming,
+    stockAvailable: v.stockAvailable, sellableNow: opening.sellableNow, atMarkUnits: opening.atMarkUnits, sellableStock, incoming,
     onOrder: incoming.reduce((sum, po) => sum + po.qty, 0),
     hasOverdueOrder: incoming.some((po) => po.overdue),
     projection: buildStockProjection(v, today, suggestion, settings),

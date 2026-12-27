@@ -137,7 +137,7 @@ const text = (value: unknown) => (typeof value === "string" ? value : null);
 
 // The numbers behind a suggested quantity that an owner can read; model names and formulas stay inside.
 const CALCULATION_NUMBERS = [
-  "dailyRate", "forecast14", "leadTimeDays", "reviewPeriodDays", "protectionDays", "safetyStock", "unsellableLotUnits",
+  "dailyRate", "forecast14", "leadTimeDays", "reviewPeriodDays", "protectionDays", "safetyStock", "unsellableLotUnits", "sellableNow", "atMarkUnits", "lotWriteOffInPeriod",
   "sellableStock", "onOrder", "position", "reorderPoint", "target", "rawNeed", "minOrderQty", "orderMultiple",
   "safetyAuto", "safetyDemandPart", "safetyLeadTimePart", "safetyManualMin", "safetyWindowDays", "serviceLevelPct",
   "baseServiceLevelPct", "leadTimeSpreadDays", "leadTimeReceipts", "landsInDays", "stockWhenLands", "landingInPeriod", "demandAfterLanding",
@@ -170,6 +170,9 @@ export function presentSupply(live: LiveSupply) {
     forecastAsOf: live.forecastAsOf,
     stockAvailable: live.stockAvailable,
     sellableStock: live.sellableStock,
+    /** What can be sold today, and the units of lots at or past their handling mark left out of it. */
+    sellableNow: live.sellableNow,
+    atMarkUnits: live.atMarkUnits,
     onOrder: live.onOrder,
     hasOverdueOrder: live.hasOverdueOrder,
     incoming: live.incoming.map((po) => ({

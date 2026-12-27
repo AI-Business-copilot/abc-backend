@@ -1,4 +1,5 @@
-import { arrivalOffset, arrivalsFrom, projectStockLevels, PROJECTION_DAYS } from "../ai-forecast/stockout";
+import { arrivalOffset, arrivalsFrom, PROJECTION_DAYS } from "../ai-forecast/stockout";
+import { openingStock, projectSellableLevels } from "../ai-forecast/sellable-stock";
 import type { ReplenishmentSuggestion } from "../ai-forecast/replenishment";
 import { computeSafetyStock } from "../ai-forecast/safety-stock";
 import { addDays } from "./snapshot/build-snapshot";
@@ -29,8 +30,18 @@ export type ProjectionBasis = "FORECAST" | "AVERAGE";
 
 export interface StockProjection {
   basis: ProjectionBasis;
-  /** Stock at the end of each day from today (day 0), if sales follow the forecast and the orders arrive on their dates. */
+  /**
+   * Stock that can be sold at the end of each day from today (day 0), if sales follow the forecast and the orders arrive on
+   * their dates; lots stop at their handling mark.
+   */
   stock: number[];
+  /** What can be sold today: the walk's starting point. */
+  sellableStart: number;
+  /**
+   * Units taken out at the start of each day because their lot reached its mark. Goods ordered now have no known date and
+   * sell after the lots, so these stay the same whatever is ordered: a walk for another quantity reuses them.
+   */
+  writeOff: number[];
   /** Expected sales on each of those days. */
   demand: number[];
   /** The same days if the suggested quantity were ordered today and arrived after the lead time; null without a suggestion. */
@@ -81,9 +92,9 @@ export function summarizeShortage(unmet: readonly number[], levels: readonly num
 }
 
 /**
- * The stock over the next days for one product, from the same walk the stock-out alert uses, so the day it reaches zero
- * is the day the alert names. It counts all stock (what the alert counts); the suggested quantity separately leaves out
- * what may not sell before its date. Null when there is neither a usable forecast nor a sales average to walk with.
+ * The stock over the next days for one product, from the same walk of the stock that can be sold the stock-out alert and
+ * the suggestion use, so the day it reaches zero is the day the alert names. Null when there is neither a usable forecast
+ * nor a sales average to walk with.
  */
 /**
  * The reserve the stock is kept above: the one the suggestion was counted with, or, with nothing to order, the same
@@ -111,14 +122,14 @@ export function buildStockProjection(variant: VariantSnapshot, today: string, su
 
   const incoming = variant.incoming ?? [];
   const leadTimeDays = variant.supply?.leadTimeDays ?? variant.leadTimeDays;
-  const stock = Math.max(0, variant.stockAvailable);
+  const opening = openingStock(variant, today, settings);
   const arrivals = arrivalsFrom(incoming, today);
-  const base = projectStockLevels(stock, demandRates, arrivals);
+  const base = projectSellableLevels(opening, demandRates, arrivals);
 
   let withOrder: StockProjection["withOrder"] = null;
   if (suggestion && suggestion.suggestedQty > 0) {
     const offset = Math.max(1, leadTimeDays);
-    const walk = projectStockLevels(stock, demandRates, [...arrivals, { offset, qty: suggestion.suggestedQty }].sort((a, b) => a.offset - b.offset));
+    const walk = projectSellableLevels(opening, demandRates, [...arrivals, { offset, qty: suggestion.suggestedQty }].sort((a, b) => a.offset - b.offset));
     const full = summarizeShortage(walk.unmet, walk.levels, demandRates, today);
     // Only the shortage before the order lands is what ordering today cannot prevent; a later one is for the next order.
     const periods = full.periods.filter((period) => period.fromOffset < offset);
@@ -137,6 +148,8 @@ export function buildStockProjection(variant: VariantSnapshot, today: string, su
   return {
     basis: forecast ? "FORECAST" : "AVERAGE",
     stock: base.levels.map(round),
+    sellableStart: round(opening.sellableNow),
+    writeOff: base.writeOff.map((value) => Math.round(value * 1000) / 1000),
     demand: demandRates.map(round),
     withOrder,
     shortage: summarizeShortage(base.unmet, base.levels, demandRates, today),

@@ -1,7 +1,8 @@
-import { addDays, daysBetween } from "../ai-insights/snapshot/build-snapshot";
+import { addDays } from "../ai-insights/snapshot/build-snapshot";
 import type { InsightSettings, Severity, VariantSnapshot } from "../ai-insights/types";
 import { computeSafetyStock, safetyDetails } from "./safety-stock";
-import { arrivalsFrom, assessRisk, projectStockLevels, projectStockout } from "./stockout";
+import { arrivalsFrom, assessRisk } from "./stockout";
+import { sellableStockOf, sumBetween } from "./sellable-stock";
 
 export { quantileSafetyStock } from "./safety-stock";
 
@@ -28,31 +29,13 @@ export function roundOrderQty(raw: number, minOrderQty: number, orderMultiple: n
   return Math.ceil(needed / step) * step;
 }
 
-/** Units in lots that will not be sold before expiring (lots are sold first-expired-first-out). */
-export function unsellableLotUnits(v: VariantSnapshot, today: string, dailyRates: readonly number[]): number {
-  const lots = v.lots
-    .filter((lot) => lot.status !== "UNUSABLE" && lot.status !== "QUARANTINED" && lot.quantity > 0)
-    .map((lot) => ({ qty: lot.quantity, days: daysBetween(today, lot.expirationDate) }))
-    .filter((lot) => lot.days >= 0)
-    .sort((a, b) => a.days - b.days);
-  let consumed = 0;
-  let unsellable = 0;
-  for (const lot of lots) {
-    if (lot.days > dailyRates.length) continue;
-    const demand = dailyRates.slice(0, lot.days).reduce((sum, value) => sum + value, 0);
-    const sellable = Math.min(lot.qty, Math.max(0, Math.floor(demand - consumed)));
-    consumed += sellable;
-    unsellable += lot.qty - sellable;
-  }
-  return unsellable;
-}
-
 /**
  * II03: order-up-to replenishment, counted from the day the order would land.
  *   An order placed today lands after the lead time (day `a`). Orders are repeated every review period, so what it has to
  *   cover is the demand from day `a` to the day the next order lands, plus the safety stock:
  *     target   = forecast demand over the review period after it lands + safety stock
- *     on hand  = stock projected for day `a` (sales that stock cannot meet are lost) + goods landing in that period
+ *     on hand  = stock that can be sold projected for day `a` (sales that stock cannot meet are lost), less what reaches its
+ *                handling mark unsold within that period, + goods landing in that period
  *     quantity = target - on hand, rounded to the supplier's minimum and multiple.
  *   While stock lasts until the order lands this equals "demand over (lead time + review period) + safety - (stock + on order)";
  *   it differs only when stock runs out first, where the sales lost meanwhile are not ordered again.
@@ -77,24 +60,27 @@ export function suggestReplenishment(v: VariantSnapshot, today: string, settings
     manualMin: v.safetyStockQty,
   });
 
-  const unsellable = unsellableLotUnits(v, today, forecast.dailyRates);
-  const sellableStock = Math.max(0, v.stockAvailable - unsellable);
+  // One walk of the stock that can be sold (lots stop at their handling mark): the position, the risk and the stock on the
+  // day the order lands all come from it, so nothing that will not sell is counted, and nothing is taken out twice.
   const incoming = v.incoming ?? [];
   const incomingQty = incoming.reduce((sum, po) => sum + po.qty, 0);
+  const arrivals = arrivalsFrom(incoming, today);
+  const { opening, walk, unsellableLotUnits, sellableStock } = sellableStockOf(v, today, settings, forecast.dailyRates, arrivals);
   const position = sellableStock + incomingQty;
 
   const demandBetween = (from: number, to: number) => forecast.dailyRates.slice(from, to).reduce((sum, value) => sum + value, 0);
   const reorderPoint = demandBetween(0, leadTime) + safety.value;
-  const arrivals = arrivalsFrom(incoming, today);
-  const risk = assessRisk(projectStockout(sellableStock, forecast.dailyRates, arrivals), arrivals, leadTime, settings.stockout);
+  const risk = assessRisk(walk!, arrivals, leadTime, settings.stockout);
   if (position > reorderPoint && !risk.level) return null;
 
-  const { levels } = projectStockLevels(sellableStock, forecast.dailyRates, arrivals);
-  const stockWhenLands = levels[lands - 1] ?? sellableStock;
+  const levels = walk!.levels;
+  const stockWhenLands = levels[lands - 1] ?? opening.sellableNow;
+  // Lots still on hand when the order lands but reaching their mark before the next one: they will not meet that demand.
+  const lotWriteOffInPeriod = sumBetween(walk!.writeOff, lands, lands + review);
   const landingInPeriod = arrivals.filter((arrival) => arrival.offset >= lands && arrival.offset < lands + review).reduce((sum, arrival) => sum + arrival.qty, 0);
   const demandAfterLanding = demandBetween(lands, lands + review);
   const target = demandAfterLanding + safety.value;
-  const rawNeed = target - stockWhenLands - landingInPeriod;
+  const rawNeed = target - (stockWhenLands - lotWriteOffInPeriod) - landingInPeriod;
   if (rawNeed <= 0) return null;
 
   const suggestedQty = roundOrderQty(rawNeed, supply.minOrderQty, supply.orderMultiple);
@@ -113,7 +99,7 @@ export function suggestReplenishment(v: VariantSnapshot, today: string, settings
     orderByDate,
     stockoutDate,
     details: {
-      formula: "qty = forecast(review period after landing) + safetyStock - (stock projected when the order lands + goods landing in that period), rounded up to min order and multiple",
+      formula: "qty = forecast(review period after landing) + safetyStock - (sellable stock projected when the order lands - lots reaching their mark in that period + goods landing in that period), rounded up to min order and multiple",
       dailyRate: round(rate, 3),
       forecast14: round(forecast.totals.d14, 1),
       model: forecast.model,
@@ -126,14 +112,17 @@ export function suggestReplenishment(v: VariantSnapshot, today: string, settings
       protectionDays,
       ...safetyDetails(safety),
       stockAvailable: v.stockAvailable,
-      unsellableLotUnits: unsellable,
-      sellableStock,
+      sellableNow: round(opening.sellableNow, 1),
+      atMarkUnits: opening.atMarkUnits,
+      unsellableLotUnits: round(unsellableLotUnits, 1),
+      sellableStock: round(sellableStock, 1),
       onOrder: incomingQty,
       incoming,
-      position,
+      position: round(position, 1),
       reorderPoint: round(reorderPoint, 1),
       landsInDays: lands,
       stockWhenLands: round(stockWhenLands, 1),
+      lotWriteOffInPeriod: round(lotWriteOffInPeriod, 1),
       landingInPeriod,
       demandAfterLanding: round(demandAfterLanding, 1),
       target: round(target, 1),

@@ -1,12 +1,13 @@
 import { addDays } from "../snapshot/build-snapshot";
-import { arrivalsFrom, assessRisk, projectStockLevels, unmetBetween } from "../../ai-forecast/stockout";
+import { arrivalsFrom, assessRisk, unmetBetween } from "../../ai-forecast/stockout";
+import { openingStock, projectSellableLevels } from "../../ai-forecast/sellable-stock";
 import type { Finding, InsightSettings, Severity, Snapshot } from "../types";
 
 const round = (value: number, digits = 2) => Number(value.toFixed(digits));
 
 /**
  * II05: products expected to run out before the next restock can arrive.
- * Uses the demand forecast, current stock and open purchase orders.
+ * Uses the demand forecast, the stock that can be sold (lots stop at their handling mark) and open purchase orders.
  */
 export function detectStockoutRisk(snapshot: Snapshot, settings: InsightSettings): Finding[] {
   const findings: Finding[] = [];
@@ -17,7 +18,8 @@ export function detectStockoutRisk(snapshot: Snapshot, settings: InsightSettings
     const arrivals = arrivalsFrom(v.incoming ?? [], snapshot.today);
     const leadTimeDays = v.supply?.leadTimeDays ?? v.leadTimeDays;
     const stock = Math.max(0, v.stockAvailable);
-    const walk = projectStockLevels(stock, forecast.dailyRates, arrivals);
+    const opening = openingStock(v, snapshot.today, settings);
+    const walk = projectSellableLevels(opening, forecast.dailyRates, arrivals);
     const base = assessRisk(walk, arrivals, leadTimeDays, settings.stockout);
     const severity: Severity | null = base.level;
     const reasonCode = base.level === "CRITICAL" ? "STOCKOUT_BEFORE_RESTOCK" : "RESTOCK_WINDOW_CLOSING";
@@ -41,8 +43,10 @@ export function detectStockoutRisk(snapshot: Snapshot, settings: InsightSettings
       suggestedAction: base.level === "CRITICAL" ? (arrivals.length ? "EXPEDITE_PO" : "REORDER_NOW") : "REORDER",
       valueAtRisk: lostUnits > 0 && v.basePrice ? round(lostUnits * v.basePrice) : null,
       metrics: {
-        formula: "stockoutDay = first day cumulative forecast demand exceeds stock + arrivals; risk = stockoutDay - restockDay",
+        formula: "stockoutDay = first day forecast demand exceeds the sellable stock (lots stop at their handling mark) + arrivals; risk = stockoutDay - restockDay",
         stockAvailable: stock,
+        sellableNow: round(opening.sellableNow, 1),
+        atMarkUnits: opening.atMarkUnits,
         dailyRate: round(forecast.dailyRate, 3),
         model: forecast.model,
         confidence: forecast.confidence,
