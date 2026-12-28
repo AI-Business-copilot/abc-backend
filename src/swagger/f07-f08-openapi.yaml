@@ -995,10 +995,10 @@ paths:
                     type: string
                     format: uuid
                   description: "Chỉ dùng khi scopeType là MANUAL: các lô chủ cửa hàng chọn. Lô nào không thể kiểm kê (đã hủy hàng, đang cách ly, không còn tồn kho, đang có phiếu hủy chờ duyệt) thì đợt kiểm kê bị từ chối."
-                note:
-                  type: string
-                  nullable: true
-                  maxLength: 1000
+                 note:
+                   type: string
+                   nullable: true
+                  maxLength: 100
                   description: "Ghi chú của chủ cửa hàng về đợt kiểm kê (ví dụ: kiểm kê định kỳ hàng tháng)."
       responses:
         '201':
@@ -1270,6 +1270,7 @@ paths:
                   type: integer
                 discrepancyReason:
                   type: string
+                  maxLength: 100
           multipart/form-data:
             schema:
               type: object
@@ -1280,6 +1281,7 @@ paths:
                   type: integer
                 discrepancyReason:
                   type: string
+                  maxLength: 100
                 files:
                   type: array
                   items:
@@ -1421,10 +1423,19 @@ paths:
       tags: [F07 Stock Audit]
       summary: Reject item
       description: "Permission: inventory.audit.approve_item"
-      parameters:
-        - $ref: '#/components/parameters/businessIdHeader'
-        - $ref: '#/components/parameters/auditId'
-        - $ref: '#/components/parameters/auditItemId'
+        parameters:
+          - $ref: '#/components/parameters/businessIdHeader'
+          - $ref: '#/components/parameters/auditId'
+          - $ref: '#/components/parameters/auditItemId'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason:
+                  type: string
+                  maxLength: 100
       responses:
         '200':
           description: Item rejected
@@ -1448,6 +1459,7 @@ paths:
               properties:
                 reason:
                   type: string
+                  maxLength: 100
       responses:
         '200':
           description: The row was sent back for another count
@@ -1858,7 +1870,7 @@ paths:
                   minimum: 1
                 note:
                   type: string
-                  maxLength: 500
+                  maxLength: 100
       responses:
         '200':
           description: Lot item quarantined; `quarantine` gives the new total, the stock and whether all of it (FULL) or part of it (PARTIAL) is off the shelf
@@ -1913,7 +1925,7 @@ paths:
                   minimum: 1
                 note:
                   type: string
-                  maxLength: 500
+                  maxLength: 100
       responses:
         '200':
           description: SKU quarantined
@@ -1973,7 +1985,7 @@ paths:
                   description: The cause of the loss, as the disposal dossier states it.
                 causeDetail:
                   type: string
-                  maxLength: 500
+                  maxLength: 100
                   description: >
                     What exactly happened to the goods, in the words of the staff. Required for
                     the causes that mean physical damage (DAMAGED, QUALITY_FAIL) and ignored for
@@ -2081,6 +2093,18 @@ paths:
       parameters:
         - $ref: '#/components/parameters/businessIdHeader'
         - $ref: '#/components/parameters/scrapOrderId'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reasonCode:
+                  type: string
+                  enum: [WRONG_QUANTITY, PHOTO_UNCLEAR, NOT_REMOVED_FROM_SHELF, OTHER]
+                note:
+                  type: string
+                  maxLength: 100
       responses:
         '200':
           description: Scrap order rejected
@@ -2112,7 +2136,7 @@ paths:
                   description: How much of it is broken.
                 note:
                   type: string
-                  maxLength: 500
+                  maxLength: 100
                 images:
                   type: array
                   items:
@@ -2176,7 +2200,7 @@ paths:
                   enum: [accept, decline]
                 note:
                   type: string
-                  maxLength: 500
+                  maxLength: 100
                   description: Why the counter declined. Required for decline.
       responses:
         '200':
@@ -2203,7 +2227,7 @@ paths:
               properties:
                 note:
                   type: string
-                  maxLength: 500
+                  maxLength: 100
       responses:
         '200':
           description: Scrap order cancelled
@@ -2228,7 +2252,7 @@ paths:
                   enum: [EXPIRED, OLD_STOCK, DAMAGED, QUALITY_FAIL]
                 causeDetail:
                   type: string
-                  maxLength: 500
+                  maxLength: 100
                   description: What exactly happened to the goods. Required for DAMAGED and QUALITY_FAIL.
                 disposalDate:
                   type: string

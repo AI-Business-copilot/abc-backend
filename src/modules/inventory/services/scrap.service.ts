@@ -244,17 +244,15 @@ function parseCauseCode(value: unknown): ScrapCauseCode {
  * The detail of the loss, in the words of the staff: what exactly happened to the goods. The
  * causes that mean physical damage need it, the others do not take one.
  */
-function parseCauseDetail(value: unknown, causeCode: ScrapCauseCode): string | null {
-  // Only the causes that mean physical damage take a detail. The others do not show the field.
-  if (!DAMAGE_CAUSE_CODES.includes(causeCode)) return null;
+function parseCauseDetail(value: unknown, causeCode?: ScrapCauseCode): string | null {
   const detail = typeof value === "string" ? value.trim() : "";
-  if (detail.length > 500) {
-    throw new HttpError(400, "causeDetail must be 500 characters or fewer.");
+  if (detail.length > 100) {
+    throw new HttpError(400, "causeDetail must be 100 characters or fewer.");
   }
-  if (!detail) {
+  if (causeCode && DAMAGE_CAUSE_CODES.includes(causeCode) && !detail) {
     throw new HttpError(400, "Vui lòng nhập chi tiết lý do hư hỏng.");
   }
-  return detail;
+  return detail || null;
 }
 
 /** How the goods are destroyed. Only the methods on the list may be picked. */
@@ -855,7 +853,7 @@ export class ScrapService {
       throw new HttpError(400, "Mỗi phiếu chỉ đếm một nguồn: hàng lỗi từ kiểm kê hoặc hàng đang bán được.");
     }
     const scannedBarcode = typeof body.scannedBarcode === "string" ? body.scannedBarcode.trim().toUpperCase() : "";
-    const note = typeof body.note === "string" ? body.note.trim().slice(0, 500) : null;
+    const note = typeof body.note === "string" ? body.note.trim().slice(0, 100) : null;
     // Both counters must have photo evidence: the creator's photos are required at
     // creation, and the second counter's photos are required with every count.
     const images = imageService.prepareImages(files);
@@ -949,7 +947,7 @@ export class ScrapService {
     const action = String(body.action ?? "");
     if (action !== "accept" && action !== "decline") throw new HttpError(400, "action must be accept or decline.");
     const note = typeof body.note === "string" ? body.note.trim() : "";
-    if (action === "decline" && (!note || note.length > 500)) throw new HttpError(400, "Vui lòng nhập lý do từ chối (tối đa 500 ký tự).");
+    if (action === "decline" && (!note || note.length > 100)) throw new HttpError(400, "Vui lòng nhập lý do từ chối (tối đa 100 ký tự).");
     return prisma.$transaction(async (tx) => {
       const locked = await lockScrapOrder(tx, businessId, scrapOrderId);
       if (locked.status !== "PENDING") throw new HttpError(409, `Phiếu hủy đang ${scrapStatusLabel(locked.status)} không thể phản hồi.`);
@@ -1630,8 +1628,8 @@ export class ScrapService {
       throw new HttpError(400, "note must be text.");
     }
     const note = typeof body.note === "string" && body.note.trim() ? body.note.trim() : null;
-    if (note && note.length > 500) {
-      throw new HttpError(400, "note must be 500 characters or fewer.");
+    if (note && note.length > 100) {
+      throw new HttpError(400, "note must be 100 characters or fewer.");
     }
 
     return prisma.$transaction(async (tx) => {
@@ -1697,8 +1695,8 @@ export class ScrapService {
       throw new HttpError(400, "note must be text.");
     }
     const note = typeof body.note === "string" && body.note.trim() ? body.note.trim() : null;
-    if (note && note.length > 500) {
-      throw new HttpError(400, "note must be 500 characters or fewer.");
+    if (note && note.length > 100) {
+      throw new HttpError(400, "note must be 100 characters or fewer.");
     }
 
     return prisma.$transaction(async (tx) => {
@@ -1793,20 +1791,10 @@ export class ScrapService {
       update.causeCode = causeCode;
       // The reason follows the cause, so the two can never disagree.
       update.scrapReason = reasonFromCauseCode(causeCode);
-      // A cause that means physical damage needs its detail.
-      if (DAMAGE_CAUSE_CODES.includes(causeCode)) {
-        update.causeDetail = parseCauseDetail(data.causeDetail, causeCode);
-      } else {
-        // The detail only belongs to the causes that mean physical damage, so a cause that does
-        // not take one drops the detail the order carried.
-        update.causeDetail = null;
-      }
+      // Any cause may carry a note; damage causes require one.
+      update.causeDetail = parseCauseDetail(data.causeDetail, causeCode);
     } else if (data.causeDetail !== undefined) {
-      const detail = typeof data.causeDetail === "string" ? data.causeDetail.trim() : "";
-      if (detail.length > 500) {
-        throw new HttpError(400, "causeDetail must be 500 characters or fewer.");
-      }
-      update.causeDetail = detail || null;
+      update.causeDetail = parseCauseDetail(data.causeDetail);
     }
     if (data.disposalMethod !== undefined && data.disposalMethod !== null && data.disposalMethod !== "") {
       update.disposalMethod = parseDisposalMethod(data.disposalMethod);

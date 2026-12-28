@@ -426,7 +426,7 @@ test("quarantine needs a whole positive quantity within the available stock", as
   await rejects(() => lotService.quarantineLot(BUSINESS, "item-1", actor, { quantity: 0 }), 400);
   await rejects(() => lotService.quarantineLot(BUSINESS, "item-1", actor, { quantity: 1.5 }), 400);
   await rejects(
-    () => lotService.quarantineLot(BUSINESS, "item-1", actor, { quantity: 1, note: "x".repeat(501) }),
+    () => lotService.quarantineLot(BUSINESS, "item-1", actor, { quantity: 1, note: "x".repeat(101) }),
     400,
   );
 

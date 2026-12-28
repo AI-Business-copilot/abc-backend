@@ -608,7 +608,7 @@ test("rejection records a known reason code and only accepts a pending order", a
   await rejects(() => service.rejectScrapOrder(BUSINESS, staffActor, ORDER, { reasonCode: "OTHER" }), 403);
   await rejects(() => service.rejectScrapOrder(BUSINESS, ownerActor, ORDER, { reasonCode: "NOPE" }), 400);
   await rejects(
-    () => service.rejectScrapOrder(BUSINESS, ownerActor, ORDER, { reasonCode: "OTHER", note: "x".repeat(501) }),
+    () => service.rejectScrapOrder(BUSINESS, ownerActor, ORDER, { reasonCode: "OTHER", note: "x".repeat(101) }),
     400,
   );
   await rejects(() => service.rejectScrapOrder(BUSINESS, ownerActor, ORDER, { reasonCode: "OTHER", note: 5 }), 400);
@@ -670,7 +670,7 @@ test("only the owner can cancel, and only a pending order", async () => {
   await rejects(() => service.cancelScrapOrder(BUSINESS, staffActor, ORDER, {}), 403);
   await rejects(() => service.cancelScrapOrder(BUSINESS, ownerActor, "not-a-uuid", {}), 404);
   await rejects(() => service.cancelScrapOrder(BUSINESS, ownerActor, ORDER, { note: 5 }), 400);
-  await rejects(() => service.cancelScrapOrder(BUSINESS, ownerActor, ORDER, { note: "x".repeat(501) }), 400);
+  await rejects(() => service.cancelScrapOrder(BUSINESS, ownerActor, ORDER, { note: "x".repeat(101) }), 400);
 
   state.locked = { id: ORDER, status: "COMPLETED", created_by: STAFF };
   await rejects(() => service.cancelScrapOrder(BUSINESS, ownerActor, ORDER, {}), 409);

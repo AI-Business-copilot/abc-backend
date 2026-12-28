@@ -460,8 +460,8 @@ function parseNote(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const note = value.trim();
   if (!note) return null;
-  if (note.length > 1000) {
-    throw new HttpError(400, "Ghi chú không được dài quá 1000 ký tự.");
+  if (note.length > 100) {
+    throw new HttpError(400, "Ghi chú không được dài quá 100 ký tự.");
   }
   return note;
 }
@@ -2101,7 +2101,7 @@ class AuditService {
         ? 0
         : Math.trunc(Number(body.countedDamagedQty));
     const discrepancyReason =
-      typeof body.discrepancyReason === "string" ? body.discrepancyReason.trim().slice(0, 1000) : null;
+      typeof body.discrepancyReason === "string" ? body.discrepancyReason.trim().slice(0, 100) : null;
 
     if (!Number.isFinite(countedQty) || countedQty < 0) {
       throw new HttpError(400, "Số lượng đếm phải lớn hơn hoặc bằng 0.");
@@ -2714,8 +2714,8 @@ class AuditService {
     if (!reason) {
       throw new HttpError(400, "Cần nhập lý do khi từ chối dòng kiểm kê.");
     }
-    if (reason.length > 1000) {
-      throw new HttpError(400, "Lý do từ chối tối đa 1000 ký tự.");
+    if (reason.length > 100) {
+      throw new HttpError(400, "Lý do từ chối tối đa 100 ký tự.");
     }
 
     const audit = await prisma.stockAudit.findFirst({
@@ -2791,8 +2791,8 @@ class AuditService {
     if (!reason) {
       throw new HttpError(400, "Cần nhập lý do khi yêu cầu kiểm kê lại.");
     }
-    if (reason.length > 1000) {
-      throw new HttpError(400, "Lý do tối đa 1000 ký tự.");
+    if (reason.length > 100) {
+      throw new HttpError(400, "Lý do tối đa 100 ký tự.");
     }
 
     const audit = await prisma.stockAudit.findFirst({

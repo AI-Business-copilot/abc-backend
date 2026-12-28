@@ -765,9 +765,9 @@ test("submission requires a lot and a reason, then clears the rejection", async 
   assert.equal(result.itemStatus, "PENDING_APPROVAL");
 });
 
-test("rejection wants a reason of at most 1000 characters and only accepts a submitted row", async () => {
+test("rejection wants a reason of at most 100 characters and only accepts a submitted row", async () => {
   await rejects(() => auditService.rejectAuditItem(BUSINESS, "auth", AUDIT, ITEM, { reason: "  " }), 400);
-  await rejects(() => auditService.rejectAuditItem(BUSINESS, "auth", AUDIT, ITEM, { reason: "x".repeat(1001) }), 400);
+  await rejects(() => auditService.rejectAuditItem(BUSINESS, "auth", AUDIT, ITEM, { reason: "x".repeat(101) }), 400);
 
   state.item = { id: ITEM, itemStatus: "IN_PROGRESS" };
   await rejects(() => auditService.rejectAuditItem(BUSINESS, "auth", AUDIT, ITEM, { reason: "Sai số" }), 409);
