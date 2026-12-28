@@ -53,6 +53,34 @@ export interface ForecastDriver {
   priceChange?: { date: string; from: number; to: number };
 }
 
+/**
+ * One kind of factor as abc-ml measured it for this forecast, whatever the size of its effect (the drivers keep only the
+ * effects of 3% and more): MEASURED with its effect; NOT_MEASURED when it is there but has no valid effect (`NO_BASE`: no
+ * positive base to set it against; `METHOD`: the forecast is not the model's, which is what measures); ABSENT when it was
+ * checked and is not in the forecast's days. A kind left out of the list was not checked: nothing is known of it.
+ */
+export interface FactorMeasurement {
+  key: "promotion" | "events" | "closure" | "price";
+  status: "MEASURED" | "NOT_MEASURED" | "ABSENT";
+  reason?: "NO_BASE" | "METHOD";
+  /** MEASURED only: the relative change of the forecast over the measured days (0.02 = +2%), unrounded; 0 is a real 0. */
+  effect?: number;
+  /** The measured days, from the first forecast day: 14 for promotion and price, 28 for events and closure. */
+  days: number;
+  from: string;
+  to: string;
+  /** Promotion: the deepest discount and the promoted days of the first 14 days, the promoted days of all 28. */
+  maxDiscount14?: number;
+  daysIn14?: number;
+  daysIn28?: number;
+  /** Promotion and events: the promotion days the events also moved, where the two share what they did (Shapley). */
+  overlapDays?: number;
+  /** Closure: the closed days of the 28. */
+  closedDays?: number;
+  /** Price: the newest list price change, past or planned. */
+  priceChange?: { date: string; from: number; to: number };
+}
+
 export interface ForecastEvent {
   id: string;
   date: string;
@@ -135,6 +163,8 @@ export interface ForecastDetails {
   unknownStockoutDays28?: number;
   /** What each of the 28 days of the model's forecast was multiplied by for them (1 = nothing); absent from older services. */
   factorMultipliers?: number[];
+  /** Every kind of factor as measured, any size; absent from older services and from results stored before it was sent. */
+  factorMeasurements?: FactorMeasurement[];
   /**
    * The weekday part of `factorMultipliers`, rescaled for this product so each week keeps the model's total: the weekday
    * factor only shares the week out. Absent from older services and when no weekday factor applies.

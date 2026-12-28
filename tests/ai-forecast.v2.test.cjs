@@ -506,6 +506,32 @@ test("a price driver carries the newest list price change; a malformed one is re
   }
 });
 
+test("every factor measurement is kept, any size; one left out stays unknown and a malformed one is refused", () => {
+  const sent = [
+    { key: "promotion", status: "MEASURED", effect: 0.5, days: 14, from: "2026-02-01", to: "2026-02-14", max_discount_14: 0.3, days_in_14: 6, days_in_28: 6, overlap_days: 5 },
+    { key: "events", status: "MEASURED", effect: 0, days: 28, from: "2026-02-01", to: "2026-02-28", overlap_days: 5 },
+    { key: "closure", status: "ABSENT", days: 28, from: "2026-02-01", to: "2026-02-28" },
+    { key: "price", status: "NOT_MEASURED", reason: "NO_BASE", days: 14, from: "2026-02-01", to: "2026-02-14", change_date: "2026-01-20", from_price: 200000, to_price: 180000 },
+  ];
+  const result = parseForecastResponseV2(envelope([okResult("v", { factor_measurements: sent })]), "r", "2026-01-31", lengths).get("v");
+  assert.deepEqual(result.details.factorMeasurements, [
+    { key: "promotion", status: "MEASURED", effect: 0.5, days: 14, from: "2026-02-01", to: "2026-02-14", maxDiscount14: 0.3, daysIn14: 6, daysIn28: 6, overlapDays: 5 },
+    { key: "events", status: "MEASURED", effect: 0, days: 28, from: "2026-02-01", to: "2026-02-28", overlapDays: 5 },
+    { key: "closure", status: "ABSENT", days: 28, from: "2026-02-01", to: "2026-02-28" },
+    { key: "price", status: "NOT_MEASURED", reason: "NO_BASE", days: 14, from: "2026-02-01", to: "2026-02-14", priceChange: { date: "2026-01-20", from: 200000, to: 180000 } },
+  ]);
+  // An older service sends none: the field stays out, never an empty list read as "nothing there".
+  assert.equal(parseForecastResponseV2(envelope([okResult()]), "r", "2026-01-31", lengths).get("v").details.factorMeasurements, undefined);
+  const events = sent[1];
+  for (const broken of [
+    [{ ...events, key: "trend" }], [events, events], [{ ...events, days: 14 }], [{ ...events, status: "SMALL" }],
+    [{ ...events, effect: undefined }], [{ ...sent[2], effect: 0 }], [{ ...sent[3], reason: undefined }], [{ ...events, from: "01/02" }],
+    [{ ...events, key: "toString" }],
+  ]) {
+    assert.throws(() => parseForecastResponseV2(envelope([okResult("v", { factor_measurements: broken })]), "r", "2026-01-31", lengths), /không hợp lệ/);
+  }
+});
+
 const listAnswer = (levels, extra = {}) => ({
   request_id: "r", as_of: "2026-01-31", api_version: "v2", days: 7, status: "OK", model: "LIGHTGBM_V2", selection_reason: "MODEL",
   clipped: false, current_price: 100000, levels: levels.map(([price, units]) => ({ list_price: price, units, uplift: units / 10 - 1, low: units * 0.8, high: units * 1.2 })), ...extra,

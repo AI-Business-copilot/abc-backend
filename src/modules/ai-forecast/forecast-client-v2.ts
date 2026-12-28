@@ -4,7 +4,7 @@ import type { InsightSettings, VariantSnapshot } from "../ai-insights/types";
 import { buildPlan, isClosed, MAX_FORECAST_DISCOUNT, type PromotionContext } from "./forecast-context";
 import { modelCategoryOf } from "./forecast-category";
 import type {
-  BacktestScore, BacktestWeek, Confidence, ForecastReference, SimpleMethod, ForecastAdjustments, ForecastComparison, ForecastDriver, ForecastEvent, ForecastModelName, ForecastQuantiles,
+  BacktestScore, BacktestWeek, Confidence, ForecastReference, SimpleMethod, ForecastAdjustments, ForecastComparison, FactorMeasurement, ForecastDriver, ForecastEvent, ForecastModelName, ForecastQuantiles,
   ForecastResult, ForecastTotals, QuantileBand, SelectionReason,
 } from "./forecast";
 import { SIMPLE_METHODS } from "./forecast";
@@ -123,6 +123,43 @@ function drivers(value: unknown): ForecastDriver[] {
   });
 }
 
+const MEASURE_KEYS: Record<FactorMeasurement["key"], number> = { promotion: 14, events: 28, closure: 28, price: 14 };
+const isoDay = (value: unknown): string => (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : fail());
+
+/** Each kind once, with the days abc-ml measures it on; an effect only when measured, a reason only when not. */
+function measurements(value: unknown): FactorMeasurement[] | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value) || value.length > 4) return fail();
+  const seen = new Set<string>();
+  return value.map((entry): FactorMeasurement => {
+    const row = object(entry);
+    const key = row.key as FactorMeasurement["key"];
+    if (typeof key !== "string" || !Object.hasOwn(MEASURE_KEYS, key) || seen.has(key)) return fail();
+    seen.add(key);
+    if (row.days !== MEASURE_KEYS[key]) return fail();
+    const status = row.status;
+    if (status !== "MEASURED" && status !== "NOT_MEASURED" && status !== "ABSENT") return fail();
+    const item: FactorMeasurement = { key, status, days: row.days as number, from: isoDay(row.from), to: isoDay(row.to) };
+    if (status === "MEASURED") item.effect = finite(row.effect);
+    else if (row.effect !== undefined) return fail();
+    if (status === "NOT_MEASURED") {
+      if (row.reason !== "NO_BASE" && row.reason !== "METHOD") return fail();
+      item.reason = row.reason;
+    }
+    if (row.max_discount_14 !== undefined) item.maxDiscount14 = nonnegative(row.max_discount_14);
+    if (row.days_in_14 !== undefined) item.daysIn14 = nonnegative(row.days_in_14);
+    if (row.days_in_28 !== undefined) item.daysIn28 = nonnegative(row.days_in_28);
+    if (row.overlap_days !== undefined) item.overlapDays = nonnegative(row.overlap_days);
+    if (row.closed_days !== undefined) item.closedDays = nonnegative(row.closed_days);
+    if (row.change_date !== undefined) {
+      const from = nonnegative(row.from_price), to = nonnegative(row.to_price);
+      if (!(from > 0) || !(to > 0)) return fail();
+      item.priceChange = { date: isoDay(row.change_date), from, to };
+    }
+    return item;
+  });
+}
+
 function events(value: unknown): ForecastEvent[] {
   if (!Array.isArray(value) || value.length > 30) return fail();
   return value.map((entry): ForecastEvent => {
@@ -216,6 +253,7 @@ export function parseForecastResponseV2(value: unknown, requestId: string, asOf:
         return number > 0 && number <= 4 ? number : fail();
       });
     }
+    const factorMeasurements = measurements(row.factor_measurements);
     output.set(row.variant_id, {
       status: "OK", seriesDays, reason: null, model, modelVersion, datasetKind,
       dailyRate: predicted.d28 / HORIZON, dailySigma: nonnegative(row.daily_sigma),
@@ -227,6 +265,7 @@ export function parseForecastResponseV2(value: unknown, requestId: string, asOf:
         quantiles: bands, drivers: drivers(row.drivers), events: events(row.events), selectionReason,
         backtest: backtest(row.backtest), ...(line ? { reference: line } : {}), warnings: stringList(row.warnings), calibrationScale: nonnegative(row.calibration_scale),
         ...(factorMultipliers ? { factorMultipliers } : {}),
+        ...(factorMeasurements ? { factorMeasurements } : {}),
         ...(weekdayMultipliers ? { weekdayMultipliers } : {}),
       },
     });
