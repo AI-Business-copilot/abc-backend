@@ -151,6 +151,17 @@ function withoutPrices(variant: V2Variant): V2Variant {
   return { ...variant, history: variant.history.map(strip), plan: variant.plan.map(strip) };
 }
 
+/**
+ * The last 28 days of history the forecast was made with, by what the ledger verified of each: the days that ended out of
+ * stock, and the days it could not tell (no verified flag, or no day at all for a product younger than 28 days). A day it
+ * cannot tell is never taken as in stock.
+ */
+export function stockoutCounts28(flags: ReadonlyArray<boolean | null | undefined>): { stockoutDays28: number; unknownStockoutDays28: number } {
+  const last = flags.slice(-28);
+  const known = last.filter((day) => day === true || day === false).length;
+  return { stockoutDays28: last.filter((day) => day === true).length, unknownStockoutDays28: 28 - known };
+}
+
 export async function attachForecasts(snapshot: Snapshot, settings: InsightSettings, context: ForecastContext = {}): Promise<Snapshot> {
   if (!snapshot.variants.length) return snapshot;
   const api = forecastApi();
@@ -248,7 +259,7 @@ export async function attachForecasts(snapshot: Snapshot, settings: InsightSetti
         forecast.details = {
           ...forecast.details,
           plannedDiscounts: (request.payload as V2Variant).plan.map((day) => day.discount),
-          stockoutDays28: request.variant.forecastStockoutDays.slice(-28).filter((day) => day === true).length,
+          ...stockoutCounts28(request.variant.forecastStockoutDays),
           modelCategory: modelCategoryOf(request.variant.name, request.variant.categoryPath ?? [request.variant.category]),
           ...((request.payload as V2Variant).adjustments ? { adjustments: (request.payload as V2Variant).adjustments } : {}),
         };

@@ -1,7 +1,7 @@
 require("ts-node/register/transpile-only");
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { attachForecasts } = require("../src/modules/ai-forecast/forecast-client");
+const { attachForecasts, stockoutCounts28 } = require("../src/modules/ai-forecast/forecast-client");
 const { parseForecastResponseV2, parseListPriceResponse, parsePriceResponse } = require("../src/modules/ai-forecast/forecast-client-v2");
 const { buildPlan, effectiveDiscount, isClosed } = require("../src/modules/ai-forecast/forecast-context");
 const { quantileSafetyStock } = require("../src/modules/ai-forecast/replenishment");
@@ -144,7 +144,8 @@ test("v2 requests carry the plan, realised discounts, closed days and the true a
     return new Response(JSON.stringify(payload), { status: 200 });
   });
   const variant = {
-    variantId: "a", category: "Đồ uống", ageDays: 400, grossDailySales: Array(60).fill(2), forecastStockoutDays: Array(60).fill(false),
+    variantId: "a", category: "Đồ uống", ageDays: 400, grossDailySales: Array(60).fill(2),
+    forecastStockoutDays: [...Array(32).fill(null), ...Array(23).fill(false), true, null, true, null, true],
     historyDiscount: Array(60).fill(0.1), productTemplateId: "t", categoryId: null, basePrice: 1000,
   };
   const settings = { forecast: { minSeriesDays: 28, closedRanges: [{ from: "2026-01-20", to: "2026-01-21" }, { from: "2026-02-10", to: "2026-02-10" }] } };
@@ -166,6 +167,18 @@ test("v2 requests carry the plan, realised discounts, closed days and the true a
   assert.equal(result.variants[0].forecast.details.plannedDiscounts.length, 28);
   assert.equal(result.variants[0].forecast.details.plannedDiscounts[4], 0.2);
   assert.equal(result.variants[0].forecast.details.modelCategory.source, "UNKNOWN");
+  // The last 28 days only: 3 out of stock, 2 the ledger could not tell (the unverified days before them are not counted).
+  assert.equal(result.variants[0].forecast.details.stockoutDays28, 3);
+  assert.equal(result.variants[0].forecast.details.unknownStockoutDays28, 2);
+});
+
+test("stock-outs of the last 28 days: verified out, verified in, and days that cannot be told, a missing day among them", () => {
+  assert.deepEqual(stockoutCounts28(Array(60).fill(false)), { stockoutDays28: 0, unknownStockoutDays28: 0 });
+  assert.deepEqual(stockoutCounts28([...Array(40).fill(null), ...Array(18).fill(false), true, null]), { stockoutDays28: 1, unknownStockoutDays28: 9 });
+  // A product younger than 28 days: the days the history does not reach are not known to be in stock.
+  assert.deepEqual(stockoutCounts28(Array(10).fill(false)), { stockoutDays28: 0, unknownStockoutDays28: 18 });
+  assert.deepEqual(stockoutCounts28([]), { stockoutDays28: 0, unknownStockoutDays28: 28 });
+  assert.deepEqual(stockoutCounts28([...Array(27).fill(false), undefined]), { stockoutDays28: 0, unknownStockoutDays28: 1 });
 });
 
 function useService(t) {

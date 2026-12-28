@@ -128,6 +128,11 @@ export interface ForecastDetails {
   adjustments?: ForecastAdjustments;
   /** Days of the last 28 that ended out of stock, as the ledger verifies them; set by the analysis. */
   stockoutDays28?: number;
+  /**
+   * Days of the same 28 the ledger could not verify either way (or that the history does not reach); set by the analysis.
+   * Absent from results made before it was sent: then nothing is known of them.
+   */
+  unknownStockoutDays28?: number;
   /** What each of the 28 days of the model's forecast was multiplied by for them (1 = nothing); absent from older services. */
   factorMultipliers?: number[];
   /**
