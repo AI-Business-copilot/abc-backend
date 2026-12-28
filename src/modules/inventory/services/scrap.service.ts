@@ -1244,9 +1244,8 @@ export class ScrapService {
         }
       } else if (order.scrapScope === "DEFECTIVE_UNITS") {
         if (!orderFromAudit) {
-          // A damage order raised from the sellable shelf writes the settled units off directly:
-          // the held marker goes away and the units leave quantityOnHand. It never inflates the
-          // broken bucket, so later audit counts do not see these units as audit-damaged.
+          // Broken goods not from F07: the settled units leave the sellable shelf and join
+          // hàng lỗi (damagedQuantity), without writing them off from the lot's quarantine.
           const remaining = effectiveQty - heldPart;
           if (heldPart > 0) {
             const reduced = await tx.inventoryBalance.updateMany({
@@ -1261,13 +1260,17 @@ export class ScrapService {
           if (offShelf > 0) {
             const reduced = await tx.inventoryBalance.updateMany({
               where: { id: balance.id, quantityOnHand: { gte: offShelf } },
-              data: { quantityOnHand: { decrement: offShelf }, updatedAt: new Date() },
+              data: {
+                quantityOnHand: { decrement: offShelf },
+                damagedQuantity: { increment: offShelf },
+                updatedAt: new Date(),
+              },
             });
             if (reduced.count === 0) {
               throw new HttpError(409, "There is not enough stock left to scrap this quantity.");
             }
           }
-          defectiveDisposalQty = effectiveQty;
+          defectiveDisposalQty = 0;
         } else if (effectiveDamagedQty === effectiveQty) {
           // An audit-damaged order folds the F07 broken units into hàng lỗi (damagedQuantity)
           // and clears the F07 mark. Those units were already off the shelf, so quantityOnHand
