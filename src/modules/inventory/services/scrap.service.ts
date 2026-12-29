@@ -1224,7 +1224,8 @@ export class ScrapService {
       } else if (order.scrapScope === "DEFECTIVE_UNITS") {
         if (!orderFromAudit) {
           // Broken goods not from F07: the settled units leave the sellable shelf (or the held
-          // bucket) and are destroyed now, so they never enter damagedQuantity.
+          // bucket) and join hàng lỗi (damagedQuantity), without writing them off from the lot's
+          // quarantine.
           const remaining = effectiveQty - heldPart;
           if (heldPart > 0) {
             const reduced = await tx.inventoryBalance.updateMany({
@@ -1239,25 +1240,28 @@ export class ScrapService {
           if (offShelf > 0) {
             const reduced = await tx.inventoryBalance.updateMany({
               where: { id: balance.id, quantityOnHand: { gte: offShelf } },
-              data: { quantityOnHand: { decrement: offShelf }, updatedAt: new Date() },
+              data: {
+                quantityOnHand: { decrement: offShelf },
+                damagedQuantity: { increment: offShelf },
+                updatedAt: new Date(),
+              },
             });
             if (reduced.count === 0) {
               throw new HttpError(409, "There is not enough stock left to scrap this quantity.");
             }
           }
-          defectiveDisposalQty = effectiveQty;
+          defectiveDisposalQty = 0;
         } else if (effectiveDamagedQty === effectiveQty) {
-          // An audit-damaged order destroys the F07 broken units: deduct them from both the
-          // damaged bucket and the F07 mark, since postInventoryCost already removed them from
-          // owned stock.
+          // An audit-damaged order folds the F07 broken units into hàng lỗi (damagedQuantity)
+          // and clears the F07 mark. Those units were already off the shelf, so quantityOnHand
+          // stays untouched.
           const reduced = await tx.inventoryBalance.updateMany({
             where: {
               id: balance.id,
-              damagedQuantity: { gte: effectiveDamagedQty },
               damagedFromAudit: { gte: effectiveDamagedQty },
             },
             data: {
-              damagedQuantity: { decrement: effectiveDamagedQty },
+              damagedQuantity: { increment: effectiveDamagedQty },
               damagedFromAudit: { decrement: effectiveDamagedQty },
               updatedAt: new Date(),
             },
@@ -1265,12 +1269,12 @@ export class ScrapService {
           if (reduced.count === 0) {
             throw new HttpError(409, "There is not enough stock left to scrap this quantity.");
           }
-          defectiveDisposalQty = effectiveDamagedQty;
+          defectiveDisposalQty = 0;
         } else {
           // A legacy audit-damaged order where the owner settled more than the audit bucket:
-          // deduct the audit share from the broken pools and the rest from the shelf/held bucket.
+          // fold the audit share into hàng lỗi and move the rest from the shelf/held bucket.
           const remaining = effectiveQty - heldPart;
-          const auditPart = Math.min(balance.damagedFromAudit ?? 0, balance.damagedQuantity, remaining);
+          const auditPart = Math.min(balance.damagedFromAudit ?? 0, remaining);
           // A new order's held units are still on the shelf, so they are not offered twice here.
           const shelfPool = legacyHeld ? balance.quantityOnHand : Math.max(0, balance.quantityOnHand - heldPart);
           const shelfPart = Math.min(Math.max(0, remaining - auditPart), shelfPool);
@@ -1278,11 +1282,10 @@ export class ScrapService {
             const reduced = await tx.inventoryBalance.updateMany({
               where: {
                 id: balance.id,
-                damagedQuantity: { gte: auditPart },
                 damagedFromAudit: { gte: auditPart },
               },
               data: {
-                damagedQuantity: { decrement: auditPart },
+                damagedQuantity: { increment: auditPart },
                 damagedFromAudit: { decrement: auditPart },
                 updatedAt: new Date(),
               },
@@ -1293,16 +1296,17 @@ export class ScrapService {
           }
           if (heldPart > 0 && shelfPart > 0) {
             // A legacy order's held units are already off the shelf. A new order only marked them,
-            // so they leave the shelf now.
+            // so they leave the shelf now, in the same step they become broken stock.
             const moved = await tx.inventoryBalance.updateMany({
               where: legacyHeld
                 ? { id: balance.id, heldQuantity: { gte: heldPart } }
                 : { id: balance.id, heldQuantity: { gte: heldPart }, quantityOnHand: { gte: heldPart } },
               data: legacyHeld
-                ? { heldQuantity: { decrement: heldPart }, updatedAt: new Date() }
+                ? { heldQuantity: { decrement: heldPart }, damagedQuantity: { increment: heldPart }, updatedAt: new Date() }
                 : {
                   quantityOnHand: { decrement: heldPart },
                   heldQuantity: { decrement: heldPart },
+                  damagedQuantity: { increment: heldPart },
                   updatedAt: new Date(),
                 },
             });
@@ -1313,13 +1317,13 @@ export class ScrapService {
           if (shelfPart > 0) {
             const moved = await tx.inventoryBalance.updateMany({
               where: { id: balance.id, quantityOnHand: { gte: shelfPart } },
-              data: { quantityOnHand: { decrement: shelfPart }, updatedAt: new Date() },
+              data: { quantityOnHand: { decrement: shelfPart }, damagedQuantity: { increment: shelfPart }, updatedAt: new Date() },
             });
             if (moved.count === 0) {
               throw new HttpError(409, "There is not enough stock left to scrap this quantity.");
             }
           }
-          defectiveDisposalQty = auditPart + shelfPart + (heldPart > 0 && shelfPart > 0 ? heldPart : 0);
+          defectiveDisposalQty = 0;
         }
       } else {
         const damagedPart = Math.min(balance.damagedQuantity, effectiveQty);
