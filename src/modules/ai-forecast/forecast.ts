@@ -57,7 +57,7 @@ export interface ForecastDriver {
  * One kind of factor as abc-ml measured it for this forecast, whatever the size of its effect (the drivers keep only the
  * effects of 3% and more): MEASURED with its effect; NOT_MEASURED when it is there but has no valid effect (`NO_BASE`: no
  * positive base to set it against; `METHOD`: the forecast is not the model's, which is what measures); ABSENT when it was
- * checked and is not in the forecast's days. A kind left out of the list was not checked: nothing is known of it.
+ * checked and is in none of the 28 forecast days (promotion and price too, though they are measured on the first 14). A kind left out of the list was not checked: nothing is known of it.
  */
 export interface FactorMeasurement {
   key: "promotion" | "events" | "closure" | "price";

@@ -506,7 +506,7 @@ test("a price driver carries the newest list price change; a malformed one is re
   }
 });
 
-test("every factor measurement is kept, any size; one left out stays unknown and a malformed one is refused", () => {
+test("every factor measurement is kept, any size; one left out stays unknown and a malformed list is dropped, not the forecast", () => {
   const sent = [
     { key: "promotion", status: "MEASURED", effect: 0.5, days: 14, from: "2026-02-01", to: "2026-02-14", max_discount_14: 0.3, days_in_14: 6, days_in_28: 6, overlap_days: 5 },
     { key: "events", status: "MEASURED", effect: 0, days: 28, from: "2026-02-01", to: "2026-02-28", overlap_days: 5 },
@@ -526,9 +526,20 @@ test("every factor measurement is kept, any size; one left out stays unknown and
   for (const broken of [
     [{ ...events, key: "trend" }], [events, events], [{ ...events, days: 14 }], [{ ...events, status: "SMALL" }],
     [{ ...events, effect: undefined }], [{ ...sent[2], effect: 0 }], [{ ...sent[3], reason: undefined }], [{ ...events, from: "01/02" }],
-    [{ ...events, key: "toString" }],
+    [{ ...events, key: "toString" }], "nope", [1, 2, 3, 4, 5],
   ]) {
-    assert.throws(() => parseForecastResponseV2(envelope([okResult("v", { factor_measurements: broken })]), "r", "2026-01-31", lengths), /không hợp lệ/);
+    const warn = console.warn;
+    const warned = [];
+    console.warn = (message) => warned.push(message);
+    try {
+      const kept = parseForecastResponseV2(envelope([okResult("v", { factor_measurements: broken })]), "r", "2026-01-31", lengths).get("v");
+      assert.equal(kept.status, "OK");
+      assert.equal(kept.details.factorMeasurements, undefined);
+      assert.equal(kept.dailyRates.length, 28);
+      assert.equal(warned.length, 1);
+    } finally {
+      console.warn = warn;
+    }
   }
 });
 

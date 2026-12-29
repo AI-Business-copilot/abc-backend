@@ -126,7 +126,23 @@ function drivers(value: unknown): ForecastDriver[] {
 const MEASURE_KEYS: Record<FactorMeasurement["key"], number> = { promotion: 14, events: 28, closure: 28, price: 14 };
 const isoDay = (value: unknown): string => (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : fail());
 
-/** Each kind once, with the days abc-ml measures it on; an effect only when measured, a reason only when not. */
+/**
+ * The measurements only explain the forecast: a malformed list is dropped (and logged), never the forecast with it, so the
+ * screen reads it as a result without measurement states. Everything the forecast and the order suggestion rest on stays strict.
+ */
+function optionalMeasurements(value: unknown, variantId: unknown): FactorMeasurement[] | undefined {
+  try {
+    return measurements(value);
+  } catch {
+    console.warn(`Forecast service sent malformed factor_measurements for variant ${String(variantId)}; left out.`);
+    return undefined;
+  }
+}
+
+/**
+ * Each kind once, with the days abc-ml measures it on; an effect only when measured, a reason only when not. ABSENT is
+ * checked over all 28 forecast days, wider than the 14 days promotion and price are measured on.
+ */
 function measurements(value: unknown): FactorMeasurement[] | undefined {
   if (value === undefined || value === null) return undefined;
   if (!Array.isArray(value) || value.length > 4) return fail();
@@ -253,7 +269,7 @@ export function parseForecastResponseV2(value: unknown, requestId: string, asOf:
         return number > 0 && number <= 4 ? number : fail();
       });
     }
-    const factorMeasurements = measurements(row.factor_measurements);
+    const factorMeasurements = optionalMeasurements(row.factor_measurements, row.variant_id);
     output.set(row.variant_id, {
       status: "OK", seriesDays, reason: null, model, modelVersion, datasetKind,
       dailyRate: predicted.d28 / HORIZON, dailySigma: nonnegative(row.daily_sigma),
