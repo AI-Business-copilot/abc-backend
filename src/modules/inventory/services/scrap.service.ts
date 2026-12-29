@@ -80,15 +80,22 @@ const orderInclude = {
 
 type ScrapCountAgreement = "SINGLE" | "NOT_STARTED" | "PENDING" | "AGREED" | "CONFLICT";
 
+function secondSubmittedCount(counts: { countedQty: number; countedDamagedQty?: number | null; submittedAt: Date | null; counterUserId?: string | null }[], secondCounterUserId: string | null) {
+  // The creator has their own submitted count row, so the agreement and conflict resolution must
+  // pick the second counter's row specifically. Legacy rows without counterUserId still work.
+  return [...counts].reverse().find((c) => c.submittedAt && (!c.counterUserId || c.counterUserId === secondCounterUserId)) as
+    | { countedQty: number; countedDamagedQty: number; submittedAt: Date | null; counterUserId?: string | null }
+    | undefined;
+}
+
 function resolveScrapCountAgreement(order: {
   secondCounterUserId: string | null;
   scrapQty: number;
-  counts: { countedQty: number; countedDamagedQty?: number | null; submittedAt: Date | null }[];
+  counts: { countedQty: number; countedDamagedQty?: number | null; submittedAt: Date | null; counterUserId?: string | null }[];
 }): ScrapCountAgreement {
   if (!order.secondCounterUserId) return "SINGLE";
-  const sent = order.counts.filter((c) => c.submittedAt);
-  if (sent.length === 0) return "NOT_STARTED";
-  const second = sent[sent.length - 1];
+  const second = secondSubmittedCount(order.counts, order.secondCounterUserId);
+  if (!second) return "NOT_STARTED";
   const total = second.countedQty + (second.countedDamagedQty ?? 0);
   return total === order.scrapQty ? "AGREED" : "CONFLICT";
 }
@@ -96,15 +103,17 @@ function resolveScrapCountAgreement(order: {
 /**
  * Narrows one order to what the viewer may know about the two counts.
  *
- * Counting is blind: the second counter never learns the creator's number, and the agreement
- * between the two counts is only for the Owner, since "Hai số khớp nhau" would give the other
- * number away by comparison. Each counter sees only their own count; the Owner sees both.
+ * Counting is blind until the Owner approves: the second counter never learns the creator's
+ * number while counting, and the agreement between the two counts is only for the Owner, since
+ * "Hai số khớp nhau" would give the other number away by comparison. On COMPLETED both
+ * employees see each other's counts and reasons; the Owner always sees both.
  */
-function shapeScrapCounts<T extends { createdBy: string; secondCounterUserId: string | null; scrapQty: number | null; counts?: any[] }>(order: T, viewerUserId?: string | null, viewerIsOwner = false) {
+function shapeScrapCounts<T extends { createdBy: string; secondCounterUserId: string | null; scrapQty: number | null; status?: string; counts?: any[] }>(order: T, viewerUserId?: string | null, viewerIsOwner = false) {
   const counts = order.counts ?? [];
   // The agreement is computed before the number is masked; only the Owner receives it.
   const agreement = order.scrapQty === null ? null : resolveScrapCountAgreement({ secondCounterUserId: order.secondCounterUserId, scrapQty: order.scrapQty, counts });
-  const visible = viewerIsOwner ? counts : viewerUserId ? counts.filter((c: any) => c.counterUserId === viewerUserId) : [];
+  const settledCompleted = (order as any).status === "COMPLETED";
+  const visible = viewerIsOwner || settledCompleted ? counts : viewerUserId ? counts.filter((c: any) => c.counterUserId === viewerUserId) : [];
   const viewerIsCreator = Boolean(viewerUserId && viewerUserId === order.createdBy);
   // The settled source of the approved quantity, by name. The two counts stay masked above; only
   // the result the Owner already decided on is named.
@@ -113,7 +122,7 @@ function shapeScrapCounts<T extends { createdBy: string; secondCounterUserId: st
     rawSource === "SECOND_COUNTER" ? "SECOND_COUNTER" : rawSource === "CREATOR" ? "CREATOR" : null;
   return {
     ...order,
-    scrapQty: viewerIsOwner || viewerIsCreator ? order.scrapQty : null,
+    scrapQty: viewerIsOwner || settledCompleted || viewerIsCreator ? order.scrapQty : null,
     counts: visible,
     countAgreement: viewerIsOwner ? agreement : null,
     approvedByQtySource,
@@ -429,6 +438,9 @@ export class ScrapService {
     let damagedTake = 0;
     // The units this order takes off the shelf: only set for a damage order, see the branch below.
     let shelfTake = 0;
+    // Whether the units came from the F07 audit-broken pool. Persisted on the order so the stock
+    // type stays stable after approval consumes the live damagedFromAudit pool.
+    let fromAudit = false;
 
     if (expired) {
       // Only the expiry may be the cause of an expired lot: the goods are past their date, so
@@ -476,7 +488,7 @@ export class ScrapService {
       // Older approved orders with a pending disposal may already have consumed the F07 mark on
       // paper; a fresh F07 count still marks the lot as audit-damaged, so new orders take that
       // pool rather than the sellable shelf.
-      const fromAudit = hasAuditDamaged(balance);
+      fromAudit = hasAuditDamaged(balance);
       const defectivePool = fromAudit
         ? auditDamagedCeiling(balance)
         : balance.quantityOnHand;
@@ -588,6 +600,7 @@ export class ScrapService {
                 unitCost,
                 scrapSource,
                 scrapScope,
+                fromAudit,
                 scrapReason,
                 causeCode,
                 causeDetail,
@@ -606,6 +619,19 @@ export class ScrapService {
                 },
               },
               include: orderInclude,
+            });
+
+            // The creator's original number and reason are stored as a count row too, so the Owner
+            // sees both counters' reasons on the detail page in one shape.
+            await tx.scrapOrderCount.create({
+              data: {
+                orderId,
+                counterUserId: actor.userId,
+                countedQty: damagedTake > 0 ? 0 : scrapQty,
+                countedDamagedQty: damagedTake > 0 ? scrapQty : 0,
+                note: causeDetail,
+                submittedAt: new Date(),
+              },
             });
 
             // The order and the quarantine are written in the same transaction: the goods never
@@ -803,9 +829,9 @@ export class ScrapService {
     // A damage order on a lot marked by F07 counts that audit pool, regardless of how the
     // order's source was recorded when it was raised. This is the same ceiling
     // recordScrapCount and approveScrapOrder enforce, so both counters see the same source.
-    const fromAudit = order.scrapScope === "DEFECTIVE_UNITS" && hasAuditDamaged(balance);
+    const fromAudit = order.fromAudit || (order.scrapScope === "DEFECTIVE_UNITS" && hasAuditDamaged(balance));
     const auditDamaged = fromAudit ? auditDamagedCeiling(balance!, order.scrapQty) : 0;
-    const damageCount = fromAudit ? auditDamaged : balance ? balance.quantityOnHand + (legacyHeld ? balance.heldQuantity ?? 0 : 0) : 0;
+    const damageCount = (order.fromAudit || fromAudit) ? auditDamaged : balance ? balance.quantityOnHand + (legacyHeld ? balance.heldQuantity ?? 0 : 0) : 0;
     const maxCountable = balance
       ? order.scrapScope === "LOT_EXPIRED"
         ? balance.quantityOnHand + (legacyHeld ? balance.heldQuantity : 0) + balance.damagedQuantity
@@ -820,8 +846,8 @@ export class ScrapService {
       ? {
           maxSellable: balance.quantityOnHand,
           damagedPending: balance.damagedQuantity,
-          damagedFromAudit: auditDamaged,
-          fromAudit: fromAudit || order.scrapScope === "LOT_EXPIRED" && auditDamaged > 0,
+          damagedFromAudit: order.fromAudit ? Math.max(auditDamaged, order.scrapQty) : auditDamaged,
+          fromAudit: order.fromAudit || fromAudit || (order.scrapScope === "LOT_EXPIRED" && auditDamaged > 0),
           // The broken units the order already took off the shelf while it waits for the
           // decision: they are not in the broken bucket yet, but they are what the staff in
           // front of them is counting, so they are offered too. It already covers the broken
@@ -988,13 +1014,14 @@ export class ScrapService {
         throw new HttpError(409, "Đã có người đếm thứ hai được giao. Chỉ giao lại được khi người đó từ chối.");
       }
       // Once the second counter has sent their number both counts are in, so the task cannot be
-      // handed out again (that would wipe a submitted count).
+      // handed out again (that would wipe a submitted count). The creator's own count row is
+      // recorded at creation and must not block the first assignment.
       const submitted = await tx.scrapOrderCount.findFirst({
-        where: { orderId: scrapOrderId, submittedAt: { not: null } },
+        where: { orderId: scrapOrderId, submittedAt: { not: null }, counterUserId: { not: locked.created_by } },
         select: { id: true },
       });
-      if (submitted) throw new HttpError(409, "Hai người đã đếm xong; không thể giao lại việc đếm. Hãy duyệt, từ chối hoặc hủy phiếu.");
-      await tx.scrapOrderCount.deleteMany({ where: { orderId: scrapOrderId } });
+      if (submitted) throw new HttpError(409, "Người kiểm kê thứ hai đã gửi số đếm; không thể giao lại việc đếm. Hãy duyệt, từ chối hoặc hủy phiếu.");
+      await tx.scrapOrderCount.deleteMany({ where: { orderId: scrapOrderId, counterUserId: { not: locked.created_by } } });
       const updated = await tx.scrapOrder.update({ where: { id: scrapOrderId }, data: { secondCounterUserId: secondId, secondCounterStatus: "PENDING", secondCounterNote: null }, include: orderInclude });
       return shapeScrapCounts(updated as any, actor.userId, actor.role === "OWNER");
     });
@@ -1060,14 +1087,14 @@ export class ScrapService {
       let countSourceChosen: "CREATOR" | "SECOND_COUNTER" | null = "CREATOR";
       if (order.secondCounterUserId) {
         if (order.secondCounterStatus !== "ACCEPTED") throw new HttpError(409, "Người kiểm kê thứ hai chưa xác nhận. Hãy chờ họ nhận việc và gửi số đếm, hoặc gán người khác.");
-        const counts = await tx.scrapOrderCount.findMany({ where: { orderId: scrapOrderId }, select: { countedQty: true, countedDamagedQty: true, submittedAt: true } });
+        const counts = await tx.scrapOrderCount.findMany({ where: { orderId: scrapOrderId }, select: { countedQty: true, countedDamagedQty: true, submittedAt: true, counterUserId: true } });
         const agreement = resolveScrapCountAgreement({ secondCounterUserId: order.secondCounterUserId, scrapQty: order.scrapQty, counts });
         if (agreement === "NOT_STARTED" || agreement === "PENDING") throw new HttpError(409, "Người kiểm kê thứ hai chưa xác nhận. Hãy chờ họ gửi số đếm rồi mới duyệt.");
+        const second = secondSubmittedCount(counts, order.secondCounterUserId);
         if (agreement === "CONFLICT") {
           if (!chosenCountSource) throw new HttpError(409, "Hai người đếm lệch số. Hãy chọn số của một trong hai người đếm hoặc từ chối phiếu.");
           countSourceChosen = chosenCountSource;
           if (chosenCountSource === "SECOND_COUNTER") {
-            const second = [...counts].reverse().find((c) => c.submittedAt);
             if (!second) throw new HttpError(409, "Người kiểm kê thứ hai chưa gửi số đếm.");
             effectiveQty = second.countedQty + second.countedDamagedQty;
             effectiveDamagedQty = second.countedDamagedQty;
@@ -1075,7 +1102,6 @@ export class ScrapService {
         } else if (chosenCountSource === "SECOND_COUNTER") {
           // AGREED: both counts are the same number, so either source writes off the same qty.
           countSourceChosen = "SECOND_COUNTER";
-          const second = [...counts].reverse().find((c) => c.submittedAt);
           if (second) {
             effectiveQty = second.countedQty + second.countedDamagedQty;
             effectiveDamagedQty = second.countedDamagedQty;
@@ -1648,7 +1674,7 @@ export class ScrapService {
       });
       const counts = await tx.scrapOrderCount.findMany({
         where: { orderId: scrapOrderId },
-        select: { countedQty: true, submittedAt: true },
+        select: { countedQty: true, submittedAt: true, counterUserId: true },
       });
       const agreement = order.scrapQty === null
         ? null
