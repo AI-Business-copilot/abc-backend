@@ -69,7 +69,7 @@ const orderInclude = {
       quarantineDefectiveQty: true,
       lot: { select: { id: true, lotNumber: true } },
     },
-  },  business: { select: { industryType: true } },
+  }, business: { select: { industryType: true } },
   createdByUser: userSelect,
   secondCounterUser: userSelect,
   approvedByUser: userSelect,
@@ -418,7 +418,7 @@ export class ScrapService {
         throw new HttpError(
           409,
           `Lô hàng này đã hết hạn, nên nguyên nhân hủy hàng chỉ có thể là "Hết hạn sử dụng". ` +
-            `Lô còn ${days} ngày sử dụng.`,
+          `Lô còn ${days} ngày sử dụng.`,
         );
       }
     } else if (SELLABLE_SCOPE_CAUSE_CODES.includes(causeCode)) {
@@ -443,8 +443,8 @@ export class ScrapService {
         throw new HttpError(
           409,
           `Chỉ hàng hết hạn mới được lập phiếu hủy toàn bộ lô. Lô này còn ${days} ngày sử dụng, ` +
-            `nên chỉ có thể lập phiếu hủy hàng lỗi (nguyên nhân: ${PARTIAL_SCRAP_CAUSE_CODES.join(", ")}) ` +
-            `hoặc hàng tồn lâu ngày (nguyên nhân: ${SELLABLE_SCOPE_CAUSE_CODES.join(", ")}).`,
+          `nên chỉ có thể lập phiếu hủy hàng lỗi (nguyên nhân: ${PARTIAL_SCRAP_CAUSE_CODES.join(", ")}) ` +
+          `hoặc hàng tồn lâu ngày (nguyên nhân: ${SELLABLE_SCOPE_CAUSE_CODES.join(", ")}).`,
         );
       }
       const quantity = Number(data.quantity);
@@ -522,7 +522,7 @@ export class ScrapService {
       throw new HttpError(
         409,
         `This lot item already has a scrap order waiting for review (${existingOrder.scrapCode}). ` +
-          `Wait for the Owner to settle it before creating another.`,
+        `Wait for the Owner to settle it before creating another.`,
       );
     }
 
@@ -552,7 +552,7 @@ export class ScrapService {
               throw new HttpError(
                 409,
                 `This lot item already has a scrap order waiting for review (${existing.scrapCode}). ` +
-                  `Wait for the Owner to settle it before creating another.`,
+                `Wait for the Owner to settle it before creating another.`,
               );
             }
 
@@ -812,16 +812,16 @@ export class ScrapService {
     // units an F07 count found, which are offered as the starting number like the creator gets.
     const countHint = balance
       ? {
-          maxSellable: balance.quantityOnHand,
-          damagedPending: balance.damagedQuantity,
-          damagedFromAudit: order.fromAudit ? Math.max(auditDamaged, order.scrapQty) : auditDamaged,
-          fromAudit: order.fromAudit || fromAudit || (order.scrapScope === "LOT_EXPIRED" && auditDamaged > 0),
-          // The broken units the order already took off the shelf while it waits for the
-          // decision: they are not in the broken bucket yet, but they are what the staff in
-          // front of them is counting, so they are offered too. It already covers the broken
-          // units that came from the bucket, so it is a maximum, never a sum.
-          defectiveQueued: order.lotItem?.quarantineDefectiveQty ?? 0,
-        }
+        maxSellable: balance.quantityOnHand,
+        damagedPending: balance.damagedQuantity,
+        damagedFromAudit: order.fromAudit ? Math.max(auditDamaged, order.scrapQty) : auditDamaged,
+        fromAudit: order.fromAudit || fromAudit || (order.scrapScope === "LOT_EXPIRED" && auditDamaged > 0),
+        // The broken units the order already took off the shelf while it waits for the
+        // decision: they are not in the broken bucket yet, but they are what the staff in
+        // front of them is counting, so they are offered too. It already covers the broken
+        // units that came from the bucket, so it is a maximum, never a sum.
+        defectiveQueued: order.lotItem?.quarantineDefectiveQty ?? 0,
+      }
       : null;
     const formatted = formatScrapOrder({ ...shaped, images, maxCountable, countHint }) as unknown as Record<string, unknown>;
     if (finance) return formatted;
@@ -862,73 +862,73 @@ export class ScrapService {
         uploadedPaths.push(image.storagePath);
       }
       return await prisma.$transaction(async (tx) => {
-      const locked = await lockScrapOrder(tx, businessId, scrapOrderId);
-      if (locked.status !== "PENDING") throw new HttpError(409, `Phiếu hủy đang ${scrapStatusLabel(locked.status)} không thể đếm lại.`);
-      if (locked.second_counter_user_id !== actor.userId) throw new HttpError(403, "Chỉ người kiểm kê thứ hai được gửi số đếm cho phiếu này.");
-      if (locked.second_counter_status !== "ACCEPTED") throw new HttpError(409, "Người kiểm kê thứ hai chưa nhận việc nên chưa đếm được.");
-      // The count is final once sent: a counter cannot change the number or add more photos.
-      // Only the Owner can reassign the order, and reassigning clears the count.
-      const existingCount = await tx.scrapOrderCount.findUnique({
-        where: { orderId_counterUserId: { orderId: scrapOrderId, counterUserId: actor.userId } },
-        select: { submittedAt: true },
-      });
-      if (existingCount?.submittedAt) throw new HttpError(409, "Bạn đã gửi số đếm rồi; không thể đếm lại hay gửi thêm ảnh. Liên hệ chủ cửa hàng nếu cần đếm lại.");
-      const order = await tx.scrapOrder.findFirstOrThrow({
-        where: { id: scrapOrderId, businessId },
-        select: { scrapScope: true, scrapSource: true, scrapQty: true, variantId: true, lotItemId: true, lotItem: { select: { barcode: true } } },
-      });
-      // The counter stands in front of the goods: the label has to be scanned, and it has to be
-      // the label of this order's lot, so a count can never be sent for another lot's goods.
-      if (order.lotItemId) {
-        if (!scannedBarcode) throw new HttpError(400, "Vui lòng quét tem của lô trước khi gửi số đếm.");
-        if (!order.lotItem?.barcode || order.lotItem.barcode.toUpperCase() !== scannedBarcode) {
-          throw new HttpError(409, "Tem quét được không thuộc lô của phiếu hủy này. Vui lòng quét đúng tem.");
-        }
-      }
-      {
-        const { balance } = await this.availableFor(tx, businessId, order.variantId, order.lotItemId);
-        // A legacy order took its units off the shelf when it was raised, so the held bucket is
-        // counted on top. A new order only marked them: they are still in quantityOnHand.
-        const legacyHeld = await hasLegacyHeldLedger(tx, scrapOrderId);
-        // Both counters count the units the lot still holds: the ones on the shelf (a legacy
-        // order's waiting units included in held) and, for an expired lot that is destroyed
-        // whole, the broken ones. A damage order counts the F07 broken units like the creator.
-        // The same pool caps the input.
-        const fromAuditOrder = order.scrapScope === "DEFECTIVE_UNITS" && hasAuditDamaged(balance);
-        const auditDamaged = fromAuditOrder ? auditDamagedCeiling(balance, order.scrapQty) : 0;
-        if (order.scrapScope === "DEFECTIVE_UNITS") {
-          if (fromAuditOrder && countedQty > 0) {
-            throw new HttpError(400, "Phiếu này đếm hàng lỗi từ kiểm kê. Vui lòng nhập số vào phần hàng lỗi.");
-          }
-          if (!fromAuditOrder && countedDamagedQty > 0) {
-            throw new HttpError(400, "Phiếu này đếm hàng đang bán được. Vui lòng nhập số vào phần hàng bán được.");
+        const locked = await lockScrapOrder(tx, businessId, scrapOrderId);
+        if (locked.status !== "PENDING") throw new HttpError(409, `Phiếu hủy đang ${scrapStatusLabel(locked.status)} không thể đếm lại.`);
+        if (locked.second_counter_user_id !== actor.userId) throw new HttpError(403, "Chỉ người kiểm kê thứ hai được gửi số đếm cho phiếu này.");
+        if (locked.second_counter_status !== "ACCEPTED") throw new HttpError(409, "Người kiểm kê thứ hai chưa nhận việc nên chưa đếm được.");
+        // The count is final once sent: a counter cannot change the number or add more photos.
+        // Only the Owner can reassign the order, and reassigning clears the count.
+        const existingCount = await tx.scrapOrderCount.findUnique({
+          where: { orderId_counterUserId: { orderId: scrapOrderId, counterUserId: actor.userId } },
+          select: { submittedAt: true },
+        });
+        if (existingCount?.submittedAt) throw new HttpError(409, "Bạn đã gửi số đếm rồi; không thể đếm lại hay gửi thêm ảnh. Liên hệ chủ cửa hàng nếu cần đếm lại.");
+        const order = await tx.scrapOrder.findFirstOrThrow({
+          where: { id: scrapOrderId, businessId },
+          select: { scrapScope: true, scrapSource: true, scrapQty: true, variantId: true, lotItemId: true, lotItem: { select: { barcode: true } } },
+        });
+        // The counter stands in front of the goods: the label has to be scanned, and it has to be
+        // the label of this order's lot, so a count can never be sent for another lot's goods.
+        if (order.lotItemId) {
+          if (!scannedBarcode) throw new HttpError(400, "Vui lòng quét tem của lô trước khi gửi số đếm.");
+          if (!order.lotItem?.barcode || order.lotItem.barcode.toUpperCase() !== scannedBarcode) {
+            throw new HttpError(409, "Tem quét được không thuộc lô của phiếu hủy này. Vui lòng quét đúng tem.");
           }
         }
-        // Each count uses the order's source, so it is checked against that source only.
-        const sourceMax = order.scrapScope === "LOT_EXPIRED"
-          ? balance.damagedQuantity
-          : fromAuditOrder
-            ? auditDamaged
-            : balance.quantityOnHand + (legacyHeld ? balance.heldQuantity : 0);
-        if (count > sourceMax) throw new HttpError(409, `Số đếm vượt quá số lượng hàng hiện có của phiếu hủy (${sourceMax}).`);
-      }
-      await tx.scrapOrderCount.create({
-        data: { orderId: scrapOrderId, counterUserId: actor.userId, countedQty, countedDamagedQty, note, submittedAt: new Date() },
-      });
-      await tx.scrapOrderImage.createMany({
-        data: storedImages.map((image) => ({
-          businessId,
-          scrapOrderId,
-          storagePath: image.storagePath,
-          mimeType: image.mimeType,
-          sizeBytes: image.buffer.length,
-          uploadedBy: actor.userId,
-          documentType: "PHOTO",
-          note: note ? `Ảnh đếm thứ hai: ${note}` : "Ảnh đếm thứ hai",
-        })),
-      });
-      const updated = await tx.scrapOrder.findFirstOrThrow({ where: { id: scrapOrderId, businessId }, include: orderInclude });
-      return shapeScrapCounts(updated as any, actor.userId, false);
+        {
+          const { balance } = await this.availableFor(tx, businessId, order.variantId, order.lotItemId);
+          // A legacy order took its units off the shelf when it was raised, so the held bucket is
+          // counted on top. A new order only marked them: they are still in quantityOnHand.
+          const legacyHeld = await hasLegacyHeldLedger(tx, scrapOrderId);
+          // Both counters count the units the lot still holds: the ones on the shelf (a legacy
+          // order's waiting units included in held) and, for an expired lot that is destroyed
+          // whole, the broken ones. A damage order counts the F07 broken units like the creator.
+          // The same pool caps the input.
+          const fromAuditOrder = order.scrapScope === "DEFECTIVE_UNITS" && hasAuditDamaged(balance);
+          const auditDamaged = fromAuditOrder ? auditDamagedCeiling(balance, order.scrapQty) : 0;
+          if (order.scrapScope === "DEFECTIVE_UNITS") {
+            if (fromAuditOrder && countedQty > 0) {
+              throw new HttpError(400, "Phiếu này đếm hàng lỗi từ kiểm kê. Vui lòng nhập số vào phần hàng lỗi.");
+            }
+            if (!fromAuditOrder && countedDamagedQty > 0) {
+              throw new HttpError(400, "Phiếu này đếm hàng đang bán được. Vui lòng nhập số vào phần hàng bán được.");
+            }
+          }
+          // Each count uses the order's source, so it is checked against that source only.
+          const sourceMax = order.scrapScope === "LOT_EXPIRED"
+            ? balance.damagedQuantity
+            : fromAuditOrder
+              ? auditDamaged
+              : balance.quantityOnHand + (legacyHeld ? balance.heldQuantity : 0);
+          if (count > sourceMax) throw new HttpError(409, `Số đếm vượt quá số lượng hàng hiện có của phiếu hủy (${sourceMax}).`);
+        }
+        await tx.scrapOrderCount.create({
+          data: { orderId: scrapOrderId, counterUserId: actor.userId, countedQty, countedDamagedQty, note, submittedAt: new Date() },
+        });
+        await tx.scrapOrderImage.createMany({
+          data: storedImages.map((image) => ({
+            businessId,
+            scrapOrderId,
+            storagePath: image.storagePath,
+            mimeType: image.mimeType,
+            sizeBytes: image.buffer.length,
+            uploadedBy: actor.userId,
+            documentType: "PHOTO",
+            note: note ? `Ảnh đếm thứ hai: ${note}` : "Ảnh đếm thứ hai",
+          })),
+        });
+        const updated = await tx.scrapOrder.findFirstOrThrow({ where: { id: scrapOrderId, businessId }, include: orderInclude });
+        return shapeScrapCounts(updated as any, actor.userId, false);
       });
     } catch (error) {
       await deleteObjects(uploadedPaths);
@@ -1135,8 +1135,10 @@ export class ScrapService {
       // bucket instead: those units already left the sellable count when the order was raised.
       // The units that were already off the shelf when the order was raised: they left the sellable
       // count then, so this row only writes off what the order still holds in the buckets.
-      const valuation = await postInventoryCost(tx, { businessId, variantId: order.variantId, quantityChanged: -effectiveQty,
-        referenceDocType: "SCRAP_ORDER", referenceDocId: scrapOrderId, createdBy: actor.userId });
+      const valuation = await postInventoryCost(tx, {
+        businessId, variantId: order.variantId, quantityChanged: -effectiveQty,
+        referenceDocType: "SCRAP_ORDER", referenceDocId: scrapOrderId, createdBy: actor.userId
+      });
       const heldBefore = balance.heldQuantity ?? 0;
       // Orders raised before the held bucket became a marker took their units off the shelf
       // already, and wrote a SCRAP_HELD row for it. Those orders are settled the old way.
