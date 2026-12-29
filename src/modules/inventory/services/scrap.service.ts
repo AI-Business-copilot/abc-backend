@@ -175,38 +175,6 @@ async function hasLegacyHeldLedger(
   return false;
 }
 
-/**
- * The broken units an order may still take: what an F07 count recorded and no approved order
- * has disposed of yet. An approved order that is not disposed of keeps its units in the damaged
- * bucket, so they must not be offered twice. Used by the creator's dialog and by both counters'
- * ceilings, so all three see the same pool.
- */
-async function availableAuditDamaged(
-  db: Prisma.TransactionClient | typeof prisma,
-  businessId: string,
-  lotItemId: string | null,
-  balance: { damagedQuantity: number; damagedFromAudit: number | null },
-  excludeOrderId?: string,
-): Promise<number> {
-  if (!lotItemId) return 0;
-  const approvedPending = await db.scrapOrder.aggregate({
-    where: {
-      businessId,
-      lotItemId,
-      scrapScope: "DEFECTIVE_UNITS",
-      scrapSource: { not: "SELLABLE_STOCK" },
-      status: "COMPLETED",
-      disposalDate: null,
-      ...(excludeOrderId ? { id: { not: excludeOrderId } } : {}),
-    },
-    _sum: { approvedQty: true },
-  });
-  return Math.max(
-    0,
-    Math.min(balance.damagedFromAudit ?? 0, balance.damagedQuantity) - (approvedPending._sum.approvedQty ?? 0),
-  );
-}
-
 /** Whether an F07 count has marked broken units on this balance, independent of older approved orders. */
 function hasAuditDamaged(balance: { damagedFromAudit?: number | null } | null): boolean {
   return (balance?.damagedFromAudit ?? 0) > 0;
@@ -1173,8 +1141,7 @@ export class ScrapService {
       // Orders raised before the held bucket became a marker took their units off the shelf
       // already, and wrote a SCRAP_HELD row for it. Those orders are settled the old way.
       const legacyHeld = await hasLegacyHeldLedger(tx, scrapOrderId);
-      // The broken units a damage order really destroys. The units it moves into the broken
-      // bucket stay there, so only this share leaves the stock in the disposal step below.
+      // The broken units a damage order destroys leave the stock in the disposal step below.
       let defectiveDisposalQty = 0;
       // When the Owner picks the smaller count, the held units above that count go back
       // on the shelf instead of being written off.
@@ -1184,18 +1151,6 @@ export class ScrapService {
           : order.scrapScope === "DEFECTIVE_UNITS"
             ? Math.max(0, heldBefore - effectiveQty)
             : 0;
-      if (countSourceChosen === "SECOND_COUNTER" && effectiveQty !== order.scrapQty) {
-        // Same pool the counters were shown: the shelf, the order's held units, and for a damage
-        // order the broken units an F07 count found.
-        const auditDamaged = await availableAuditDamaged(tx, businessId, order.lotItemId, balance, scrapOrderId);
-        const sourceAvailable = effectiveDamagedQty > 0
-          ? auditDamaged
-          : balance.quantityOnHand + (legacyHeld ? heldBefore : 0);
-        const pool = order.scrapScope === "LOT_EXPIRED" ? balance.damagedQuantity : sourceAvailable;
-        if ((effectiveDamagedQty > 0 ? effectiveDamagedQty : effectiveQty) > pool) {
-          throw new HttpError(409, `Số đếm vượt quá số lượng hàng hiện có của phiếu hủy (${pool}).`);
-        }
-      }
       if (excessHeld > 0) {
         // A legacy order's units are already off the shelf, so the ones above the chosen count go
         // back on it. A new order only marked them: the shelf was never touched, so the mark is
@@ -1268,8 +1223,8 @@ export class ScrapService {
         }
       } else if (order.scrapScope === "DEFECTIVE_UNITS") {
         if (!orderFromAudit) {
-          // Broken goods not from F07: the settled units leave the sellable shelf and join
-          // hàng lỗi (damagedQuantity), without writing them off from the lot's quarantine.
+          // Broken goods not from F07: the settled units leave the sellable shelf (or the held
+          // bucket) and are destroyed now, so they never enter damagedQuantity.
           const remaining = effectiveQty - heldPart;
           if (heldPart > 0) {
             const reduced = await tx.inventoryBalance.updateMany({
@@ -1284,25 +1239,25 @@ export class ScrapService {
           if (offShelf > 0) {
             const reduced = await tx.inventoryBalance.updateMany({
               where: { id: balance.id, quantityOnHand: { gte: offShelf } },
-              data: {
-                quantityOnHand: { decrement: offShelf },
-                damagedQuantity: { increment: offShelf },
-                updatedAt: new Date(),
-              },
+              data: { quantityOnHand: { decrement: offShelf }, updatedAt: new Date() },
             });
             if (reduced.count === 0) {
               throw new HttpError(409, "There is not enough stock left to scrap this quantity.");
             }
           }
-          defectiveDisposalQty = 0;
+          defectiveDisposalQty = effectiveQty;
         } else if (effectiveDamagedQty === effectiveQty) {
-          // An audit-damaged order folds the F07 broken units into hàng lỗi (damagedQuantity)
-          // and clears the F07 mark. Those units were already off the shelf, so quantityOnHand
-          // stays untouched.
+          // An audit-damaged order destroys the F07 broken units: deduct them from both the
+          // damaged bucket and the F07 mark, since postInventoryCost already removed them from
+          // owned stock.
           const reduced = await tx.inventoryBalance.updateMany({
-            where: { id: balance.id, damagedFromAudit: { gte: effectiveDamagedQty } },
+            where: {
+              id: balance.id,
+              damagedQuantity: { gte: effectiveDamagedQty },
+              damagedFromAudit: { gte: effectiveDamagedQty },
+            },
             data: {
-              damagedQuantity: { increment: effectiveDamagedQty },
+              damagedQuantity: { decrement: effectiveDamagedQty },
               damagedFromAudit: { decrement: effectiveDamagedQty },
               updatedAt: new Date(),
             },
@@ -1310,74 +1265,61 @@ export class ScrapService {
           if (reduced.count === 0) {
             throw new HttpError(409, "There is not enough stock left to scrap this quantity.");
           }
-          defectiveDisposalQty = 0;
+          defectiveDisposalQty = effectiveDamagedQty;
         } else {
           // A legacy audit-damaged order where the owner settled more than the audit bucket:
-          // only the units actually taken from the shelf/held bucket come off quantityOnHand.
-        const remaining = effectiveQty - heldPart;
-        // The F07 units this order settles are spoken for, so another approved order cannot take them.
-        const otherPending = await tx.scrapOrder.aggregate({
-          where: {
-            businessId,
-            lotItemId: order.lotItemId,
-            scrapScope: "DEFECTIVE_UNITS",
-            scrapSource: { not: "SELLABLE_STOCK" },
-            status: "COMPLETED",
-            disposalDate: null,
-            id: { not: scrapOrderId },
-          },
-          _sum: { approvedQty: true },
-        });
-        const auditFree = Math.max(0, Math.min(balance.damagedFromAudit ?? 0, balance.damagedQuantity) - (otherPending._sum.approvedQty ?? 0));
-        const auditPart = Math.min(auditFree, Math.max(0, remaining));
-        // A new order's held units are still on the shelf, so they are not offered twice here.
-        const shelfPool = legacyHeld ? balance.quantityOnHand : Math.max(0, balance.quantityOnHand - heldPart);
-        const shelfPart = Math.min(Math.max(0, remaining - auditPart), shelfPool);
-        if (auditPart > 0) {
-          const merged = await tx.inventoryBalance.updateMany({
-            where: { id: balance.id, damagedFromAudit: { gte: auditPart } },
-            data: {
-              damagedQuantity: { increment: auditPart },
-              damagedFromAudit: { decrement: auditPart },
-              updatedAt: new Date(),
-            },
-          });
-          if (merged.count === 0) {
-            throw new HttpError(409, "There is not enough stock left to scrap this quantity.");
-          }
-        }
-        if (heldPart > 0 && shelfPart > 0) {
-          // A legacy order's held units are already off the shelf. A new order only marked them,
-          // so they leave the shelf now, in the same step they become broken stock.
-          const moved = await tx.inventoryBalance.updateMany({
-            where: legacyHeld
-              ? { id: balance.id, heldQuantity: { gte: heldPart } }
-              : { id: balance.id, heldQuantity: { gte: heldPart }, quantityOnHand: { gte: heldPart } },
-            data: legacyHeld
-              ? { heldQuantity: { decrement: heldPart }, damagedQuantity: { increment: heldPart }, updatedAt: new Date() }
-              : {
-                quantityOnHand: { decrement: heldPart },
-                heldQuantity: { decrement: heldPart },
-                damagedQuantity: { increment: heldPart },
+          // deduct the audit share from the broken pools and the rest from the shelf/held bucket.
+          const remaining = effectiveQty - heldPart;
+          const auditPart = Math.min(balance.damagedFromAudit ?? 0, balance.damagedQuantity, remaining);
+          // A new order's held units are still on the shelf, so they are not offered twice here.
+          const shelfPool = legacyHeld ? balance.quantityOnHand : Math.max(0, balance.quantityOnHand - heldPart);
+          const shelfPart = Math.min(Math.max(0, remaining - auditPart), shelfPool);
+          if (auditPart > 0) {
+            const reduced = await tx.inventoryBalance.updateMany({
+              where: {
+                id: balance.id,
+                damagedQuantity: { gte: auditPart },
+                damagedFromAudit: { gte: auditPart },
+              },
+              data: {
+                damagedQuantity: { decrement: auditPart },
+                damagedFromAudit: { decrement: auditPart },
                 updatedAt: new Date(),
               },
-          });
-          if (moved.count === 0) {
-            throw new HttpError(409, "There is not enough stock left to scrap this quantity.");
+            });
+            if (reduced.count === 0) {
+              throw new HttpError(409, "There is not enough stock left to scrap this quantity.");
+            }
           }
-        }
-        if (shelfPart > 0) {
-          const moved = await tx.inventoryBalance.updateMany({
-            where: { id: balance.id, quantityOnHand: { gte: shelfPart } },
-            data: { quantityOnHand: { decrement: shelfPart }, damagedQuantity: { increment: shelfPart }, updatedAt: new Date() },
-          });
-          if (moved.count === 0) {
-            throw new HttpError(409, "There is not enough stock left to scrap this quantity.");
+          if (heldPart > 0 && shelfPart > 0) {
+            // A legacy order's held units are already off the shelf. A new order only marked them,
+            // so they leave the shelf now.
+            const moved = await tx.inventoryBalance.updateMany({
+              where: legacyHeld
+                ? { id: balance.id, heldQuantity: { gte: heldPart } }
+                : { id: balance.id, heldQuantity: { gte: heldPart }, quantityOnHand: { gte: heldPart } },
+              data: legacyHeld
+                ? { heldQuantity: { decrement: heldPart }, updatedAt: new Date() }
+                : {
+                  quantityOnHand: { decrement: heldPart },
+                  heldQuantity: { decrement: heldPart },
+                  updatedAt: new Date(),
+                },
+            });
+            if (moved.count === 0) {
+              throw new HttpError(409, "There is not enough stock left to scrap this quantity.");
+            }
           }
-        }
-        // Only the units lifted off the shelf/held bucket are written off; the audit-damaged
-        // units are now part of hàng lỗi and never decrement quantityOnHand.
-        defectiveDisposalQty = shelfPart + (heldPart > 0 && shelfPart > 0 ? heldPart : 0);
+          if (shelfPart > 0) {
+            const moved = await tx.inventoryBalance.updateMany({
+              where: { id: balance.id, quantityOnHand: { gte: shelfPart } },
+              data: { quantityOnHand: { decrement: shelfPart }, updatedAt: new Date() },
+            });
+            if (moved.count === 0) {
+              throw new HttpError(409, "There is not enough stock left to scrap this quantity.");
+            }
+          }
+          defectiveDisposalQty = auditPart + shelfPart + (heldPart > 0 && shelfPart > 0 ? heldPart : 0);
         }
       } else {
         const damagedPart = Math.min(balance.damagedQuantity, effectiveQty);
@@ -1404,23 +1346,24 @@ export class ScrapService {
       }
 
       // The goods are destroyed in the same step as the approval, so the Owner no longer confirms
-      // the physical disposal by hand. The broken bucket is not written off: it only grows, so the
-      // lot keeps every broken unit it ever had, settled or not. A damage order only gives back
-      // the quarantine it took when it was raised; the other orders already wrote theirs off
-      // above, and this step records that the goods were destroyed.
+      // the physical disposal by hand. A damage order lowers the lot's quarantine counts by the
+      // units it destroys; the last block below handles whole-lot orders.
       const disposalQty = order.scrapScope === "DEFECTIVE_UNITS" ? defectiveDisposalQty : 0;
       if (disposalQty > 0 && order.lotItemId) {
-        const disposalLot = await tx.productLotItem.findFirstOrThrow({
+        const currentLot = await tx.productLotItem.findFirstOrThrow({
           where: { id: order.lotItemId, businessId },
-          select: { id: true, quarantineQty: true, quarantineDefectiveQty: true },
+          select: { quarantineQty: true, quarantineDefectiveQty: true },
         });
-        const quarantineLeft = Math.max(0, (disposalLot.quarantineQty ?? 0) - disposalQty);
-        const defectiveLeft = Math.max(0, (disposalLot.quarantineDefectiveQty ?? 0) - disposalQty);
-        await tx.productLotItem.update({
-          where: { id: disposalLot.id },
+        const quarantineLeft = Math.max(0, (currentLot.quarantineQty ?? disposalQty) - disposalQty);
+        const defectiveLeft = Math.max(0, (currentLot.quarantineDefectiveQty ?? disposalQty) - disposalQty);
+        await tx.productLotItem.updateMany({
+          where: { id: order.lotItemId, businessId },
           data: {
             quarantineQty: quarantineLeft > 0 ? quarantineLeft : null,
             quarantineDefectiveQty: defectiveLeft > 0 ? defectiveLeft : null,
+            ...(quarantineLeft === 0
+              ? { quarantinedAt: null, quarantinedBy: null, quarantineNote: null }
+              : {}),
           },
         });
       }
@@ -1431,16 +1374,12 @@ export class ScrapService {
         _sum: { quantityOnHand: true },
       });
       const totalCost = valuation.valueChanged;
-      // One row per approved order, so the stock log shows the order once. A legacy order's units
-      // already left the sellable count when it was raised, so the row moves no quantity for them.
-      // A new order only marked them: the shelf gives them up now, so the row carries the loss.
-      // A damage order writes its broken units off here instead of on a separate disposal row.
+      // One row per approved order, so the stock log shows the real quantity destroyed. A legacy
+      // order's units already left the sellable count when it was raised and were logged as
+      // SCRAP_HELD; a new order only marked them, so they leave the shelf now. A damage order
+      // writes its broken units off here instead of on a separate disposal row.
       const ledgerQty =
-        order.scrapScope === "SELLABLE_UNITS"
-          ? legacyHeld ? 0 : effectiveQty
-          : order.scrapScope === "DEFECTIVE_UNITS"
-            ? disposalQty
-            : effectiveQty;
+        order.scrapScope === "SELLABLE_UNITS" && legacyHeld ? 0 : effectiveQty;
       await tx.inventoryLedger.create({
         data: {
           businessId,

@@ -995,9 +995,9 @@ paths:
                     type: string
                     format: uuid
                   description: "Chỉ dùng khi scopeType là MANUAL: các lô chủ cửa hàng chọn. Lô nào không thể kiểm kê (đã hủy hàng, đang cách ly, không còn tồn kho, đang có phiếu hủy chờ duyệt) thì đợt kiểm kê bị từ chối."
-                 note:
-                   type: string
-                   nullable: true
+                note:
+                  type: string
+                  nullable: true
                   maxLength: 100
                   description: "Ghi chú của chủ cửa hàng về đợt kiểm kê (ví dụ: kiểm kê định kỳ hàng tháng)."
       responses:
@@ -1423,10 +1423,10 @@ paths:
       tags: [F07 Stock Audit]
       summary: Reject item
       description: "Permission: inventory.audit.approve_item"
-        parameters:
-          - $ref: '#/components/parameters/businessIdHeader'
-          - $ref: '#/components/parameters/auditId'
-          - $ref: '#/components/parameters/auditItemId'
+      parameters:
+        - $ref: '#/components/parameters/businessIdHeader'
+        - $ref: '#/components/parameters/auditId'
+        - $ref: '#/components/parameters/auditItemId'
       requestBody:
         content:
           application/json:
