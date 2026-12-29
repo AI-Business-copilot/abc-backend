@@ -903,8 +903,8 @@ export class LotService {
     }
 
     const note = typeof body.note === 'string' && body.note.trim() ? body.note.trim() : null;
-    if (note && note.length > 500) {
-      throw new HttpError(400, 'Ghi chú tối đa 500 ký tự.');
+    if (note && note.length > 100) {
+      throw new HttpError(400, 'Ghi chú tối đa 100 ký tự.');
     }
 
     return prisma.$transaction(async (tx) => {
@@ -1085,8 +1085,8 @@ export class LotService {
     }
 
     const note = typeof body.note === 'string' && body.note.trim() ? body.note.trim() : null;
-    if (note && note.length > 500) {
-      throw new HttpError(400, 'note must be 500 characters or fewer.');
+    if (note && note.length > 100) {
+      throw new HttpError(400, 'note must be 100 characters or fewer.');
     }
 
     return prisma.$transaction(async (tx) => {

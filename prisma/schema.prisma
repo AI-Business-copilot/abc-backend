@@ -1818,6 +1818,9 @@ model ScrapOrder {
   approvedQty         Int?      @map("approved_qty")
   /// Which employee's count the Owner used on a CONFLICT. SQL CHECK (count_source_chosen IN ('CREATOR','SECOND_COUNTER')).
   countSourceChosen   String?   @map("count_source_chosen") @db.VarChar(20)
+  /// Whether the units came from the F07 audit-broken pool at creation. Persisted so the stock
+  /// type stays "Hàng hỏng từ kiểm kê" after approval consumes the live damagedFromAudit pool.
+  fromAudit          Boolean   @default(false) @map("from_audit")
 
   business          Business          @relation("scrap_orders_business_id", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   variant           ProductVariant    @relation("scrap_orders_variant_id", fields: [variantId], references: [id], onDelete: Restrict, onUpdate: NoAction)

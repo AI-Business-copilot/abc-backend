@@ -191,7 +191,7 @@ Status options: `IN_PROGRESS`, `PENDING_APPROVAL`, `APPLIED`, `CANCELLED`
 
 **Validation:**
 - If `diffQty ≠ 0`: `discrepancyReason` is **REQUIRED**
-- Reason max 1000 characters
+- Reason max 100 characters
 
 **Errors:**
 - `400` - Missing discrepancy_reason when diff ≠ 0
