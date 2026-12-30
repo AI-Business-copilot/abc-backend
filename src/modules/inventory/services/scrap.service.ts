@@ -50,9 +50,6 @@ type ScrapScope = "LOT_EXPIRED" | "DEFECTIVE_UNITS" | "SELLABLE_UNITS";
 /** The causes that may cover the broken units of a lot that is still sellable. */
 const PARTIAL_SCRAP_CAUSE_CODES: readonly ScrapCauseCode[] = ["DAMAGED", "QUALITY_FAIL"];
 
-/** The causes that mean physical damage, so the staff have to say what exactly happened. */
-const DAMAGE_CAUSE_CODES: readonly ScrapCauseCode[] = ["DAMAGED", "QUALITY_FAIL"];
-
 /** The causes that cover good units of a lot that is still sellable. */
 const SELLABLE_SCOPE_CAUSE_CODES: readonly ScrapCauseCode[] = ["OLD_STOCK"];
 
@@ -217,17 +214,11 @@ function parseCauseCode(value: unknown): ScrapCauseCode {
   return code as ScrapCauseCode;
 }
 
-/**
- * The detail of the loss, in the words of the staff: what exactly happened to the goods. The
- * causes that mean physical damage need it, the others do not take one.
- */
-function parseCauseDetail(value: unknown, causeCode?: ScrapCauseCode): string | null {
+/** The detail of the loss, in the words of the staff: what exactly happened to the goods. Optional for every cause. */
+function parseCauseDetail(value: unknown): string | null {
   const detail = typeof value === "string" ? value.trim() : "";
   if (detail.length > 100) {
     throw new HttpError(400, "causeDetail must be 100 characters or fewer.");
-  }
-  if (causeCode && DAMAGE_CAUSE_CODES.includes(causeCode) && !detail) {
-    throw new HttpError(400, "Vui lòng nhập chi tiết lý do hư hỏng.");
   }
   return detail || null;
 }
@@ -338,7 +329,7 @@ export class ScrapService {
       throw new HttpError(400, "Vui lòng chọn phương thức tiêu hủy.");
     }
     const causeCode = parseCauseCode(data.causeCode);
-    const causeDetail = parseCauseDetail(data.causeDetail, causeCode);
+    const causeDetail = parseCauseDetail(data.causeDetail);
     const scrapReason = reasonFromCauseCode(causeCode);
     const disposalMethod = parseDisposalMethod(data.disposalMethod);
     const images = imageService.prepareImages(files);
@@ -1762,8 +1753,8 @@ export class ScrapService {
       update.causeCode = causeCode;
       // The reason follows the cause, so the two can never disagree.
       update.scrapReason = reasonFromCauseCode(causeCode);
-      // Any cause may carry a note; damage causes require one.
-      update.causeDetail = parseCauseDetail(data.causeDetail, causeCode);
+      // Any cause may carry an optional note.
+      update.causeDetail = parseCauseDetail(data.causeDetail);
     } else if (data.causeDetail !== undefined) {
       update.causeDetail = parseCauseDetail(data.causeDetail);
     }

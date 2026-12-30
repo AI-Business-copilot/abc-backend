@@ -2192,14 +2192,7 @@ class AuditService {
       snapshotQty = await getSnapshotQty(prisma, businessId, item.variantId, lotItem.id);
     }
 
-    // Every counted row requires a discrepancy reason, whether or not quantities differ
-    if (!discrepancyReason) {
-      throw new HttpError(400, "Bắt buộc nhập lý do chênh lệch.");
-    }
-
-    // Every count is the evidence of the row, so it must carry at least one photo: the owner
-    // judges what the counter saw from it. A photo of an earlier count does not count, the
-    // photos belong to this save.
+    // Photo evidence is mandatory for every count, but the written reason is optional.
     const preparedImages = imageService.prepareImages(files);
 
     if (preparedImages.length === 0) {
@@ -2579,11 +2572,6 @@ class AuditService {
 
     if (!ownCount) {
       throw new HttpError(400, "Bạn chưa nhập số đếm cho dòng này.");
-    }
-
-    // Every item requires a discrepancy reason before it can be submitted
-    if (!ownCount.discrepancyReason) {
-      throw new HttpError(400, "Bắt buộc nhập lý do chênh lệch trước khi nộp.");
     }
 
     // Validate item is in IN_PROGRESS state
@@ -3294,16 +3282,6 @@ class AuditService {
       );
     }
 
-    // Validate: every item must have a discrepancy reason
-    for (const item of audit.stockAuditItems) {
-      if (!item.discrepancyReason) {
-        throw new HttpError(
-          400,
-          `Dòng kiểm kê ${item.id} chưa có lý do chênh lệch. Bắt buộc nhập lý do trước khi phê duyệt.`,
-        );
-      }
-    }
-
     const applied = await this.applyAudit(businessId, authUserId, auditId);
 
     return {
@@ -3391,16 +3369,6 @@ class AuditService {
           409,
           `${notApproved.length} dòng kiểm kê chưa được duyệt. Chỉ áp dụng được các dòng đã ở trạng thái APPROVED.`,
         );
-      }
-
-      // Every row must say why it differs from the snapshot, so the ledger entry can be read.
-      for (const item of audit.stockAuditItems) {
-        if (!item.discrepancyReason) {
-          throw new HttpError(
-            400,
-            `Dòng kiểm kê ${item.id} chưa có lý do chênh lệch. Bắt buộc nhập lý do trước khi áp dụng.`,
-          );
-        }
       }
 
       // A scrap order that is still open is judged against the stock this apply is about to
