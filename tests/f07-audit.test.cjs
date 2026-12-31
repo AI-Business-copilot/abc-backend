@@ -624,7 +624,7 @@ test("reassignment only moves an in-progress row to an active non-owner member",
   assert.equal(result.id, ITEM);
 });
 
-test("a count needs a non-negative quantity, an in-progress row and a discrepancy reason", async () => {
+test("a count needs a non-negative quantity, an in-progress row and photo evidence", async () => {
   await rejects(
     () => auditService.updateCount(BUSINESS, "auth", AUDIT, ITEM, { countedQty: -1, discrepancyReason: "x" }),
     400,
@@ -650,8 +650,16 @@ test("a count needs a non-negative quantity, an in-progress row and a discrepanc
     manufacturingDate: null,
     lot: { lotNumber: "LOT-1" },
   };
-  await rejects(() => auditService.updateCount(BUSINESS, "auth", AUDIT, ITEM, { countedQty: 3 }, [{ buffer: jpegBuffer }]), 400);
+  await rejects(() => auditService.updateCount(BUSINESS, "auth", AUDIT, ITEM, { countedQty: 3 }, []), 400);
+  assert.equal(wrote("countUpsert"), false, "a count without a photo is not saved");
 
+  // The written reason is optional; evidence photos are still mandatory.
+  const withoutReason = await auditService.updateCount(BUSINESS, "auth", AUDIT, ITEM, { countedQty: 3 }, [{ buffer: jpegBuffer }]);
+  assert.equal(call("countUpsert")[1].create.discrepancyReason, null);
+  assert.equal(withoutReason.id, ITEM);
+
+  calls.length = 0;
+  state.counts = [];
   const saved = await auditService.updateCount(BUSINESS, "auth", AUDIT, ITEM, {
     countedQty: 3,
     discrepancyReason: "Hàng rơi",
@@ -724,7 +732,7 @@ test("an existing lot row stores only the dates the employee corrected", async (
   assert.equal("lotItemId" in data, false, "a date correction does not re-point the row at another lot");
 });
 
-test("submission requires a lot and a reason, then clears the rejection", async () => {
+test("submission requires a lot and a count, then clears the rejection", async () => {
   const submitted = {
     id: ITEM,
     itemStatus: "IN_PROGRESS",
@@ -744,9 +752,11 @@ test("submission requires a lot and a reason, then clears the rejection", async 
   state.item = { ...submitted, lotItemId: LOT_ITEM, lotNumber: "LOT-1", discrepancyReason: null };
   await rejects(() => auditService.submitAuditItem(BUSINESS, "auth", AUDIT, ITEM, {}), 400);
 
-  // A count without a reason is still refused.
+  // A count without a written reason can still be submitted.
   state.counts = [{ id: "count-1", counterUserId: OWNER, countedQty: 5, discrepancyReason: null }];
-  await rejects(() => auditService.submitAuditItem(BUSINESS, "auth", AUDIT, ITEM, {}), 400);
+  state.formattedRow = itemRow({ itemStatus: "PENDING_APPROVAL", rejectionReason: null });
+  const submittedWithoutReason = await auditService.submitAuditItem(BUSINESS, "auth", AUDIT, ITEM, {});
+  assert.equal(submittedWithoutReason.itemStatus, "PENDING_APPROVAL");
 
   state.counts = [{ id: "count-1", counterUserId: OWNER, countedQty: 5, discrepancyReason: "x" }];
   state.item = { ...state.item, discrepancyReason: "x", itemStatus: "APPROVED" };

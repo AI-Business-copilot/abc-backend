@@ -351,9 +351,9 @@ function formatAuditItem(item: AuditItemRow, viewerId?: string | null, viewerIsO
     imageUrl: item.variant?.template?.imageUrl ?? null,
     attributeText: item.variant?.variantAttributeValues
       ? item.variant.variantAttributeValues
-          .map((v) => v.attributeValue?.value)
-          .filter((v): v is string => Boolean(v))
-          .join(" · ")
+        .map((v) => v.attributeValue?.value)
+        .filter((v): v is string => Boolean(v))
+        .join(" · ")
       : "",
     lotId: item.lotItem?.lot.id ?? null,
     lotItemId: item.lotItem?.id ?? item.lotItemId ?? null,
@@ -373,11 +373,11 @@ function formatAuditItem(item: AuditItemRow, viewerId?: string | null, viewerIsO
      */
     shelfCell: item.lotItem?.shelfCell
       ? {
-          id: item.lotItem.shelfCell.id,
-          level: item.lotItem.shelfCell.level,
-          slot: item.lotItem.shelfCell.slot,
-          shelf: item.lotItem.shelfCell.shelf,
-        }
+        id: item.lotItem.shelfCell.id,
+        level: item.lotItem.shelfCell.level,
+        slot: item.lotItem.shelfCell.slot,
+        shelf: item.lotItem.shelfCell.shelf,
+      }
       : null,
     /** True when the employee changed an existing lot item's dates. */
     datesCorrected: Boolean(item.lotItemId && (rowNewLotExpirationDate || rowNewLotManufacturingDate)),
@@ -960,9 +960,9 @@ async function buildRowsFromScope(
       ? { businessId, shelfCellId: scope.shelfCellId! }
       : scopeType === "CATEGORY"
         ? {
-            businessId,
-            variant: { template: { categoryId: { in: scope.categoryIds ?? [] } } },
-          }
+          businessId,
+          variant: { template: { categoryId: { in: scope.categoryIds ?? [] } } },
+        }
         : { businessId };
 
   // Every scope counts the same things: a lot that still has stock on hand. A lot that already
@@ -1247,9 +1247,9 @@ async function buildItemData(
   const lotItemIds = [...new Set(rows.map((r) => r.lotItemId))];
   const lotItems = lotItemIds.length
     ? await db.productLotItem.findMany({
-        where: { id: { in: lotItemIds } },
-        select: { id: true, lot: { select: { lotNumber: true } } },
-      })
+      where: { id: { in: lotItemIds } },
+      select: { id: true, lot: { select: { lotNumber: true } } },
+    })
     : [];
   const lotNumberById = new Map(lotItems.map((l) => [l.id, l.lot.lotNumber]));
 
@@ -1308,18 +1308,18 @@ class AuditService {
       rows =
         scope.scopeType === "SHELF"
           ? await buildRowsFromScope(prisma, businessId, "SHELF", {
-              shelfCellId: scope.shelfCellId,
-            })
+            shelfCellId: scope.shelfCellId,
+          })
           : scope.scopeType === "CATEGORY"
             ? await buildRowsFromScope(prisma, businessId, "CATEGORY", {
-                categoryIds: await resolveCategoryIds(prisma, businessId, scope.categoryId!),
-              })
+              categoryIds: await resolveCategoryIds(prisma, businessId, scope.categoryId!),
+            })
             : scope.scopeType === "MANUAL"
               ? await buildRowsFromSelection(prisma, businessId, {
-                  productIds: readIdList(body.productIds),
-                  variantIds: readIdList(body.variantIds),
-                  lotItemIds: readIdList(body.lotItemIds),
-                })
+                productIds: readIdList(body.productIds),
+                variantIds: readIdList(body.variantIds),
+                lotItemIds: readIdList(body.lotItemIds),
+              })
               : await buildRowsFromScope(prisma, businessId, "FULL_STORE", {});
 
       // A full store audit with no stock to count would be an empty audit, so it is refused
@@ -2198,7 +2198,7 @@ class AuditService {
     if (preparedImages.length === 0) {
       throw new HttpError(400, "Bắt buộc có ít nhất một ảnh bằng chứng cho mỗi lần đếm.");
     }
-
+    //hmm
     // Each employee's count lives in their own row, so the other counter never sees it. The
     // count and its photos are written together: a count never exists without its evidence.
     const count = await this.writeCountWithImages(
@@ -2619,9 +2619,9 @@ class AuditService {
         counters.find((c) => c.counterUserId === item.assignedToUserId) ?? counters[0];
       const primaryRow = primary
         ? await prisma.stockAuditItemCount.findUnique({
-            where: { itemId_counterUserId: { itemId, counterUserId: primary.counterUserId } },
-            select: { countedQty: true, countedDamagedQty: true, discrepancyReason: true },
-          })
+          where: { itemId_counterUserId: { itemId, counterUserId: primary.counterUserId } },
+          select: { countedQty: true, countedDamagedQty: true, discrepancyReason: true },
+        })
         : null;
       await prisma.stockAuditItem.update({
         where: { id: itemId },
@@ -2647,9 +2647,9 @@ class AuditService {
       counters.find((c) => c.counterUserId === item.assignedToUserId) ?? counters[0];
     const primaryRow = primary
       ? await prisma.stockAuditItemCount.findUnique({
-          where: { itemId_counterUserId: { itemId, counterUserId: primary.counterUserId } },
-          select: { countedQty: true, countedDamagedQty: true, discrepancyReason: true },
-        })
+        where: { itemId_counterUserId: { itemId, counterUserId: primary.counterUserId } },
+        select: { countedQty: true, countedDamagedQty: true, discrepancyReason: true },
+      })
       : null;
     // The lot dates are the submitter's own correction, so they keep coming from their count.
     const ownCountRow = await prisma.stockAuditItemCount.findUnique({
@@ -3391,7 +3391,7 @@ class AuditService {
           throw new HttpError(
             409,
             `Lô hàng được kiểm kê đang có phiếu hủy ${scrapOrder.scrapCode} (${scrapStatusLabel(scrapOrder.status)}). ` +
-              "Hãy xử lý phiếu hủy đó trước khi áp dụng.",
+            "Hãy xử lý phiếu hủy đó trước khi áp dụng.",
           );
         }
       }
@@ -3402,7 +3402,7 @@ class AuditService {
 
       // Apply each audit item
       const ledgerEntries = [];
-      
+
       for (const item of audit.stockAuditItems) {
         // The lot item this row is applied to. Every row points at a lot that is already in the system.
         const lotItemId: string | null = item.lotItemId;
@@ -3459,8 +3459,10 @@ class AuditService {
 
         if ((balance?.quantityOnHand ?? 0) !== item.snapshotQty) throw new HttpError(409, "Tồn kho đã khác số dư lúc mở kiểm kê. Cần đối chiếu trước khi áp dụng.");
         const ownedDiff = item.countedQty - ((balance?.quantityOnHand ?? 0) + (balance?.damagedQuantity ?? 0) + (balance?.damagedFromAudit ?? 0));
-        const valuation = ownedDiff ? await postInventoryCost(tx, { businessId, variantId: item.variantId, quantityChanged: ownedDiff,
-          referenceDocType: "STOCK_AUDIT", referenceDocId: audit.id, createdBy: user.id, reason: item.discrepancyReason }) : null;
+        const valuation = ownedDiff ? await postInventoryCost(tx, {
+          businessId, variantId: item.variantId, quantityChanged: ownedDiff,
+          referenceDocType: "STOCK_AUDIT", referenceDocId: audit.id, createdBy: user.id, reason: item.discrepancyReason
+        }) : null;
         if (balance) {
           // F07 broken units live in damagedFromAudit ("Hàng lỗi từ kiểm kê"), never in
           // damagedQuantity ("Hàng lỗi"): the two broken pools stay separate.
