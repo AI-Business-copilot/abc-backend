@@ -44,6 +44,7 @@ jobs:
   deploy:
     name: Build Docker & Deploy to Azure VM
     needs: ci
+    if: github.ref == 'refs/heads/dev'
     runs-on: ubuntu-latest
     timeout-minutes: 15
 

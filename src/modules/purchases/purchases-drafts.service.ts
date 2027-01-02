@@ -103,7 +103,11 @@ export class PurchasesDraftsService {
       receivedAt: input.receivedAt.toISOString(), deliveryReference: input.deliveryReference, deliveryNote: input.deliveryNote,
       ...(input.photoManifest.length ? { photoManifest: input.photoManifest } : {}),
       ...(body.shiftId === undefined ? {} : { shiftId: uuid(body.shiftId, "shiftId") }),
-      sellingPriceSnapshot,
+      // Token có thể đọc được: nhân viên chỉ nhận dấu phiên bản để kiểm tra
+      // thay đổi khi xác nhận, không nhận chính sách giá/lợi nhuận của chủ.
+      ...(owner ? { sellingPriceSnapshot } : {
+        sellingPriceVersions: sellingPriceSnapshot.map(({ variantId, fingerprint }) => ({ variantId, fingerprint })),
+      }),
       items: input.items.map(({ returnTerms, ...item }) => ({
         ...item, actualCost: item.actualCost.toFixed(2), purchasePrice: item.purchasePrice?.toFixed(2) ?? null, manufacturingDate: item.manufacturingDate?.toISOString().slice(0, 10), expirationDate: item.expirationDate?.toISOString().slice(0, 10),
         ...(lotTracked(item) ? returnTermsJson(lineTerms(returnTerms, policies.get(variantOf(item)), orderedOf(item))) : {}),

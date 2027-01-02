@@ -5,7 +5,7 @@ const { Prisma } = require("@prisma/client");
 const id = "11111111-1111-4111-8111-111111111111";
 const businessId = "22222222-2222-4222-8222-222222222222";
 const D = (n) => new Prisma.Decimal(n);
-let order;
+let order, owner;
 const calls = [];
 const databasePath = require.resolve("../src/shared/infrastructure/database/prisma.client.ts");
 require.cache[databasePath] = { id: databasePath, filename: databasePath, loaded: true, exports: { prisma: {
@@ -18,7 +18,7 @@ require.cache[databasePath] = { id: databasePath, filename: databasePath, loaded
     return [];
   },
   user: { findUnique: async () => ({ id, status: "ACTIVE" }) },
-  businessMembership: { findFirst: async () => ({ id }) },
+  businessMembership: { findFirst: async () => owner ? { id } : null },
   purchaseOrder: { findFirst: async ({ where }) => { calls.push(where); return order; } },
   productVariant: { findMany: async () => [{ id, isActive: true, isLockedForAudit: false, template: { hasLotTracking: false } }] },
 } } };
@@ -30,6 +30,7 @@ after(() => { if (originalSecret === undefined) delete process.env.PURCHASE_DRAF
 beforeEach(() => {
   process.env.PURCHASE_DRAFT_SECRET = "test-only-draft-secret-32-characters-long";
   calls.length = 0;
+  owner = true;
   order = { id, supplierId: id, poCode: "PO-1", status: "ORDERED", orderDate: new Date("2026-10-01"), expectedDeliveryDate: null,
     purchaseOrderItems: [{ id, variantId: id, orderedQty: 10, receivedQty: 0, unitPrice: D(10) }] };
 });
@@ -58,6 +59,19 @@ test("package draft round-trip retains exact price and conversion without applyi
   const fingerprint = orderFingerprint(order);
   order.purchaseOrderItems[0].purchaseUnit = "Kiện";
   assert.notEqual(orderFingerprint(order), fingerprint);
+});
+
+test("staff preview signs price versions without exposing the owner's pricing snapshot", async () => {
+  owner = false;
+  const preview = await service.preview(businessId, "auth", id, {
+    deliveryReference: "PG-STAFF", receiptCode: "PR-STAFF",
+    items: [{ poItemId: id, receivedQty: 4, actualCost: "10" }],
+  });
+  const draft = verifyDraft(preview.draftToken, businessId, "auth", id);
+  assert.equal(draft.receipt.sellingPriceSnapshot, undefined);
+  assert.deepEqual(draft.receipt.sellingPriceVersions, []);
+  assert.equal(preview.receipt.sellingPriceSnapshot, undefined);
+  assert.equal(draft.receipt.paidAmount, "0.00");
 });
 
 test("changing the ordered loose-unit price invalidates an earlier receipt fingerprint", () => {

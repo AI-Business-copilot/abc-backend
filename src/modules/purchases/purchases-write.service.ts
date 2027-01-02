@@ -151,6 +151,9 @@ export class PurchasesWriteService {
       const priceProposals = await previewReceiptSellingPrices(tx, businessId, order.supplierId,
         input.items.map(line => ({ variantId: poItems.get(line.poItemId)!.variantId, quantity: line.receivedQty, amount: purchaseAmount(line, line.receivedQty, line.actualCost) })));
       const priceBody = object(value);
+      if (priceBody.sellingPriceVersions !== undefined && JSON.stringify(priceBody.sellingPriceVersions) !== JSON.stringify(priceProposals.map(({ variantId, fingerprint }) => ({ variantId, fingerprint })))) {
+        throw new HttpError(409, "Giá bán hoặc chính sách đã thay đổi từ lúc kiểm tra phiếu. Quay lại kiểm đếm và xem trước lại.");
+      }
       assertSellingPricePreview(priceProposals, priceBody.sellingPriceSnapshot);
       const priceChoices = receiptPriceChoices(priceBody.sellingPriceChoices, owner, priceProposals, Array.isArray(priceBody.sellingPriceSnapshot));
       // A lot line keeps the near-expiry return terms it was bought on: what the line states, else the supplier's policy
