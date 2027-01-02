@@ -4,6 +4,8 @@ require("ts-node/register/transpile-only");
 const { Prisma } = require("@prisma/client");
 const { orderInput, receiptInput, purchaseAmount } = require("../src/modules/purchases/purchases.input.ts");
 const D = (v) => new Prisma.Decimal(v);
+// Lot dates must be in the future relative to the clock, since receiving rejects expired lots.
+const FUTURE_LOT_DATE = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
 const businessId = "11111111-1111-4111-8111-111111111111";
 const id = "22222222-2222-4222-8222-222222222222";
 const variantId = "33333333-3333-4333-8333-333333333333";
@@ -342,12 +344,12 @@ test("missing lot dates or audit lock rolls back all receipt writes", async () =
 
 test("lot receipt stores dates; conflicting existing lot cannot be overwritten", async () => {
   state.variant.template.hasLotTracking = true;
-  const input = receive({ items: [{ poItemId: itemId, receivedQty: 2, actualCost: "20", lotNumber: "LOT-1", expirationDate: "2027-01-01" }] });
+  const input = receive({ items: [{ poItemId: itemId, receivedQty: 2, actualCost: "20", lotNumber: "LOT-1", expirationDate: FUTURE_LOT_DATE }] });
   await service.receiveOrder(businessId, "auth", id, input);
-  assert.equal(state.items[0].lotItemId, "lot-item"); assert.equal(state.lotItem.lotId, "lot"); assert.equal(state.lotItem.expirationDate.toISOString(), "2027-01-01T00:00:00.000Z");
+  assert.equal(state.items[0].lotItemId, "lot-item"); assert.equal(state.lotItem.lotId, "lot"); assert.equal(state.lotItem.expirationDate.toISOString(), `${FUTURE_LOT_DATE}T00:00:00.000Z`);
   assert.equal(state.receipt.documentSnapshot.items[0].lotNumber, "LOT-1");
-  assert.equal(state.receipt.documentSnapshot.items[0].expirationDate, "2027-01-01T00:00:00.000Z");
-  input.receiptCode = "PR-002"; input.items[0].expirationDate = "2027-02-01";
+  assert.equal(state.receipt.documentSnapshot.items[0].expirationDate, `${FUTURE_LOT_DATE}T00:00:00.000Z`);
+  input.receiptCode = "PR-002"; input.items[0].expirationDate = "2028-02-01";
   await assert.rejects(service.receiveOrder(businessId, "auth", id, input), (err) => err.statusCode === 409);
   assert.equal(state.quantity, 12);
 });
@@ -357,11 +359,11 @@ test("a lot line keeps the near-expiry return terms it was bought on: its own, e
   const policy = { supplierId, variantId, returnable: true, refundPct: D("40"), minDaysLeft: 14, maxDaysLeft: 30, minOrderQty: null, maxReturnQty: null, returnCycle: null };
   state.policies = [policy];
   try {
-    await service.receiveOrder(businessId, "auth", id, receive({ items: [{ poItemId: itemId, receivedQty: 1, actualCost: "20", lotNumber: "LOT-1", expirationDate: "2027-01-01" }] }));
+    await service.receiveOrder(businessId, "auth", id, receive({ items: [{ poItemId: itemId, receivedQty: 1, actualCost: "20", lotNumber: "LOT-1", expirationDate: FUTURE_LOT_DATE }] }));
     assert.equal(state.items[0].nearExpiryReturnable, true);
     assert.equal(state.items[0].nearExpiryRefundPct.toFixed(2), "40.00");
     assert.deepEqual([state.items[0].nearExpiryMinDays, state.items[0].nearExpiryMaxDays], [14, 30]);
-    await service.receiveOrder(businessId, "auth", id, receive({ deliveryReference: "Delivery test evidence", receiptCode: "PR-002", items: [{ poItemId: itemId, receivedQty: 1, actualCost: "20", lotNumber: "LOT-1", expirationDate: "2027-01-01", nearExpiryReturnable: false }] }));
+    await service.receiveOrder(businessId, "auth", id, receive({ deliveryReference: "Delivery test evidence", receiptCode: "PR-002", items: [{ poItemId: itemId, receivedQty: 1, actualCost: "20", lotNumber: "LOT-1", expirationDate: FUTURE_LOT_DATE, nearExpiryReturnable: false }] }));
     assert.equal(state.items[1].nearExpiryReturnable, false);
     assert.equal(state.items[1].nearExpiryRefundPct, null);
   } finally { state.policies = []; }
@@ -372,7 +374,7 @@ test("a lot line whose purchase order asked for less than the policy's minimum o
   // The purchase order line asks for 5 units; the policy takes lots back only from orders of 12 or more.
   state.policies = [{ supplierId, variantId, returnable: true, refundPct: D("40"), minDaysLeft: 14, maxDaysLeft: 30, minOrderQty: 12, maxReturnQty: null, returnCycle: null }];
   try {
-    await service.receiveOrder(businessId, "auth", id, receive({ items: [{ poItemId: itemId, receivedQty: 1, actualCost: "20", lotNumber: "LOT-1", expirationDate: "2027-01-01" }] }));
+    await service.receiveOrder(businessId, "auth", id, receive({ items: [{ poItemId: itemId, receivedQty: 1, actualCost: "20", lotNumber: "LOT-1", expirationDate: FUTURE_LOT_DATE }] }));
     assert.deepEqual([state.items[0].nearExpiryReturnable, state.items[0].nearExpiryMinOrderQty, state.items[0].nearExpiryMinDays], [false, 12, null]);
   } finally { state.policies = []; }
 });

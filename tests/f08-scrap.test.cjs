@@ -411,7 +411,7 @@ test("the order always covers the whole stock of the lot item", async () => {
 });
 
 test("a scrap order stores its photos and quarantines the whole lot", async () => {
-  state.lastScrapCode = { scrapCode: "SCRAP-2026-00001" };
+  state.lastScrapCode = { scrapCode: `SCRAP-${new Date().getFullYear()}-00001` };
 
   const created = await service.createScrapOrder(
     BUSINESS,
@@ -431,7 +431,7 @@ test("a scrap order stores its photos and quarantines the whole lot", async () =
   assert.equal(data.scrapSource, "DAMAGED_STOCK");
   assert.equal(data.status, "PENDING");
   assert.equal(data.createdBy, STAFF);
-  assert.equal(data.scrapCode, "SCRAP-2026-00002");
+  assert.equal(data.scrapCode, `SCRAP-${new Date().getFullYear()}-00002`);
   assert.equal(data.images.create.length, 2);
   assert.equal(data.images.create[0].businessId, BUSINESS);
   assert.equal(data.images.create[0].mimeType, "image/jpeg");
