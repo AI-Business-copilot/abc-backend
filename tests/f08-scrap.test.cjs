@@ -901,6 +901,43 @@ test("declining the second count clears the assignment and keeps the reason", as
   assert.equal(calls.some(([key]) => key === "countDeleteMany"), true, "the old count is cleared");
 });
 
+test("the Owner can reassign a PENDING second counter to another employee", async () => {
+  state.counts = [{ id: "old-count", counterUserId: SECOND, submittedAt: null }];
+  state.locked = {
+    id: ORDER,
+    status: "PENDING",
+    created_by: STAFF,
+    second_counter_user_id: SECOND,
+    second_counter_status: "PENDING",
+  };
+  calls.length = 0;
+
+  // The creator cannot reassign an unanswered assignment.
+  await rejects(
+    () => service.assignScrapSecondCounter(BUSINESS, { userId: STAFF, role: "STAFF" }, ORDER, { secondCounterUserId: ASSIGNER }),
+    409,
+  );
+
+  await service.assignScrapSecondCounter(BUSINESS, ownerActor, ORDER, { secondCounterUserId: ASSIGNER });
+  const reassigned = call("orderUpdate")[1].data;
+  assert.equal(reassigned.secondCounterUserId, ASSIGNER);
+  assert.equal(reassigned.secondCounterStatus, "PENDING");
+  assert.deepEqual(
+    call("countDeleteMany")[1].where.counterUserId,
+    { not: STAFF },
+    "non-creator count rows are cleared",
+  );
+
+  // Once the second counter accepted, the Owner cannot reassign anymore.
+  state.locked = { ...state.locked, second_counter_user_id: ASSIGNER, second_counter_status: "ACCEPTED" };
+  calls.length = 0;
+  await rejects(
+    () => service.assignScrapSecondCounter(BUSINESS, ownerActor, ORDER, { secondCounterUserId: SECOND }),
+    409,
+  );
+  assert.equal(calls.some(([key]) => key === "orderUpdate"), false, "an accepted assignment is not replaced");
+});
+
 test("the Owner still assigns the second counter as before", async () => {
   state.counts = [];
   state.locked = { id: ORDER, status: "PENDING", created_by: STAFF };
@@ -978,6 +1015,17 @@ test("a smaller chosen count returns the excess held units to the shelf", async 
 });
 
 test("the second counter counts blind: they never receive the creator's number or the agreement", async () => {
+  // Before the second counter submits, the Owner still sees the creator's first count and a
+  // NOT_STARTED agreement; the creator's count row must never be mistaken for the second's.
+  state.order = { ...state.order, createdBy: STAFF, secondCounterUserId: SECOND, secondCounterStatus: "ACCEPTED", scrapQty: 1 };
+  state.counts = [{ countedQty: 1, countedDamagedQty: 0, submittedAt: new Date(), counterUserId: STAFF }];
+  state.order = { ...state.order, counts: state.counts };
+  const pendingSecond = await service.getScrapOrder(BUSINESS, ORDER, true, ownerActor);
+  assert.equal(pendingSecond.countAgreement, "NOT_STARTED");
+  assert.equal(pendingSecond.scrapQty, 1);
+  assert.deepEqual(pendingSecond.counts.map((c) => c.countedQty), [1]);
+  assert.deepEqual(pendingSecond.counts.map((c) => c.counterUserId), [STAFF], "the only count is the creator's, not the second counter's");
+
   state.order = { ...state.order, createdBy: STAFF, secondCounterUserId: SECOND, scrapQty: 3 };
   state.balance = { id: "balance-1", quantityOnHand: 10, damagedQuantity: 2, heldQuantity: 0 };
   state.counts = [
