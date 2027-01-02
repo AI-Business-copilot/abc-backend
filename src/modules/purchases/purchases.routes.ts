@@ -23,11 +23,11 @@ import { ownerActor } from "./purchases-transaction";
 import { prisma } from "../../shared/infrastructure/database/prisma.client";
 import { object } from "./purchases.input";
 import { HttpError } from "../../shared/http/http-error";
+import { requirePurchaseAccess } from "./purchases-access.middleware";
 
 const router = Router();
 router.use(requireSupabaseIdentity, requireBusinessScope, requirePermission("inventory.read"));
-// These responses contain purchase costs, payments and supplier debt.
-router.use(requirePermission("finance.read"));
+router.use(requirePurchaseAccess);
 router.use(async (req, _res, next) => {
   try {
     if (!["GET", "HEAD", "OPTIONS"].includes(req.method)) { await requirePurchasePolicySchema(); await requireSupplierLedger(); }
